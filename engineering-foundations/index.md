@@ -90,6 +90,7 @@
 - [服务该跑在哪种运行时上，平台怎样启动、探测和停止它？](practice/production-runtime.md)
 - [怎样用用户结果衡量一个服务，并决定还能不能放量？](practice/slis-slos-and-error-budgets.md)
 - [新版本怎样逐步放量，出问题时能撤回什么？](practice/canary-rollout-and-rollback.md)
+  - 支线：[Agent 承担大部分编码后，怎样组织一次大规模兼容迁移？](practice/agent-assisted-migrations.md)
 - [发布后用户结果变坏，怎样从信号走到根因并确认恢复？](practice/incident-diagnosis-and-recovery.md)
 
 ## 全领域标识符表
@@ -197,6 +198,7 @@
 - [服务该跑在哪种运行时上，平台怎样启动、探测和停止它？](practice/production-runtime.md)
 - [怎样用用户结果衡量一个服务，并决定还能不能放量？](practice/slis-slos-and-error-budgets.md)
 - [新版本怎样逐步放量，出问题时能撤回什么？](practice/canary-rollout-and-rollback.md)
+- [Agent 承担大部分编码后，怎样组织一次大规模兼容迁移？](practice/agent-assisted-migrations.md)
 - [发布后用户结果变坏，怎样从信号走到根因并确认恢复？](practice/incident-diagnosis-and-recovery.md)
 
 ## 与 AI 工程、前端的关系

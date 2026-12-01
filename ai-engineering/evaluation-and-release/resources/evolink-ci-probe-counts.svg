@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="197" viewBox="0 0 740 197" role="img" aria-labelledby="title desc">
+  <title id="title">四条 CI 任务流的全流和末轮探针通过率（合成数据）</title>
+  <desc id="desc">每条任务流五轮，末轮为探针。Reset、Frozen、Evolving 的全部回合依次通过 10/20、14/20、16/20，末轮探针依次通过 1/4、3/4、2/4。Evolving 相对 Frozen，全部回合通过率增加 10 个百分点，末轮探针通过率下降 25 个百分点。</desc>
+  <style>
+    text { font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", Arial, sans-serif; text-anchor: middle; fill: #213449; font-size: 16px; }
+    .heading { font-weight: 600; }
+    .delta { font-size: 17px; font-weight: 600; }
+    .track { fill: #dfe7f0; }
+    .passed { fill: #3974ad; }
+    .higher { fill: #166044; }
+    .lower { fill: #913911; }
+  </style>
+
+  <rect x="1" y="1" width="738" height="195" rx="13" fill="#fff" stroke="#cbd7e4"/>
+  <rect x="12" y="12" width="716" height="35" rx="6" fill="#edf3fb"/>
+  <g class="heading">
+    <text x="73" y="35">统计范围</text>
+    <text x="190" y="35">Reset</text>
+    <text x="320" y="35">Frozen</text>
+    <text x="450" y="35">Evolving</text>
+    <text x="618" y="35">Evolving − Frozen</text>
+  </g>
+  <path d="M 20,119 H 720" fill="none" stroke="#dbe3ec"/>
+
+  <g>
+    <text x="73" y="90" class="heading">全部回合</text>
+    <text x="190" y="84">10/20 · 50%</text>
+    <text x="320" y="84">14/20 · 70%</text>
+    <text x="450" y="84">16/20 · 80%</text>
+    <rect x="138" y="95" width="104" height="7" rx="3.5" class="track"/>
+    <rect x="268" y="95" width="104" height="7" rx="3.5" class="track"/>
+    <rect x="398" y="95" width="104" height="7" rx="3.5" class="track"/>
+    <rect x="138" y="95" width="52" height="7" rx="3.5" class="passed"/>
+    <rect x="268" y="95" width="72.8" height="7" rx="3.5" class="passed"/>
+    <rect x="398" y="95" width="83.2" height="7" rx="3.5" class="passed"/>
+    <rect x="544" y="66" width="148" height="35" rx="6" fill="#eaf5ee"/>
+    <text x="618" y="90" class="delta higher">+10 个百分点</text>
+  </g>
+
+  <g>
+    <text x="73" y="158" class="heading">末轮探针</text>
+    <text x="190" y="152">1/4 · 25%</text>
+    <text x="320" y="152">3/4 · 75%</text>
+    <text x="450" y="152">2/4 · 50%</text>
+    <rect x="138" y="163" width="104" height="7" rx="3.5" class="track"/>
+    <rect x="268" y="163" width="104" height="7" rx="3.5" class="track"/>
+    <rect x="398" y="163" width="104" height="7" rx="3.5" class="track"/>
+    <rect x="138" y="163" width="26" height="7" rx="3.5" class="passed"/>
+    <rect x="268" y="163" width="78" height="7" rx="3.5" class="passed"/>
+    <rect x="398" y="163" width="52" height="7" rx="3.5" class="passed"/>
+    <rect x="544" y="134" width="148" height="35" rx="6" fill="#fff0e7"/>
+    <text x="618" y="158" class="delta lower">−25 个百分点</text>
+  </g>
+</svg>

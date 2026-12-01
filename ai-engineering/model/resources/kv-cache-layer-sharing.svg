@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="299" viewBox="0 0 740 299" role="img" aria-labelledby="title desc">
+  <title id="title">两层各存一份与 CLA2 两层共享一份</title>
+  <desc id="desc">逐层独立时，相邻两层各自投影、写入并读取本层 K/V。CLA2 中第一层写一次，两层各用自己的 Q 读取这一份 K/V。8,192 个位置、8 个 K/V 头、头宽 128、BF16 时，32 层独立存储的载荷为 1 GiB，两层一组的载荷为 0.5 GiB。</desc>
+  <defs>
+    <marker id="write" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#426e9f"/>
+    </marker>
+    <marker id="read" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#467462"/>
+    </marker>
+    <style>
+      text { font-family: "PingFang SC", "Noto Sans CJK SC", Arial, sans-serif; fill: #25374c; font-size: 16px; }
+      .panel { fill: #fff; stroke: #ccdaea; }
+      .layer { fill: #f7f9fc; stroke: #bacbde; }
+      .cache { fill: #eaf3ff; stroke: #a2bfe1; }
+      .title { font-size: 18px; font-weight: 700; }
+      .cost { font-size: 18px; font-weight: 700; }
+      .small { font-size: 14px; fill: #50647d; }
+      .write, .read { fill: none; stroke-width: 1.75; stroke-linejoin: round; }
+      .write { stroke: #426e9f; marker-end: url(#write); }
+      .read { stroke: #467462; marker-end: url(#read); }
+    </style>
+  </defs>
+  <rect width="740" height="299" rx="16" fill="#f8fafe"/>
+  <rect class="panel" x="16" y="12" width="346" height="245" rx="14"/>
+  <rect class="panel" x="378" y="12" width="346" height="245" rx="14"/>
+  <text class="title" x="34" y="42">逐层独立缓存（如 DCA）</text>
+  <text class="title" x="396" y="42">CLA2 · 两层共读一份</text>
+
+  <g text-anchor="middle">
+    <rect class="layer" x="36" y="62" width="93" height="66" rx="8"/>
+    <text x="82.5" y="88">第 ℓ 层</text>
+    <text class="small" x="82.5" y="111">算本层 Q</text>
+    <rect class="cache" x="244" y="62" width="98" height="66" rx="8"/>
+    <text x="293" y="102">本层 K/V</text>
+    <path class="write" d="M135 85 H238"/>
+    <path class="read" d="M238 117 H135"/>
+    <text class="small" x="186" y="79">投影并写入</text>
+    <text class="small" x="186" y="111">读取</text>
+
+    <rect class="layer" x="36" y="146" width="93" height="66" rx="8"/>
+    <text x="82.5" y="172">第 ℓ+1 层</text>
+    <text class="small" x="82.5" y="195">算本层 Q</text>
+    <rect class="cache" x="244" y="146" width="98" height="66" rx="8"/>
+    <text x="293" y="186">本层 K/V</text>
+    <path class="write" d="M135 169 H238"/>
+    <path class="read" d="M238 201 H135"/>
+    <text class="small" x="186" y="163">投影并写入</text>
+    <text class="small" x="186" y="195">读取</text>
+
+    <rect class="layer" x="398" y="62" width="93" height="66" rx="8"/>
+    <text x="444.5" y="88">第 ℓ 层</text>
+    <text class="small" x="444.5" y="111">算本层 Q</text>
+    <rect class="layer" x="398" y="146" width="93" height="66" rx="8"/>
+    <text x="444.5" y="172">第 ℓ+1 层</text>
+    <text class="small" x="444.5" y="195">算本层 Q</text>
+    <rect class="cache" x="606" y="62" width="98" height="100" rx="8"/>
+    <text x="655" y="117">共享 K/V</text>
+    <path class="write" d="M497 85 H600"/>
+    <path class="read" d="M600 117 H497"/>
+    <path class="read" d="M600 145 H574 V184 H497"/>
+    <text class="small" x="548" y="79">投影并写入</text>
+    <text class="small" x="548" y="111">读取</text>
+    <text class="small" x="533" y="177">读取</text>
+
+    <text class="cost" x="189" y="241">32 份 × 32 MiB = 1 GiB</text>
+    <text class="cost" x="551" y="241">16 份 × 32 MiB = 0.5 GiB</text>
+    <text class="small" x="370" y="282">教学例 · 一条请求、8,192 个位置、8 个 K/V 头、头宽 128、BF16 · 只计缓存载荷</text>
+  </g>
+</svg>

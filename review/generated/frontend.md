@@ -15908,7 +15908,12 @@ Content-Type: application/x-ndjson
 | `toolCallId` | `c1`、`c2` | 把模型发出的工具请求与结果配对，也是工具卡的身份 | 不是远端写操作的去重键 |
 | 幂等键 | `run-r42-7:create-issue:v1` | 让远端系统识别“同一次建单” | 由运行服务使用，客户端不拼装 |
 
-SSE 连接 ID、MCP 底层 JSON-RPC (基于 JSON 的远程过程调用) 消息的请求 ID，与这四类标识用途不同，不能互相替代。若一个运行会产生多条助手消息，事件里还要有稳定的 `messageId`，见下文“[气泡和工具卡的 key](#%E6%B0%94%E6%B3%A1%E5%92%8C%E5%B7%A5%E5%85%B7%E5%8D%A1%E7%9A%84%20key)”。
+SSE 的事件 `id` 供传输层重连时带回。MCP 使用的 JSON-RPC (基于 JSON 的远程过程调用) 请求 `id` 用于配对请求与回复。应用仍用上表的标识推进投影。若一个运行会产生多条助手消息，事件里还要有稳定的 `messageId`，见[气泡和工具卡的 key](#%E6%B0%94%E6%B3%A1%E5%92%8C%E5%B7%A5%E5%85%B7%E5%8D%A1%E7%9A%84%20key)。
+
+> [!info] 实例：Codex App Server 的事件怎样落到界面（CLI 0.167.0）
+> 适配器用 `threadId` 和 `turnId` 定位会话与轮次。`item/started` 带一个 item，例如一条助手消息或一次命令执行。用其中的 `item.id` 建立对应气泡或工具卡。之后按通知里的 `itemId` 把 `item/agentMessage/delta` 追加到气泡，把 `item/commandExecution/outputDelta` 追加到工具卡。收到 `item/completed` 时，用最终 item 的字段更新原来的元素，避免把全文再追加一次。
+>
+> 命令审批请求可按 `itemId` 关联工具卡。提交批准或拒绝时，用那次 JSON-RPC 请求的 `id` 配对答复。若应用需要支持断线重放，应把要续读的更新按自己的 `(runId, seq)` 持久化，再按[下文的重放规则](#%E6%80%8E%E6%A0%B7%E5%BA%94%E7%94%A8%E9%87%8D%E6%94%BE%E4%BA%8B%E4%BB%B6%E8%80%8C%E4%B8%8D%E9%87%8D%E5%A4%8D%E6%B6%88%E6%81%AF%E6%88%96%E5%B7%A5%E5%85%B7%E5%8D%A1%EF%BC%9F)提供续读和快照。
 
 ### 怎样应用重放事件而不重复消息或工具卡？
 
@@ -15922,7 +15927,7 @@ SSE 连接 ID、MCP 底层 JSON-RPC (基于 JSON 的远程过程调用) 消息�
 
 #### 三种恢复起点
 
-**界面还在，续读。** 浏览器断线前已处理到 `seq=10`，`c2` 卡显示“提交结果待对账”。只要服务端还保留后续事件，重连时就用原运行 ID 请求 `events?after=10`：第 11 条把 `ISSUE-842` 填进原来的 `c2` 卡，第 12 条补上答复，第 13 条把本轮标为完成。服务端若重发 `seq=8` 到 `seq=11`，它们都落进“忽略”分支，`seq=12` 才继续追加。
+**界面还在，续读。** 浏览器断线前已处理到 `seq=10`，`c2` 卡显示“提交结果待对账”。只要服务端还保留后续事件，重连时就用原运行 ID 请求 `events?after=10`。第 11 条把 `ISSUE-842` 填进原来的 `c2` 卡，第 12 条补上答复，第 13 条把本轮标为完成。若重连先收到服务端重发的 `seq=8` 至 `seq=11`，忽略 8 至 10，再正常应用 11。
 
 **界面丢了或游标过期，取一致快照。** 换了新窗口，或服务端返回 `reset`、提示事件保留期已过时，取一份完整的界面快照：当前文本、工具卡、运行状态和对应的 `lastSeq`；仍在等待审批时，还要带上待审草稿的完整预览与版本摘要。内容和序号必须来自同一次一致读取，客户端才能整体替换旧投影，再从这个序号往后读。服务端也可以在同一响应里返回当前用户有权查看的运行记录，用来呈现审批、取消和建单结果。
 
@@ -16244,7 +16249,8 @@ for (const chunk of chunks) {
 
 > [!info]- 来源
 > - 快照与事件游标的一致性、续读与重连规则（“怎样应用重放事件而不重复消息或工具卡？”）：沿用[服务端持续推送时，界面怎样合并更新并从断线恢复](#48.%20%E6%9C%8D%E5%8A%A1%E7%AB%AF%E6%8C%81%E7%BB%AD%E6%8E%A8%E9%80%81%E6%97%B6%EF%BC%8C%E7%95%8C%E9%9D%A2%E6%80%8E%E6%A0%B7%E5%90%88%E5%B9%B6%E6%9B%B4%E6%96%B0%E5%B9%B6%E4%BB%8E%E6%96%AD%E7%BA%BF%E6%81%A2%E5%A4%8D%EF%BC%9F)的应用层约定；本章换用独立的 AI 运行 ID 与事件序号。
-> - MCP 请求 ID 与应用事件序号的区别（“四类标识各管什么？”）：[MCP 2026-07-28 规范](https://modelcontextprotocol.io/specification/2026-07-28) 的 Overview/Base Protocol 说明 MCP 使用 JSON-RPC 2.0；[JSON-RPC 2.0 §4 Request Object](https://www.jsonrpc.org/specification#request_object) 说明请求与响应 ID 用于关联二者。它们不定义应用层的运行序号。
+> - 传输重连与请求 ID（“四类标识各管什么？”）。WHATWG，[Server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html#the-last-event-id-header) 的 `Last-Event-ID` 说明，[MCP 2026-07-28 规范](https://modelcontextprotocol.io/specification/2026-07-28) 的 Overview/Base Protocol，[JSON-RPC 2.0 §4 Request Object](https://www.jsonrpc.org/specification#request_object) 的 `id` 定义。运行和投影的标识由本例应用定义。
+> - Codex 的气泡、工具卡和审批怎样关联（“四类标识各管什么？”的 App Server 实例）。OpenAI，[Codex App Server](https://developers.openai.com/codex/app-server)，2026-12-01 核对，Items、Item deltas 和 Command execution approvals。CLI 0.167.0、commit `086ccc8` 的[协议 schema](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.v2.schemas.json)中 `ItemStartedNotification`、`ItemCompletedNotification`、`AgentMessageDeltaNotification` 和 `CommandExecutionOutputDeltaNotification`。
 > - 权威运行记录、审批消费、发送意图、`effect_unknown` 对账与取消的状态转移（“停止、继续和重试分别改变什么？”）：[用户断线、取消或要回答一个问题时，同一次运行怎样继续](../../ai-engineering/runs/disconnect-cancel-and-user-input.md)、[退款请求超时后，怎样查清结果而不重复扣款](../../ai-engineering/runs/external-writes-and-reconciliation.md)、[一次 AI 运行断线或崩溃后，凭什么恢复](../../ai-engineering/runs/run-identity-and-authoritative-state.md)（`plan_digest` 与 `request_digest` 的区分见其标识符表）。本章的 `run-r42-7`、`c1/c2`、`run-r42-7:create-issue:v1`、`ISSUE-842` 与原 AI 应用架构章的建单案例一致。
 > - Marked 输出未净化（“实例：Marked 18.2.0 与 DOMPurify 3.4.17”）：[Marked 18.2.0 npm README](https://www.npmjs.com/package/marked/v/18.2.0) 的 “Warning” 与 Browser/Node 使用段，2026-11-12 核对。
 > - DOMPurify 的 `sanitize`、可配置 `ALLOWED_TAGS`/`ALLOWED_ATTR`、旧浏览器不支持时原样返回（同上节）：[DOMPurify 3.4.17 README](https://github.com/cure53/DOMPurify/blob/3.4.17/README.md) 的 Basic Usage、HTML profile、configuration 与 legacy browser 各段；[3.4.17 release](https://github.com/cure53/DOMPurify/releases/tag/3.4.17)，2026-11-12 核对。

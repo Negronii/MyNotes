@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="426" viewBox="0 0 740 426" role="img" aria-labelledby="title desc">
+  <title id="title">DCA 先沿深度读出，再沿位置做注意力</title>
+  <desc id="desc">同一位置的嵌入和上一块的更新量进入三个独立的 GRN。位置 1 形成 q=1、k=0、v=1，位置 2 形成 q=1、k=1、v=2。位置 2 的 q 对两个 key 得到分数 0、1，经 softmax 后加权混合两个 value，输出约 1.731。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#59738f"/>
+    </marker>
+    <style>
+      text { font-family: "PingFang SC", "Noto Sans CJK SC", Arial, sans-serif; fill: #25374c; font-size: 16px; }
+      .panel { fill: #fff; stroke: #ccdaea; }
+      .title { font-size: 19px; font-weight: 700; }
+      .heading { fill: #50647d; font-size: 14px; }
+      .stack { fill: #f7f9fc; stroke: #cbd9e8; }
+      .group { fill: #f7faff; stroke: #cad8e9; }
+      .depth { fill: #eaf3ff; stroke: #a2bfe1; }
+      .sequence { fill: #e9f6ef; stroke: #9bcbb7; }
+      .cell { text-anchor: middle; }
+      .arrow { fill: none; stroke: #59738f; stroke-width: 1.7; marker-end: url(#arrow); stroke-linejoin: round; }
+    </style>
+  </defs>
+  <rect width="740" height="426" rx="16" fill="#f8fafe"/>
+  <rect class="panel" x="16" y="12" width="708" height="215" rx="14"/>
+  <rect class="panel" x="16" y="240" width="708" height="174" rx="14"/>
+  <text class="title" x="36" y="41">DCA 深度轴 · 每个位置分别构造 Q、K、V</text>
+  <text class="title" x="36" y="270">位置轴 · 用位置 2 的 Q 读位置 1、2</text>
+
+  <g class="cell">
+    <text class="heading" x="87" y="72">词元</text>
+    <text class="heading" x="190" y="72">嵌入</text>
+    <text class="heading" x="298" y="72">上一块的更新量</text>
+    <text class="heading" x="512" y="72">Q 路</text>
+    <text class="heading" x="589" y="72">K 路</text>
+    <text class="heading" x="666" y="72">V 路</text>
+
+    <text x="87" y="109">1 · abab</text>
+    <rect class="stack" x="139" y="85" width="212" height="39" rx="7"/>
+    <text x="190" y="110">1</text>
+    <text x="298" y="110">0</text>
+    <path class="arrow" d="M363 110 H466"/>
+    <text class="heading" x="415" y="102">三路 GRN</text>
+    <rect class="group" x="470" y="80" width="238" height="49" rx="9"/>
+    <rect class="depth" x="477" y="85" width="70" height="39" rx="7"/>
+    <rect class="depth" x="554" y="85" width="70" height="39" rx="7"/>
+    <rect class="depth" x="631" y="85" width="70" height="39" rx="7"/>
+    <text x="512" y="110">q₁ = 1</text>
+    <text x="589" y="110">k₁ = 0</text>
+    <text x="666" y="110">v₁ = 1</text>
+
+    <text x="87" y="163">2 · c</text>
+    <rect class="stack" x="139" y="139" width="212" height="39" rx="7"/>
+    <text x="190" y="164">1</text>
+    <text x="298" y="164">1</text>
+    <path class="arrow" d="M363 164 H466"/>
+    <text class="heading" x="415" y="156">三路 GRN</text>
+    <rect class="group" x="470" y="134" width="238" height="49" rx="9"/>
+    <rect class="depth" x="477" y="139" width="70" height="39" rx="7"/>
+    <rect class="depth" x="554" y="139" width="70" height="39" rx="7"/>
+    <rect class="depth" x="631" y="139" width="70" height="39" rx="7"/>
+    <text x="512" y="164">q₂ = 1</text>
+    <text x="589" y="164">k₂ = 1</text>
+    <text x="666" y="164">v₂ = 2</text>
+  </g>
+  <text class="heading" x="36" y="205">每路对同一位置的两个来源求加权和 · 投影取恒等，省略归一化和位置变换</text>
+
+  <g class="cell">
+    <rect class="depth" x="36" y="284" width="143" height="61" rx="8"/>
+    <text x="107.5" y="308">q₂ = 1</text>
+    <text x="107.5" y="331">K = [0, 1]</text>
+    <path class="arrow" d="M186 315 H211"/>
+
+    <rect class="sequence" x="219" y="284" width="128" height="61" rx="8"/>
+    <text class="heading" x="283" y="307">点积分数</text>
+    <text x="283" y="331">[0, 1]</text>
+    <path class="arrow" d="M354 315 H379"/>
+
+    <rect class="sequence" x="387" y="284" width="145" height="61" rx="8"/>
+    <text class="heading" x="459.5" y="307">softmax 权重</text>
+    <text x="459.5" y="331">[0.269, 0.731]</text>
+    <path class="arrow" d="M539 315 H564"/>
+
+    <rect class="sequence" x="572" y="284" width="132" height="61" rx="8"/>
+    <text class="heading" x="638" y="307">加权混合 V</text>
+    <text x="638" y="331">≈ 1.731</text>
+
+    <rect class="depth" x="36" y="360" width="143" height="36" rx="8"/>
+    <text x="107.5" y="384">V = [1, 2]</text>
+    <path class="arrow" d="M186 378 H638 V352"/>
+  </g>
+</svg>

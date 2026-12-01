@@ -161,7 +161,7 @@ $$
 
 玩具模型保留两个 Q 头、只用一个 K/V 头时，`W_Q` 仍是 `8 × 8`，`W_K` 和 `W_V` 变成 `8 × 4`。两个 Q 头各自和同一份 K 打分、混合同一份 V，仍各输出宽度 `4`，所以拼接后的形状和 `W_O` 都不变。
 
-省下的主要是缓存。生成时每层要保存此前所有位置的 K 和 V（原因见[为什么只缓存 K 和 V？](#为什么只缓存%20K%20和%20V？)）。缓存三个位置时，MHA 每层存 `2 × 3 × 2 × 4 = 48` 个数（K/V 两种 × 3 个位置 × 2 个 K/V 头 × 每头 4 维）；共享一个 K/V 头后降为 `2 × 3 × 1 × 4 = 24`。
+省下的主要是缓存。这个全注意力的玩具模型在每层保存各位置的 K 和 V（原因见[为什么只缓存 K 和 V？](#为什么只缓存%20K%20和%20V？)）。缓存三个位置时，MHA 每层存 `2 × 3 × 2 × 4 = 48` 个数（K/V 两种 × 3 个位置 × 2 个 K/V 头 × 每头 4 维）；共享一个 K/V 头后降为 `2 × 3 × 1 × 4 = 24`。
 
 头数结构在训练前就要定下。把一个 MHA checkpoint 直接改成 GQA 或 MQA 会改变 K/V 权重和模型行为，不是无损开关；GQA 论文评估的是先平均 K/V 权重、再继续训练的转换方法。
 
@@ -206,6 +206,10 @@ $$
 每层做两次更新、两次残差相加，输出交给下一层，共 `L` 层。各层有自己的参数；对这三个位置，层与层之间传递的始终是 `3 × 8`。
 
 有些模型改的正是这一层里的某一块：MoE 把 FFN 换成按词元挑选的若干专家，mHC 把单条残差流扩成多条。它们分别改了什么，见[MoE、mHC 和 MTP 分别改了 Transformer 的哪一块](architecture-variants.md)。
+
+DeepCrossAttention 让残差连接分别为 Q、K、V [读取早期块的更新](architecture-variants.md#残差连接怎样为%20Q、K、V%20选取早期特征？)，再送入各自的投影。
+
+[深度循环](recurrent-depth-transformers.md)发生在当前的前向计算内，同一组层跑完几轮，才预测下一个词元。
 
 ## 哪些数字是参数，哪些是运行时状态？
 
@@ -301,7 +305,7 @@ decoding (解码) 决定怎样从分布里选出一个 ID。换一个可以画�
 2. 每一层：Norm → 算新位置的 Q、K、V → 把新的 K、V 追加到**本层**缓存 → 新 Q 读位置 `1…t` 的 K/V → 残差 → Norm → FFN → 残差，得到 $h_t^{l+1}$ 交给下一层；
 3. 第 `L` 层结束后，做最终 Norm 和 LM head，选出下一个 ID。
 
-各层的输入和投影权重都不同，所以每层有自己独立的缓存。
+本章的标准模型用各层自己的输入和投影生成独立缓存，跨层共享时的计数见[数有几份独立存储的 K/V](kv-cache-and-serving-capacity.md#数有几份独立存储的%20K/V)。
 
 ### 计算量和缓存怎样随长度增长？
 
@@ -341,6 +345,7 @@ decoding (解码) 决定怎样从分布里选出一个 ID。换一个可以画�
 > - **pre-norm、权重布局与 bias。** [The Llama 3 Herd of Models, v3, §3.2](https://arxiv.org/html/2407.21783v3#S3.SS2) 记录 RoPE、SwiGLU、GQA 的现代 decoder-only 配置，[Meta Llama 3 参考实现](https://github.com/meta-llama/llama-models/blob/main/models/llama3/model.py)给出实现路径；二者作对照，不代表本章小维度配置。[PyTorch 2.10 `Linear`](https://docs.pytorch.org/docs/2.10/generated/torch.nn.Linear.html) 说明权重按 `out_features × in_features` 存储、bias 独立可选。
 > - **attention 头的解释边界（多个头怎样合并）。** Anthropic [研究导读](https://www.anthropic.com/research/tracing-thoughts-language-model)、[Claude 3.5 Haiku 个案](https://transformer-circuits.pub/2025/attribution-graphs/biology.html)与[归因方法及其限制](https://transformer-circuits.pub/2025/attribution-graphs/methods.html#limitations)（2025-03-27）说明韵脚规划的观察、干预和近似模型的覆盖边界；[内部工作空间实验](https://www.anthropic.com/research/global-workspace)（2026-07-06）也通过替换表示检验韵脚对整行的影响。
 > - **GQA、滑动窗口与 KV cache。** [GQA, EMNLP 2023, §2](https://aclanthology.org/2023.emnlp-main.298/) 说明多个 Q 头共享较少 K/V 头，以及由 MHA checkpoint 继续训练转换的条件；[Mistral 7B, v1, §2、Figures 1–3](https://arxiv.org/html/2310.06825v1#S2) 支持窗口 `W` 的可见范围与固定长度滚动缓存；[Transformers “How caching works”（main docs，核对 2026-11-11）](https://huggingface.co/docs/transformers/main/en/cache_explanation) 说明因果前缀的逐层 K/V 复用与新 query 追加缓存。
+> - **标准块与变体的边界。** *DeepCrossAttention* v2（2025-07-23）§3.2、图 4 对应三路残差读出。*Mixture-of-Loops Transformer* v1（2026-11-25）§3.1、图 1 对应同一组层的多轮执行。*Cross-Layer Attention* v1（2024-05-21）§2.2、图 1 对应跨层共享一份 K/V。[DCA](https://arxiv.org/html/2502.06785v2#S3.SS2) · [MoLT](https://arxiv.org/pdf/2611.34923v1#page=6) · [CLA](https://arxiv.org/html/2405.12981v1#S2.SS2)。
 > - **固定矩阵状态（计算量和缓存怎样随长度增长？）。** [Kimi Linear, arXiv v2, §3](https://arxiv.org/html/2510.26692v2) 给出每个 KDA 头的矩阵状态更新。
 > - **SwiGLU 与 FFN 的解释范围。** [GLU Variants Improve Transformer, v1, §2](https://arxiv.org/html/2002.05202#S2) 给出门控逐元素乘法与第三个降维投影；[Geva et al., EMNLP 2021](https://aclanthology.org/2021.emnlp-main.446/) 分析所研究 FFN 中的文本模式与输出影响，不能推广为每个 FFN 都是事实库。
 > - **解码策略与 API 边界。** [The Curious Case of Neural Text Degeneration, v2, §3](https://arxiv.org/abs/1904.09751v2) 支持 top-p 的最小累计概率集合定义；[Transformers Generation strategies（核对 2026-11-11）](https://huggingface.co/docs/transformers/generation_strategies#basic-decoding-methods) 区分 greedy 与按分布采样。[OpenAI Responses 创建接口](https://developers.openai.com/api/reference/resources/responses/methods/create)、[GPT-6 参数兼容说明](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6-astra) 与 [Claude 模型弃用与参数迁移说明](https://platform.claude.com/docs/en/about-claude/model-deprecations) 支持“实例：托管 API 的采样参数”callout。

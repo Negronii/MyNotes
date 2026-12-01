@@ -38,7 +38,7 @@
 
 **判据：删掉条件，测试必须失败。** 证明区分力的方法很直接：把要守的条件从实现里拿掉（或换回已知错误的写法），至少一条测试必须变红。思路与 mutation testing (变异测试) 相同：人为制造一个已知错误的版本，看测试能否把它“杀死”。本例中，把查询换回 `session.get(Report, report_id)` 后，所有者那条检查仍然通过，只有 `user-29` 经 acct-29 读 42 的那条失败。正是这条跨账户反例承担了全部区分力。
 
-**断言要精确到能排除泄露。** 只断言 `404` 不够；要断言 `user-29` 读 42 的正文与读不存在的 43 完全相同，才能证明响应没有带出 acct-17 的数据或归属。
+**断言要覆盖正文。** 规格要求 `user-29` 读 42 和读不存在的 43 都返回同一个通用 `404`。同时检查状态码和通用正文，才能发现状态码正确、正文却带出 acct-17 数据的错误。
 
 **独立阅读实现与测试。** 同一个人或同一个 AI 模型同时写出的实现和测试，可能共享同一个遗漏的假设，测试全绿不说明漏掉的条件已经被检查。审查时，从需求列出“哪些请求必须被拒绝”，再分别读实现和测试：
 
@@ -46,6 +46,14 @@
 - **测试侧**：是否用了归属不同的可信主体；是否经过被修改的入口；fixture (测试夹具) 接的是不是预期的数据库；断言有没有检查“不该发生的成功响应”。
 
 **每种替身只覆盖自己那一层。** 模拟的会话、本地的重复调用、健康探针，各自只证明它所在那一层的事实。结论若涉及数据库约束、消息代理重投或部署装配，先确认测试真的用了目标数据库、真实代理或部署路径。
+
+### 差分比较需要独立判据
+
+differential testing (差分测试) 给两套实现相同的输入和初始状态，再根据契约比较输出和状态变化。旧版结果加上比较规则，可以充当判断兼容性的 test oracle (测试预言机)。例如，调用方约定按解析后的 JSON 消费报表响应，就可比较键和值。若契约约定对响应原文验签，则要比较字节。
+
+两套实现可能共有一个缺陷。比如两版都向 `user-29` 返回报表 42 和 `200`，差分会判一致。规格给了独立判据。同一可信主体无权读取一份报表时，这次请求和读取不存在的报表都应返回 `404` 和规定的通用正文。用 property-based testing (基于属性的测试)，可以生成多组账户归属、可信主体和报表编号，对每组输入直接检查这条规则。同一组输入也能交给两版做差分比较。
+
+移植测试时，用同一个错误版本检验新旧断言。例如让越权读 42 的 `404` 正文带上报表标题。原断言会发现正文错误，只检查状态码的断言却会放行。怎样把这两类检查接到线上观察，见[大规模兼容迁移](agent-assisted-migrations.md#线上差异怎样变成一条能重跑的证据？)。
 
 ## API 集成测试：保留真实路由，只替换身份
 
@@ -55,7 +63,7 @@
 
 | 实现 | `contract_violations` 的结果 | 说明 |
 | --- | --- | --- |
-| 显式查询 `(account_id, report_id)` | `[]` | 三条读取契约全部满足 |
+| 显式查询 `(account_id, report_id)` | `[]` | 读取结果和报表 43 的对照均符合契约 |
 | `session.get(Report, report_id)` | `["user-29 经 acct-29 读 42"]` | `user-29` 得到 `200` 和 `Service health`；所有者检查和经 acct-17 的那条仍通过 |
 
 第二行就是区分力的证据：回归实现只在跨账户反例上失败。实际项目里不必把回归实现永久留在测试套件中，在审查时临时换回一次、确认测试变红即可；示例保留它，是为了让这次判定可以重放。
@@ -170,20 +178,22 @@
 >     def get(principal: str, path: str):
 >         return client.get(path, headers={"X-Test-Principal": principal})
 >
->     missing = get("user-29", "/v1/accounts/acct-29/reports/43")
+>     def is_generic_not_found(response):
+>         return response.status_code == 404 and response.json() == {"detail": "report not found"}
+>
 >     checks = {
 >         "user-17 读自己账户的 42":
 >             lambda r: r.status_code == 200
 >             and r.json() == {"report_id": 42, "title": "Service health"},
->         "user-29 经 acct-29 读 42":
->             lambda r: r.status_code == 404 and r.json() == missing.json(),
->         "user-29 经 acct-17 读 42":
->             lambda r: r.status_code == 404 and r.json() == missing.json(),
+>         "user-29 经 acct-29 读 42": is_generic_not_found,
+>         "user-29 经 acct-17 读 42": is_generic_not_found,
+>         "user-29 经 acct-29 读 43": is_generic_not_found,
 >     }
 >     responses = {
 >         "user-17 读自己账户的 42": get("user-17", "/v1/accounts/acct-17/reports/42"),
 >         "user-29 经 acct-29 读 42": get("user-29", "/v1/accounts/acct-29/reports/42"),
 >         "user-29 经 acct-17 读 42": get("user-29", "/v1/accounts/acct-17/reports/42"),
+>         "user-29 经 acct-29 读 43": get("user-29", "/v1/accounts/acct-29/reports/43"),
 >     }
 >     return [name for name, ok in checks.items() if not ok(responses[name])]
 >
@@ -253,7 +263,7 @@
 **这组测试不能声称什么。** 它是串行的轨迹，不能据此说多个 worker 并发争用时的行为已经测过；它没有连接消息代理，本地执行两次更新不等于代理完成了重投。真实的领取还要先占执行槽、检查 `available_at`、设置租约，完整条件见[怎样保证一个任务同一时刻只由一个 worker 推进？](../services/job-claims-leases-and-fencing.md)。
 
 > [!example]- 用标准库 SQLite 重放唯一键与条件领取
-> 这段独立示例只执行本地数据库约束，没有消息代理，也没有并发 worker。运行 `python dedupe.py`，预期输出 `SQLITE_CONSTRAINT_PRIMARYKEY 1 0 ('job-demo-731', 'running', 1)`。
+> 这段独立示例用串行操作验证本地数据库约束。用 Python 3.11 或更新版本运行 `python dedupe.py`，预期输出 `SQLITE_CONSTRAINT_PRIMARYKEY 1 0 ('job-demo-731', 'running', 1)`。示例用到的 `sqlite_errorname` 从 Python 3.11 起提供。
 >
 > ~~~python
 > import sqlite3
@@ -324,12 +334,14 @@
 这组测试读的是工作区里的文件。下一章[Git 怎样记录一次改动，出错时又怎样按层撤回？](git-snapshots-and-recovery.md)回答：怎样保证被测的那份内容，正是要提交、要交给 CI 构建的那份快照。
 
 > [!info]- 来源
+> - **用输入策略生成样本并检查性质**（同节的属性断言）。Hypothesis *Quickstart*，latest 文档，2026-12-01 核对，§Write your first test。[Hypothesis](https://hypothesis.readthedocs.io/en/latest/quickstart.html#write-your-first-test)
 > - **TestClient 在进程内调用应用、不建立真实 socket**（“API 集成测试”）：FastAPI, [Testing](https://fastapi.tiangolo.com/tutorial/testing/)、[TestClient 参考](https://fastapi.tiangolo.com/reference/testclient/)，核对于 2026-11-12。
 > - **用 `dependency_overrides` 替换认证依赖、保留真实路由**（“API 集成测试”）：FastAPI, [Testing Dependencies with Overrides](https://fastapi.tiangolo.com/advanced/testing-dependencies/)，核对于 2026-11-12。
 > - **响应模型决定 OpenAPI schema；未设 `response_model` 时 200 schema 为 `{}`**（“自动生成的 OpenAPI 不证明兼容”）：FastAPI, [Response Model](https://fastapi.tiangolo.com/tutorial/response-model/)，核对于 2026-11-12；`{}` 为本地运行结果。
 > - **fixture 注入与默认 function scope**（完整测试折叠块）：pytest, [How to use fixtures](https://docs.pytest.org/en/stable/how-to/fixtures.html)，核对于 2026-11-12。
 > - **SQLite 内存库与 `StaticPool` 只适合串行访问**（完整测试折叠块）：SQLAlchemy 2.0, [SQLite dialect — Using a Memory Database in Multiple Threads](https://docs.sqlalchemy.org/en/20/dialects/sqlite.html#using-a-memory-database-in-multiple-threads-or-coroutines)，核对于 2026-11-12。
 > - **主键与唯一约束；`REPLACE` 会删除冲突的原行；扩展错误码区分主键与非空约束**（“重复处理”）：SQLite, [CREATE TABLE](https://www.sqlite.org/lang_createtable.html)、[ON CONFLICT](https://sqlite.org/lang_conflict.html)、[Result and Error Codes](https://www.sqlite.org/rescode.html)，核对于 2026-11-12。
+> - **`sqlite_errorname` 从 Python 3.11 起提供**（SQLite 示例）。[Python 3.11 `sqlite3` 标准库文档](https://docs.python.org/3.11/library/sqlite3.html#sqlite3.Error.sqlite_errorname)。
 > - **Bearer 质询的认证参数**（“API 集成测试”的 401 断言）：IETF [RFC 6750 §3](https://www.rfc-editor.org/rfc/rfc6750.html#section-3)；401 必须带适用的 `WWW-Authenticate`：[RFC 9110 §15.5.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.2)，核对于 2026-11-12。
 > - **outbox 的本地原子写入不消除重复消息**（“本地测试管不到的两件事”）：AWS Prescriptive Guidance, [Transactional outbox pattern](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html)，核对于 2026-11-12。
 > - **发布确认与消费者 ACK 是不同的交接边界**（“测试边界”表的消息代理一行）：RabbitMQ 4.4, [Consumer Acknowledgements and Publisher Confirms](https://www.rabbitmq.com/docs/confirms)，核对于 2026-11-12。**消费者未 ACK 就终止（通道或连接关闭）时，消息重新入队并再投递**（“消息代理集成”）：RabbitMQ, [Tutorial 2: Work Queues — Message acknowledgment](https://www.rabbitmq.com/tutorials/tutorial-two-python)，核对于 2026-11-25。本章示例没有执行 RabbitMQ。

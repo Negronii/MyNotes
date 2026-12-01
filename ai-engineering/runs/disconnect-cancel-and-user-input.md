@@ -49,6 +49,9 @@
 
 单纯“查无记录”不够。登记过意图的旧 worker 可能还没发送，原请求可能还在路上，也可能已被受理但尚未提交。四件事里任何一件无法确认，就保留 `cancel_requested` 和未知的副作用记录，继续只读对账或交人工。只读对账和记录确认结果不需要当前的写入授权，但写回仍要由当前对账 attempt 持有更新权，详见[退款请求超时后，怎样查清结果而不重复扣款](external-writes-and-reconciliation.md)中的授权表。
 
+> [!info] 实例：Qwen Code v0.28.6 给 Headless 循环设收尾时限
+> Headless (非交互模式) 收到取消信号后，经独立的事件队列开启 10 秒收尾计时，避免正常轮次的回调卡住取消。到期仍未收尾时，循环可报告 `cancelled`，并丢弃迟到的工具结果。比如第 3 秒请求取消，循环仍在等工具结果。若计时器准时触发，第 13 秒即可结束循环，而忽略信号的进程可能到第 14 秒才自行退出。若工具已发出外部写入，按本节的发送意图对账。参见[一轮内的事件调度](../actions/coding-agent-harness.md#一轮运行怎样响应模型、工具和用户的事件？)。
+
 ## 助手需要问客户一句时，运行怎样等待？
 
 设 attempt 1 读完订单后发现 `O-73` 里有两件商品，客户只说“坏了的那件”。助手需要问清是哪一件，才能确定退款金额。它可以先发出一个异步问题，继续做不依赖答案的只读检查（例如读取退货政策），做完之后再挂起等待。挂起沿用 `awaiting_approval` 的模式：等待期间运行不占执行 lease，只能由针对这条待答记录的事务唤醒。
@@ -109,6 +112,11 @@ sequenceDiagram
 > [!info] 实例：时间提醒与异步用户输入
 > OpenAI 在 2026-11-20 的文章中展示了 time awareness (时间感知) 提醒和异步用户输入工具：向模型注入当前时刻和剩余期限，让它在等待时继续工作，再把用户答复关联回对应的调用。接入文中的 Agents API 时，把应用的待答记录与服务端的 session、turn 和 call ID 绑定，每个仍挂起的调用只提交一份结果；若运行先终结，就关闭等待。时间提醒只是给模型看的信息，答复是否及时仍由应用依据持久状态裁定。
 
+> [!info] 实例：Codex CLI 0.167.0 的 App Server 控制操作
+> **追加要求时**，客户端用 `turn/steer` 发送补充消息，`expectedTurnId` 必须匹配进行中的轮次。**回答指定问题时**，若服务端通过实验接口 `item/tool/requestUserInput` 提问，客户端用该 JSON-RPC (基于 JSON 的远程过程调用) 请求的 `id` 交回答复。接到业务应用时，是否仍接收答复由[等待版本与截止时间](#答复与超时谁先提交？)决定。
+>
+> 用户点停止时，客户端用 `turn/interrupt` 指定 `threadId` 和 `turnId`。随后可从 `turn/completed` 的 `turn.status=interrupted` 确认这个轮次已中断。应用另外按[发送意图](#取消请求怎样按运行进度处理？)查证外部写入。
+
 ### 答复会不会改变已经确认的内容？
 
 异步澄清和外部写入使用不同的状态。客户的答复只是一条观察，它只有在明确满足审批契约时，才可能推进确认；不能因为它晚到，就授权一次新写入。
@@ -129,3 +137,5 @@ sequenceDiagram
 > - **`202 Accepted` 不表示完成**（“断线结束了什么，没结束什么”交付方式表）。IETF，[RFC 9110: HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html)，2022，§15.3.3，核对日期 2026-11-06。
 > - **只有 `requires_action` 的退款能经 API 取消；部分卡退款只能短时间内从 Dashboard 取消**（“取消请求怎样按运行进度处理”、“实例：Stripe 退款何时能经 API 取消”）。Stripe，[Cancel a refund](https://docs.stripe.com/api/refunds/cancel) 与 [Refunds](https://docs.stripe.com/refunds)，“Cancel a refund”，核对日期 2026-11-26。
 > - **时间提醒与异步用户答复**（“实例：时间提醒与异步用户输入”）。OpenAI，[“Time awareness and async input for personal agents”](https://developers.openai.com/blog/time-awareness-and-async-input-for-personal-agents)，2026-11-20。文章以 Agents API 实验说明注入时间提醒、异步等待用户答复并关联回原调用；运行标识、绝对截止时刻、迟到处理和外部动作状态由应用负责。
+> - **10 秒收尾计时与迟到结果**（取消小节的 Qwen 实例）。Qwen Code v0.28.6，2026-11-26，[事件总线设计的 Cancellation](https://github.com/QwenLM/qwen-code/blob/v0.28.6/docs/design/2026-11-11-event-bus-agent-loop.md#cancellation)、[`ConversationHandler` 取消分支](https://github.com/QwenLM/qwen-code/blob/v0.28.6/packages/core/src/event-bus/conversation.ts#L35-L95)与[Headless 切换 PR #18154 评审](https://github.com/QwenLM/qwen-code/pull/18154#discussion_r4662930658)。
+> - **追加消息、回答指定提问、请求中断的协议**（App Server 控制操作实例）。OpenAI，[Codex App Server](https://developers.openai.com/codex/app-server)，2026-12-01 核对，Steer an active turn、Interrupt a turn、Turn events、`tool/requestUserInput`。CLI 0.167.0、commit `086ccc8` 的[控制请求定义](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/app-server-protocol/src/protocol/common.rs#L1098-L1112)、[实验提问定义](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/app-server-protocol/src/protocol/common.rs#L1867-L1871)与[中断事件映射](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/app-server/src/bespoke_event_handling.rs#L1261-L1285)。

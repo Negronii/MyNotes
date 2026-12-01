@@ -1,12 +1,12 @@
 # 模型选到 shell 或文件工具后，由谁决定能否执行？
 
-coding agent harness (代码智能体运行框架) 把模型接到 shell、文件编辑等工具和本地运行环境上。模型只提出工具调用或补丁；harness 检查工具、参数和权限之后，才把请求交给本地进程执行，再把结果送回模型。本章回答：在这条路径上，沙箱、审批、hook、Skill 和测试各自决定什么；一次本地修复怎样留下可复放的证据；中断或恢复会话之后，又凭什么判断动作做到了哪一步。
+coding agent harness (代码智能体运行框架) 把模型接到 shell、文件编辑等工具和本地运行环境上。模型提出工具调用或补丁，harness 检查工具、参数和权限，再交给本地进程执行。沙箱、审批、hook (生命周期钩子)、Skill 和测试各有职责。本章沿一次本地修复，讲清请求怎样放行、消息怎样推进这轮执行，以及中断后凭什么判断动作做到了哪一步。
 
 ## 案例：修复一个空名称校验
 
 CI 诊断助手的只读调用 `c1` 观察到：测试 `reject_empty_name` 预期空名称返回 HTTP `400`，实际得到 `200`。这只是测试观察，不足以说明根因。本章用一个合成的本地夹具 `validator.py` 演示修复路径；它不对应任何真实项目，也不是 build 42 的真实源码。用户要求修正这个边界行为并检查差异；这项任务只改本地代码，不建工单、不推送、不部署。
 
-本章以 OpenAI 的 Codex CLI 为具体运行时，hook 与权限相关的行为在 `codex-cli 0.167.0` 上核验（2026-11-12）。Codex CLI 是包住模型的程序，不是模型本身。模型写出补丁或声称“已修复”，既不授予文件系统或业务权限，也不证明操作成功。
+权限和 hook 以 `codex-cli 0.167.0` 为例（2026-11-12 核验），调度还会对照 Qwen Code。
 
 一次获准的 shell 调用的路径如下：
 
@@ -43,6 +43,8 @@ sequenceDiagram
 
 由此得出三条规则。第一，审批是请求级控制，批准一次不会放开后续操作。第二，审计时要记录进程**实际生效**的文件和网络范围，单看批准记录说明不了这一点。第三，两条轴都不替业务服务判断当前身份能否操作某个资源；shell 网络、托管网页搜索、远端 MCP 服务和连接器又各是不同的边界，不能从本地 shell 的配置推断其他工具是否联网。
 
+在生产告警场景中，只读取证与人工批准处置怎样衔接，见[告警触发后，Codex 能把调查推进到哪一步？](../../engineering-foundations/practice/incident-diagnosis-and-recovery.md#告警触发后，Codex%20能把调查推进到哪一步？)。
+
 > [!info] 实例：Codex CLI 0.167.0 的沙箱与审批选项
 > 本机 `codex --help` 列出三种 shell 沙箱：`read-only`（只读）、`workspace-write`（工作区可写）、`danger-full-access`（完整访问）；以及两种审批策略：`on-request`、`never`。`on-request` 表示模型可以决定何时申请批准，不表示每个受限命令都会弹窗；`never` 不请求用户批准，越界请求也不会因此获准。
 >
@@ -71,6 +73,54 @@ sequenceDiagram
 | 审批策略 | 决定何时暂停请求批准，未获批准时怎么处理 | 不限制已获准进程实际能触及的路径和网络 |
 | 操作系统沙箱 | 限制子进程实际可读写的目录和网络 | 不代替业务服务判断当前身份能否操作资源 |
 | 测试与人工审阅 | 判断观测结果是否满足本次代码契约，检查 diff (代码差异) | 只覆盖检查过的代码和用例，不能单独证明生产行为 |
+
+## 一轮运行怎样响应模型、工具和用户的事件？
+
+“修复 `validator.py`”启动一个 turn (用户轮次)。这一轮里可以多次请求模型、执行工具并把结果送回模型。事件驱动的循环每收到一条消息，就结合当前状态决定下一步。消息可以是请求，比如“取消这一轮”，也可以报告已发生的事，比如“测试进程退出”。文本分片到达时就可以显示。工具调用要等参数完整并通过前文的检查，需要审批时还要等批准。
+
+下图跟踪夹具的第一次本地测试，调用 ID 为 `call-test`。需要审批时，图中走获批的分支。取消分支示意轮次先结束、测试进程稍后退出的情形。
+
+~~~mermaid
+%%{init: {"theme": "neutral", "sequence": {"actorMargin": 42, "width": 115, "height": 38, "mirrorActors": false, "messageFontSize": 15, "noteFontSize": 14}}}%%
+sequenceDiagram
+    accTitle: 修复 validator.py 时的第一次测试
+    accDescr: 界面先显示模型文本，测试经检查后执行。有效结果进入下一次模型请求。若取消先结束轮次，进程仍可能稍后退出。
+    participant C as 客户端
+    participant H as harness
+    participant M as 模型
+    participant T as 测试进程
+    C->>H: 请求修复 validator.py
+    H->>M: 发出第一次模型请求
+    M-->>H: 文本分片
+    H-->>C: 显示「我先跑测试」
+    M-->>H: 完整的测试调用 call-test
+    opt 这次命令需要获批
+        H-->>C: 发出审批请求
+        C->>H: 批准该调用
+    end
+    H->>T: 放行测试命令
+    alt 本轮仍在等待 call-test
+        T-->>H: 输出与退出码 1
+        H->>M: 再次请求，带上 call-test 的结果
+    else 取消先结束本轮
+        C->>H: 请求取消这一轮
+        H->>T: 发出停止信号
+        H-->>C: 本轮已取消
+        T-->>H: 迟到的退出结果
+    end
+~~~
+
+调度器记录当前轮次、等待中的调用和结束状态。比如测试还在跑时，用户补一句“也测全空白名称”，调度器确认消息属于当前轮次，再把它排入后续模型输入。测试结果到达时，用轮次和 `call-test` 找到正在等它的请求。轮次因取消已经结束时，迟到的结果不会再触发模型调用。进程何时退出、文件写到了哪里，仍要查执行进程的记录。
+
+模型和工具按顺序往返时，用依次等待结果的循环就能表达执行顺序，也可以接流式回调和取消信号。若用户输入、工具结果和计时信号能各自到达，用显式消息便于追踪谁改变了状态。采用这种方式时，要定好同一轮次内的处理顺序、迟到和重复消息的处理规则，以及队列拥塞或处理器失败时怎样结束。工具能否同时执行，取决于依赖关系和执行许可。要跨进程接续，还需要[应用保存的检查点](../runs/run-identity-and-authoritative-state.md#哪些记录能证明运行到了哪一步？)。
+
+> [!info] 实例：Qwen Code v0.28.6 的事件总线内核
+> 此版让已在使用共享循环的 Headless (非交互模式) 和 Ink 交互终端默认切到 event bus (事件总线) 调度。`Conversation` 发出 `llm.request` 请求模型。收到表示模型响应已结束的 `llm.settled` 后，才决定结束还是派发这一批工具调用。收到表示工具批次收尾的 `tool.settled` 后，再决定是否请求模型。总线用内存中的 `runId` 路由事件，按发布顺序交给同一运行的同一订阅者。处理器再核对结果是否属于当前模型请求。
+>
+> 文本分片经回调交给界面。各入口把自己的审批流程接入工具调度器，hook 的请求与答复由另一条 `MessageBus` 用 `correlationId` 配对。取消后的收尾时限见[取消请求怎样按运行进度处理？](../runs/disconnect-cancel-and-user-input.md#取消请求怎样按运行进度处理？)。
+
+> [!info] 实例：Codex CLI 0.167.0 的核心与 App Server
+> 核心从 `Submission` 通道接收中断、审批答复等操作，由 `submission_loop` 分派。发给客户端的更新通过 `Event` 通道送出，模型与工具的往返在 `run_turn` 中由循环组织。App Server 通过双向 JSON-RPC (基于 JSON 的远程过程调用) 连接客户端，既接收启动、中途输入和取消请求，也向客户端发审批请求。各类通知如何更新气泡和工具卡，见[四类标识各管什么？](../../frontend/ui-state/streaming-ai-chat.md#四类标识各管什么？)。
 
 ## Skill 怎样承载业务规则？
 
@@ -136,6 +186,8 @@ class T(unittest.TestCase):
 
 这份证据支持的范围是：三个本地输入符合示例契约。它不证明真实项目的根因、未测的输入类型或生产行为，也不授权提交、推送或部署。
 
+在生产兼容迁移里，局部复现通过后还要用线上样本复验差异，见[拿到什么证据才交接生产职责？](../../engineering-foundations/practice/agent-assisted-migrations.md#拿到什么证据才交接生产职责？)。
+
 ## planner 怎样约束验收结果，又留出实现选择？
 
 长任务可以由 planner 先写下可观察的功能契约，再让实现者决定代码怎么组织。Anthropic 的长时应用开发案例里，契约要求用户在画布上拖出一个矩形区域后，区域内每个格子都填入当前选中的 tile。评估者用浏览器测试检查这一点，发现实现只改了起点和终点两个格子，原因是拖动结束时没有调用矩形填充逻辑。
@@ -146,7 +198,7 @@ class T(unittest.TestCase):
 
 ## 实例：Codex hooks 怎样介入工具生命周期？
 
-hook (生命周期钩子) 是特定运行时在定义好的事件发生时调用的脚本或 MCP 工具。它可以补充上下文、拦截受支持的工具请求或检查执行结果，但不是所有 harness 都有的通用接口。以下均为 Codex CLI 0.167.0 的行为。
+hook 是特定运行时在定义好的事件发生时调用的脚本或 MCP 工具。它可以补充上下文、拦截受支持的工具请求或检查执行结果，但不是所有 harness 都有的通用接口。以下均为 Codex CLI 0.167.0 的行为。
 
 ### 工具调用前后的三个事件
 
@@ -206,6 +258,8 @@ Codex 据此在工具运行前阻断这次调用。这是 Codex 的 hook 输出 
 
 这些事件不是每个工具调用都依次经过的流水线。其中只有 9 个事件接受 `matcher`，其余忽略该字段。各事件的输入、匹配方式和输出效果由产品版本定义；升级 Codex 时要核实当前安装版本的配置和 schema，不能把当前文档或其他 harness 的事件名直接套到旧版本上。
 
+`PreCompact`、`PostCompact` 可用来标记压缩前后，便于对照续跑结果。何时触发、保留什么，见[何时压缩正在进行的任务，谁决定保留什么？](../context/context-budget-and-state-layers.md#何时压缩正在进行的任务，谁决定保留什么？)。
+
 ## 中断、断线或 resume 之后怎样恢复？
 
 中断后要先分开两件事：用什么标识找到这个动作，以及这个动作实际执行到了哪一步。
@@ -230,6 +284,8 @@ Codex 据此在工具运行前阻断这次调用。这是 Codex 的 hook 输出 
 
 接续记录应同时指向会话和项目状态：当前工作树、检出的提交和未提交差异、测试命令及其退出码、被测工具的版本。本例对应的是：失败证据从 `c1` 读取；修复状态从工作树和 `python3 -B -m unittest discover -s . -v` 的结果核对；hook 与权限行为的被测版本是 `codex-cli 0.167.0`。只有来源、代码状态和测试结果对应同一版本时，旧会话里的结论才能用于判断当前修复。各编码 Agent 产品怎样恢复同一条任务事实，见[Claude Code、Codex、Devin 和 Cursor 怎样恢复同一条任务事实](../context/coding-agent-task-recovery.md)。
 
+若进程仍在、只是历史快装不下，可在保留这份接续记录后[压缩下一次调用的输入](../context/context-budget-and-state-layers.md#何时压缩正在进行的任务，谁决定保留什么？)。
+
 ## harness 放行的只是一次具体请求
 
 harness 放行的永远是一次具体请求，由沙箱限制它能碰到什么、由审批决定要不要问人、由测试和差异判定结果；模型的补丁和“已修复”只是提议。涉及业务资源的写入，仍要回到[授权一章的五道关](authorization-gates-for-actions.md)。
@@ -244,7 +300,10 @@ harness 放行的永远是一次具体请求，由沙箱限制它能碰到什么
 > - **项目说明文件的发现与合并**（同上）。OpenAI，[Custom instructions with AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md)，项目目录内发现 `AGENTS.md` 的路径与合并顺序、会话启动时重建指令链。
 > - **hook 事件、发现配置、信任、matcher、三个工具事件的输出契约**（“实例：Codex hooks 怎样介入工具生命周期”）。OpenAI，[Hooks](https://developers.openai.com/codex/hooks)，事件表、“Where Codex looks for hooks”“Review and trust hooks”“Matcher patterns”“Tool coverage”“PreToolUse”“PermissionRequest”“PostToolUse”。
 > - **0.167.0 的 14 个事件、9 个接受 matcher 的事件及 schema**（同上）。OpenAI Codex [rust-v0.167.0 release](https://github.com/openai/codex/releases/tag/rust-v0.167.0)，源码 [commit `086ccc8`](https://github.com/openai/codex/tree/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a)：`codex-rs/hooks/src/lib.rs` 的 `HOOK_EVENT_NAMES` 与 `HOOK_EVENT_NAMES_WITH_MATCHERS`；`codex-rs/hooks/src/schema.rs` 的输入输出类型；`codex-rs/core/src/hook_runtime.rs` 的调用前、权限请求、调用后调度；`codex-rs/core/src/tools/approvals.rs` 的审批决策流程。
+> - **默认入口、事件投递与模型和工具的交接**（“一轮运行怎样响应模型、工具和用户的事件？” Qwen 实例）。Qwen Code [v0.28.6](https://github.com/QwenLM/qwen-code/releases/tag/v0.28.6)，2026-11-26，commit `2480e80`，“Agent runtime & kernel”。见[内核设计](https://github.com/QwenLM/qwen-code/blob/v0.28.6/docs/design/2026-11-11-event-bus-agent-loop.md)的 Identity and event mapping、State and ownership、Delivery and failure 及 Why not reuse an existing bus，以及[默认值表](https://github.com/QwenLM/qwen-code/blob/v0.28.6/packages/core/src/config/agent-loop-rollout.ts#L40-L58)、[轮次推进源码](https://github.com/QwenLM/qwen-code/blob/v0.28.6/packages/core/src/event-bus/conversation.ts#L54-L159)与[入口提供的调度选项](https://github.com/QwenLM/qwen-code/blob/v0.28.6/packages/core/src/core/agent-loop.ts#L277-L296)。
+> - **核心收操作、发事件与 App Server 协议**（同节 Codex 实例）。Codex CLI 0.167.0，commit `086ccc8` 的 [`SessionIo`](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/core/src/session/mod.rs#L442-L450)、[`submission_loop`](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/core/src/session/handlers.rs#L459-L520)和 [`run_turn`](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/core/src/session/turn.rs#L482-L609)；[Codex App Server](https://developers.openai.com/codex/app-server)，2026-12-01 核对，Lifecycle overview、Approvals。
 > - **Codex 本地沙箱的操作系统隔离设计**（实例 callout 最后一段）。OpenAI，[Inside the Codex sandbox](https://openai.com/index/inside-the-codex-sandbox/)，2026-11-18。具体行为依产品、版本、平台和权限配置而定。
 > - **Planner、实现者与评估者的功能契约，及模型升级后的脚手架变化**（“planner 怎样约束验收结果”）。Anthropic，[Harness design for long-running application development](https://www.anthropic.com/research/harness-design-long-running-apps)，2026-03-24。结果限于其交互式应用和 DAW 实验，不构成跨模型的固定建议。
 > - **长时运行的初始化、进度清单与编码循环**（“长任务接续要保存哪些状态”）。Anthropic，[Effective harnesses for long-running agents](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents)，2025-11-26。适用范围限于其模型与任务。
 > - **夹具复放**（“一次本地修复怎样留下可复放的证据”）。本章两个夹具文件在 Python 3 下用 `python3 -B -m unittest discover -s . -v` 复放：基线 2 个失败、退出码 1；补丁后 3 个通过、退出码 0。
+> - **局部复现与线上差异复验**（“一次本地修复怎样留下可复放的证据”的迁移延伸）。Anthropic，[Migrating our Messages API to Rust](https://www.anthropic.com/research/migrating-api-to-rust)，2026-11-25，§03 Inner loop、Outer loop，图 11、13。

@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="432" viewBox="0 0 740 432" role="img" aria-labelledby="title desc">
+  <title id="title">位置 3 的注意力可以读到哪些跨轮 KV？</title>
+  <desc id="desc">MoLT-KV 在反馈轮的第 2 层读上轮位置 1、2 的 memory KV，再读本轮位置 3 的第 1 层和第 2 层 local KV。GLM-5.4 布局的教学例中，k 和窗口宽都取 2。第二轮读首轮选中的位置 1、2，以及本轮窗口位置 2、3。位置 2 的两对 K/V 都参加同一次 softmax。</desc>
+  <defs>
+    <style>
+      text { font-family: "PingFang SC", "Noto Sans CJK SC", Arial, sans-serif; fill: #25374c; font-size: 15px; }
+      .panel { fill: #fff; stroke: #ccdaea; }
+      .title { font-size: 19px; font-weight: 700; }
+      .label { font-weight: 600; }
+      .sub { fill: #50647d; font-size: 14px; }
+      .prefix { fill: #eaf3ff; stroke: #a2bfe1; }
+      .local { fill: #e9f6ef; stroke: #9bcbb7; }
+      .empty { fill: #f7f9fc; stroke: #d5dfeb; stroke-dasharray: 4 3; }
+      .cell { text-anchor: middle; }
+    </style>
+  </defs>
+  <rect width="740" height="432" rx="16" fill="#f8fafe"/>
+  <rect class="panel" x="16" y="12" width="708" height="195" rx="14"/>
+  <rect class="panel" x="16" y="220" width="708" height="199" rx="14"/>
+
+  <text class="title" x="36" y="41">MoLT-KV · 反馈轮第 2 层在位置 3 读什么</text>
+  <g class="cell">
+    <text class="sub" x="320" y="70">位置 1 · abab</text>
+    <text class="sub" x="470" y="70">位置 2 · c</text>
+    <text class="sub" x="620" y="70">位置 3 · a</text>
+
+    <rect class="prefix" x="254" y="82" width="132" height="36" rx="7"/>
+    <rect class="prefix" x="404" y="82" width="132" height="36" rx="7"/>
+    <rect class="empty" x="554" y="82" width="132" height="36" rx="7"/>
+    <text x="320" y="105">由 z₁ 投影</text>
+    <text x="470" y="105">由 z₂ 投影</text>
+    <text class="sub" x="620" y="105">同位置被屏蔽</text>
+
+    <rect class="local" x="554" y="132" width="62" height="36" rx="7"/>
+    <rect class="local" x="624" y="132" width="62" height="36" rx="7"/>
+    <text class="sub" x="320" y="155">—</text>
+    <text class="sub" x="470" y="155">—</text>
+    <text x="585" y="155">第 1 层</text>
+    <text x="655" y="155">第 2 层</text>
+  </g>
+  <text class="label" x="36" y="97">上轮末状态 → memory KV</text>
+  <text class="sub" x="36" y="114">只读严格前缀 j &lt; 3</text>
+  <text class="label" x="36" y="155">本轮位置 3 的 local KV</text>
+  <text class="sub" x="36" y="190">q₃ 对四个 key 打分，四个分数共用一次 softmax</text>
+
+  <text class="title" x="36" y="250">GLM-5.4 布局的手算例 · 第二轮在位置 3 读什么</text>
+  <g class="cell">
+    <text class="sub" x="320" y="278">位置 1 · abab</text>
+    <text class="sub" x="470" y="278">位置 2 · c</text>
+    <text class="sub" x="620" y="278">位置 3 · a</text>
+
+    <rect class="prefix" x="254" y="290" width="132" height="36" rx="7"/>
+    <rect class="prefix" x="404" y="290" width="132" height="36" rx="7"/>
+    <rect class="empty" x="554" y="290" width="132" height="36" rx="7"/>
+    <text x="320" y="313">V = 1</text>
+    <text x="470" y="313">V = 3</text>
+    <text class="sub" x="620" y="313">此次未选</text>
+
+    <rect class="empty" x="254" y="340" width="132" height="36" rx="7"/>
+    <rect class="local" x="404" y="340" width="132" height="36" rx="7"/>
+    <rect class="local" x="554" y="340" width="132" height="36" rx="7"/>
+    <text class="sub" x="320" y="363">已滑出窗口</text>
+    <text x="470" y="363">V = 5</text>
+    <text x="620" y="363">V = 7</text>
+  </g>
+  <text class="label" x="36" y="313">首轮选中的主 KV · k = 2</text>
+  <text class="label" x="36" y="363">第二轮窗口 KV · W = 2</text>
+  <text class="sub" x="36" y="400">位置 2 的两对 K/V 都参与打分 · 四条同分时输出为 4</text>
+</svg>

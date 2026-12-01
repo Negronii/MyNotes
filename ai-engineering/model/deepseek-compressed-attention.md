@@ -2,7 +2,7 @@
 
 案例：模型读入一份长技术报告，随后要回答一个需要拼接相隔很远的几处内容的问题。它既要找到远处线索，又要保留最近几句的细节；如果每层都保存并读取全部历史 K/V，存储和读取都会随长度线性增长。本章用 DeepSeek 公开的三代设计回答怎样压缩这份状态：V3 的 Multi-Head Latent Attention (多头潜注意力，MLA)、V3.2 的 DeepSeek Sparse Attention (DeepSeek 稀疏注意力，DSA)，以及 V4 预览版的 Compressed Sparse Attention (压缩稀疏注意力，CSA)和 Heavily Compressed Attention (重度压缩注意力，HCA)。读者手上已有的输入是因果注意力和 KV 缓存的基本概念：每个新位置在每层算出 query、key、value，把 K/V 存起来供后面的位置读取（见[模型怎样把提示词算成下一个词元？](next-token-computation.md)）。
 
-这三种设计分属不同模型，一条请求只经过所用模型实际包含的层。文中的压缩率、窗口、层排布和实验数字只属于注明的模型配置。CSA/HCA 的机制、层数和容量演算特指 DeepSeek-V4 **预览版**（技术报告 v1，2026-04-26）；2026 年 9 月发布的 V4.1-Flash 已改用另一套架构（报告称 CED 与 CSA2，并改用 Single-Pass mHC），它报告的 890 bytes/token 是 V4.1 配置的全局 KV，不能用本章公式套算。
+本章的压缩率、窗口和层排布均对应注明的模型配置。CSA/HCA 的机制和容量演算特指 DeepSeek-V4 **预览版**（技术报告 v1，2026-04-26）。2026 年 9 月发布的 V4.1-Flash 改用 Causal Encoder-Decoder（CED）、Compressed Sparse Attention 2（CSA2）和 Single-Pass mHC，其全局 KV 的容量见[容量章的跨层共享](kv-cache-and-serving-capacity.md#数有几份独立存储的%20K/V)。
 
 > [!info] 本章的记号
 > - **行向量约定。** 本章所有向量都是行向量，权重矩阵右乘：$h W$。DeepSeek-V2/V3 论文用列向量 $W h$，二者互为转置；V4 论文用行向量。缓存矩阵和 key 矩阵每行对应一个位置或一条摘要。
@@ -158,6 +158,8 @@ V3.2 的 top-k 单位是历史位置。它的解码路径仍为每个位置保�
 逻辑上只有至多 $k$ 条主 KV 参与加权，实际少读少算则需要稀疏 kernel。DeepSeek-V3.2-Exp 的 PyTorch 参考实现在 prefill 和 decode 中都先算完整的 dense 分数，再把未选位置掩成负无穷；decode 的最终加权也仍覆盖完整 latent 缓存。这份演示代码用“dense 加掩码”实现同样的选择语义，不能据它说物理访问已从 `T` 降到 $k$。
 
 即使主注意力换成稀疏 kernel，索引器仍要给全部候选打分：单步 decode 的打分工作随 `T` 增长，整段 prefill 的候选对仍是 $O(T^2)$。top-k 缩小了主注意力的范围，但候选搜索不会因此变成常数成本。实际速度和质量还取决于精度、索引头数、选择条数、kernel 和检索召回，需要端到端测量。
+
+同一词元执行多轮时，可以只做一次候选搜索，再用各轮的 Q 分别计算主注意力，见[GLM-5.4 的跨轮索引复用](recurrent-depth-transformers.md#第二轮读哪些%20KV？)。
 
 ### 离散选择之前的索引器怎样训练？
 

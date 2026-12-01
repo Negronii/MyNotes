@@ -301,6 +301,8 @@ $$
 
 **detach 与离散选择一起出现时。** DeepSeek-V3.2 的稀疏注意力先用 indexer 打分、再按 top-k 选位置，训练时用 detach、离散选择和 indexer 自己的辅助损失共同限定梯度路径，见[DeepSeek 怎样压缩长上下文的注意力状态？](../model/deepseek-compressed-attention.md)。DeepSeek-V4 报告公开了训练阶段安排，但没有给出能直接照用的完整 indexer 损失和 detach 配方；不应从推理代码里的整数选择反推 V4 的训练损失。
 
+共享层多轮执行时，对跨轮状态做 `detach` 可以限制末轮损失向前回传的轮数，见[截断与逐轮监督的算例](../model/recurrent-depth-transformers.md#截断和深度监督各改哪条路径？)。
+
 ## 优化器怎样用算好的梯度改参数：SGD、AdamW 和 Muon
 
 到这里，反向传播只回答了“损失怎样依赖参数”：它在当前 $W$ 上算出 $G_W$，还没有改 $W$。优化器回答另一个问题：根据梯度、学习率和历史状态，这一步之后参数取什么值。**从这一节起 $t$ 表示训练步**：第 $t$ 次更新从 $W_{t-1}$ 开始，在它上面算出 $G_t=\nabla_W\mathcal{L}_t(W_{t-1})$，得到 $W_t$。

@@ -47,16 +47,14 @@
 | 检查点 | 已完成的步骤、`call-r1` 的订单与资格观察、`call-r2` 的提议、`Q-204` 引用与确认记录 | 哪些观察和决策已经记录，下一步从哪里继续 | 记录之后发生的远端动作 |
 | 副作用记录（操作账本） | `R-204`、`plan_digest`、账户范围、完整请求参数、`K-R204`、每次发送意图、提供方退款 ID 与状态 | 外部动作是否已发起、已确认，或仍结果未知 | 意图之后请求是否真的送达 |
 | 交付连接：HTTP 响应、事件流、WebSocket | `202` 受理回执、“正在处理退款”之类的进度事件 | 这一次交付送到了哪里 | 断线不改变运行事实 |
-| 模型上下文与 KV cache / prompt cache | 本轮对话、可复用的前缀计算 | 能减少重复计算 | 审批、运行状态或外部结果 |
+| 模型上下文与 KV cache / prompt cache | 本轮输入、可复用的计算状态 | 这轮给模型提供了什么材料、哪些计算能复用 | 审批、运行状态或外部结果 |
 | 队列消息 | “`run-o73-1` 可以被处理”的唤醒信号 | 有一项工作等着领取 | 可能被重投，不是状态的权威记录 |
 
 前三类由应用在条件事务里写入，是恢复的依据；后三类只是让工作发生或让人看到工作的通道。队列消息只是唤醒线索，broker 的投递和消费者的确认都不证明业务完成，见[发布确认、消费者确认和业务完成各证明什么？](../../engineering-foundations/services/queue-delivery-and-acknowledgement.md)。主线三交来的记录分别落在这里：获批草稿和审批记录在检查点里，grant 引用在单独的授权记录里，发送意图在操作账本里。
 
 ## 检查点和推理缓存各恢复什么？
 
-检查点保存的是应用已经知道的事实：工具调用 ID、工具返回的结果、确认过的方案、外部结果标识和下一步骤。模型上下文里的文字、模型回复 ID、前缀缓存和推理引擎的 KV cache 都只复用计算，代替不了这些事实。以 OpenAI 的 prompt caching 为例，缓存按模型与配置过期，也不保证每次命中；它省的是重复前缀的计算，不是运行账本。前缀缓存在引擎和账单上怎样起作用，见[重复的前缀怎样在引擎里复用，又怎样体现在 API 账单上](../model/prefix-reuse-and-prompt-caching.md)。
-
-供应商的服务端线程也是同样的定位。以 Anthropic 当前处于 beta 的 Message Threads 为例：后续请求引用上一条回复的 ID，服务端就能重建完整输入，省去重复上传历史；但线程只尽力短期保留，也不能分支或修改旧消息。应用仍要自己保存完整消息历史、`runId`、检查点和操作账本，线程过期时才能重建请求。哪些状态必须留在应用里，见[每次调用的上下文预算该怎样分配，哪些状态必须留在应用里](../context/context-budget-and-state-layers.md)。
+检查点保存应用已经掌握的事实，包括工具调用及结果、确认过的方案、外部结果标识和下一步。模型上下文为生成提供材料，前缀缓存和 KV cache 负责[复用推理计算](../model/prefix-reuse-and-prompt-caching.md)。供应商的会话或回复 ID 可以用来[续接服务端 thread](../context/context-budget-and-state-layers.md#服务端%20thread%20只改变传输方式)，把保存过的消息组装回模型输入。运行从哪一步继续、外部动作还要核对什么，仍由检查点和操作账本决定。
 
 从检查点重建运行时若要再次调用模型，输出可能和上次不同，还会再产生费用。如果某个外部动作结果未知，必须先对账，不能让新一轮生成去决定是否重做。
 
@@ -65,6 +63,11 @@
 更复杂的编排可以使用保存事件历史的工作流运行时。以 Temporal 为例，它把工作流发出的命令和活动返回的结果记成 event history (事件历史)，worker 崩溃后按历史重放，重建编排状态。这能恢复应用的工作流，但有两件事它不做：它不会让模型调用变得确定，也不会替你判断一个历史里没有记下结果的远端写入有没有提交。用了这类运行时，仍要为每个外部写入定义操作记录，以及幂等或对账契约。
 
 持久化的关键不在于用哪种技术。运行表、操作记录加持久队列就能完成本主线的全部职责；要检验的是：进程、连接或 worker 消失后，系统仍能回答“任务到哪一步、外部动作发生了什么”。
+
+> [!info] 实例：Qwen Code v0.28.6 的 Action parking (托管会话挂起)
+> 托管会话遇到可恢复的审批或提问时，先保存接续记录，包括原始请求 `Prompt`、待审或待答项 `Action` 的身份和截止时间。过了空闲期，若这项等待是会话里唯一的在途工作，harness 封存会话并写下挂起凭证，记录原 `Prompt` 的 ID、下次唤醒时刻和适用的审批版本。
+>
+> 控制面核对凭证仍对应当前等待，才用条件更新释放该轮次的派发租约。收到决定、取消、审批模式变更，或到了唤醒时刻，控制面会重新派发原 `Turn`（处理该请求的轮次）。接手的 harness 从保存的记录恢复同一个 `Action`，根据唤醒原因继续或结束。这项能力默认关闭，开启时还依赖控制面的重新派发功能 `wake-dispatch.enabled`。
 
 ## 退款运行会经过哪些状态？
 
@@ -115,7 +118,7 @@ stateDiagram-v2
 | `effect_in_flight` | 当前 attempt 已登记发送意图，请求可能正在发送或处理 | 当前 attempt 按回执推进：`succeeded` 转 `completed`，`pending` 或 `requires_action` 转 `provider_pending`；lease 过期后由扫描器转 `effect_unknown` | 同上 |
 | `effect_unknown` | 已登记意图，但没有可判定的结果 | 对账 worker：找到 `pending`、`succeeded` 对象分别转 `provider_pending`、`completed`，找到 `failed` 或 `canceled` 对象转 `failed`；满足全部前提时才可同键重放 | 同上 |
 | `provider_pending` | 回执或对账给出的提供方退款对象已核实，仍是 `pending` 或 `requires_action` | 读取提供方对象的 worker 或已验签事件：读到 `succeeded` 转 `completed`，读到 `failed` 或 `canceled` 转 `failed` | 同上 |
-| `cancel_requested` | 已有发送意图时收到取消；停止新动作，只读对账 | 对账 worker：确认已退款转 `completed`，读到 `failed` 或 `canceled` 对象转 `failed` | [断线、取消与用户输入](disconnect-cancel-and-user-input.md) |
+| `cancel_requested` | 已有发送意图时收到取消；停止新动作，只读对账 | 对账 worker：确认已退款转 `completed`，读到 `failed` 或 `canceled` 对象转 `failed`，证实没有也不会有退款则转 `canceled` | [断线、取消与用户输入](disconnect-cancel-and-user-input.md) |
 | `completed` | 终态：提供方确认退款 `succeeded`，答复已保存 | 不再变化 | — |
 | `rejected` | 终态：客户拒绝方案，未产生发送意图 | 不再变化 | — |
 | `canceled` | 终态：证实没有退款，也不会再有退款被提交。尚未登记发送意图的 `accepted`、`queued`、`running`、`awaiting_input`、`awaiting_approval` 收到取消时直接进入 | 不再变化 | 取消的完整条件见[断线、取消与用户输入](disconnect-cancel-and-user-input.md) |
@@ -192,6 +195,8 @@ sequenceDiagram
 | 提供方退款 ID | `re_demo_204` | 支付提供方 | 提供方那一侧的退款对象 | 只有核实账户、原支付、金额、币种和操作关联后，才能绑定到 `R-204` |
 | 事件序号 | `seq=10`、`11`… | 服务端 | 交付给客户端的事件位置 | 只在服务端仍保留事件时能续读 |
 
+接入 harness 后，可把产品的会话或轮次 ID 作为关联字段，映射到本例跨执行代次的 `runId`。例如 Qwen 也用 `runId` 这个名字，它在[事件调度](../actions/coding-agent-harness.md#一轮运行怎样响应模型、工具和用户的事件？)中只标识一次内存中的循环。
+
 ## 恢复靠应用持有的记录，接着要让每一步有界并只被一个执行者推进
 
 本章确立了主线四的基础：应用自己持有运行记录、检查点和操作账本，连接、流、worker、队列消息和模型缓存都只是参与者；`runId`、`tool_call_id` 和 `attempt` 各管一层；状态机总图和词汇表是后续各章的共同语言。运行处在 `running` 时，每一次模型调用本身也要有界，否则一个卡住的请求会拖住整个运行，这是下一章[怎样让一次模型 API 调用在限额、失败和截止时间内有界](bounded-model-api-calls.md)的问题。之后，[请求受理后，怎样保证任务最终被执行且不被两个 worker 同时推进](accepting-queuing-and-claiming-runs.md)从第 1 步开始，把一次提交变成只被一个 attempt 推进的运行。
@@ -199,6 +204,7 @@ sequenceDiagram
 > [!info]- 来源
 >
 > - **事件历史重建工作流状态，但不判定未记录的远端副作用**（“事件历史能恢复什么”）。Temporal，[Event History](https://docs.temporal.io/encyclopedia/event-history)，核对日期 2026-11-06；说明工作流命令和活动结果怎样记录、worker 崩溃后怎样重放。它是运行时实现例。
-> - **prompt cache 只复用匹配前缀的计算，按模型与配置过期且不保证命中**（“检查点和推理缓存各恢复什么”）。OpenAI，[Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)，核对日期 2026-11-06，“What is the prompt cache?”“Cache lifetime”及常见问题。运行身份、操作账本和审批记录是本文的应用架构扩展。
-> - **服务端线程只重建输入、短期保留、不能分支**（同上）。Anthropic，[Message Threads API 文档](https://platform.claude.com/docs/en/build-with-claude/message-threads)，核对日期 2026-11-12，“How message threads work”“Recover when a thread can’t be continued”；当前为 beta。
+> - **持久等待、封存凭证、释放派发租约与恢复原轮次**（“事件历史能恢复什么？”的托管会话实例）。Qwen Code v0.28.6，2026-11-26，[Managed Action Parking](https://github.com/QwenLM/qwen-code/blob/v0.28.6/docs/design/2026-11-21-managed-action-parking.md)，§1.3、§§3–4、§9，[PR #18115](https://github.com/QwenLM/qwen-code/pull/18115)及[配置表](https://github.com/QwenLM/qwen-code/blob/v0.28.6/docs/users/managed-agent-configuration-reference.md#L37)的 `action-parking.enabled` 和 `wake-dispatch.enabled`。
+> - **循环标识的作用域**（“本主线用到哪些标识符？”）。Qwen Code v0.28.6，[事件总线设计](https://github.com/QwenLM/qwen-code/blob/v0.28.6/docs/design/2026-11-11-event-bus-agent-loop.md#identity-and-event-mapping)，Identity and event mapping。
+> - **缓存如何复用计算、服务端会话如何重建输入**（“检查点和推理缓存各恢复什么？”）。见[前缀缓存一章](../model/prefix-reuse-and-prompt-caching.md#API%20的%20prompt%20cache%20承诺了什么？)和[服务端 thread 实例](../context/context-budget-and-state-layers.md#服务端%20thread%20只改变传输方式)的来源。
 > - **退款案例的接口与对象**（“退款助手的一笔退款停在了哪里”、词汇表）。Stripe，[Create a refund](https://docs.stripe.com/api/refunds/create)（同一 Charge 可多次部分退款，支持 metadata）与 [Refund object](https://docs.stripe.com/api/refunds/object)（退款对象有唯一 ID，状态含 pending、requires_action、succeeded、failed、canceled；金额用最小货币单位），核对日期 2026-11-12。案例中的商户、grant、标识符与金额都是合成设定。

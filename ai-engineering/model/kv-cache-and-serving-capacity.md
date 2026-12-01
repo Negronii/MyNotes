@@ -1,8 +1,8 @@
 # KV 缓存怎样决定一台服务能接多少请求？
 
-参数训练好之后，每次调用的代价落在推理上。[逐词元计算一章](next-token-computation.md)说明了一件事：生成时每层都要保留此前所有位置的 key 和 value（K/V），新位置的 query 每步都要把它们读一遍。本章回答把这件事放到一台 GPU 服务上会怎样：一条请求要占多少显存，一个缓存池能同时放下几条请求，显存够了为什么回答还是慢，以及每种调度和优化手段各自改变哪一段成本。
+参数训练好之后，每次调用的代价落在推理上。[逐词元计算一章](next-token-computation.md)以标准因果全注意力为例。生成时，每层独立缓存各位置的 key (键，K) 和 value (值，V)，新位置的 query (查询，Q) 每步都读本层的历史。下文的预填充和增量解码示例沿用这个基线。本章把它放到一台 GPU 服务上，计算每条请求占多少显存、缓存池能同时放下几条请求，再分析显存够了为什么回答还是慢。
 
-本章用一个假设的服务配置贯穿始终。模型有 32 层，每层存 8 个 K/V 头，头宽 128，缓存用 BF16（每个数 2 字节）。每条请求的提示加已生成内容最长 8,192 个词元。一张 GPU 放下权重和工作区后，还剩 24 GiB 可分给 KV 缓存池。高峰时有 32 条请求同时到达。这些数字是教学选择，不对应某个具体模型，也不是实测结果。
+本章用一个假设的服务配置贯穿始终。模型有 32 层，每层存 8 个 K/V 头，头宽 128，缓存用 BF16（每个数 2 字节）。每条请求最多缓存 8,192 个词元。一张 GPU 放下权重和工作区后，还剩 24 GiB 可分给 KV 缓存池。高峰时有 32 条请求同时到达。这些数字是教学选择。
 
 ## 一条请求为什么先慢一次，再慢很多次？
 
@@ -56,11 +56,28 @@ $$
 
 公式里的每个因子都对应一种压缩办法。Grouped-query attention (分组查询注意力，GQA)在模型结构上减少 `H_kv`，[逐词元计算一章](next-token-computation.md)讲了它怎样让多个 query 头共享一组 K/V。KV 量化减少 `b`。两者可以叠加。量化另带缩放参数、精度损失和内核支持条件，所以存储减半不等于吞吐翻倍。
 
-这个公式只适用于“每层都按位置缓存逐头 K/V”的模型。滑动窗口层只保留最近若干位置；DeepSeek 的 MLA 把每个位置压成一条低维 latent，V4 预览版还按层混用压缩和窗口；Kimi Delta Attention 用一张固定大小的矩阵代替随长度增长的缓存。这些结构要逐层核算，见 [DeepSeek 怎样压缩长上下文的注意力状态](deepseek-compressed-attention.md) 和 [Kimi Delta Attention 怎样用一张固定矩阵读写历史](kimi-delta-attention-state.md)。
+直接乘 `L` 的前提是每层各存一份全长、同形状的逐头 K/V。滑动窗口层只保留最近若干位置。DeepSeek 的 MLA 把每个位置压成一条低维 latent，V4 预览版还按层混用压缩和窗口。Kimi Delta Attention 用一张固定大小的矩阵代替随长度增长的缓存。这些结构要按各份状态的实际形状核算，见 [DeepSeek 怎样压缩长上下文的注意力状态](deepseek-compressed-attention.md) 和 [Kimi Delta Attention 怎样用一张固定矩阵读写历史](kimi-delta-attention-state.md)。
+
+### 数有几份独立存储的 K/V
+
+多层读取同一份缓存时，载荷只计一次。Cross-Layer Attention (跨层注意力，CLA) 让相邻层成组，由组内第一层投影并追加 K/V。组内各层仍分别生成 Q、执行注意力，但都读这一份历史。每份缓存的形状、长度、精度相同时，用实际存储的组数代替公式里的 `L`。
+
+> [!example] 32 层，两层一组
+> 沿用 8,192 个位置、8 个 K/V 头、头宽 128 和 BF16。一份缓存每位置占 4 KiB，整段占 32 MiB。逐层独立存 32 份，共 **1 GiB**。若按 CLA2 每两层只存一份，则有 16 份，共 **0.5 GiB**。即使只存一份，两层各自执行注意力时仍可能分别从显存读取。
+
+[DeepCrossAttention (DCA) 的三路残差读出](architecture-variants.md#残差连接怎样为%20Q、K、V%20选取早期特征？)改变各层生成 K/V 用的输入，在全量注意力下仍按层独立存储。
+
+![DCA 相邻两层各存 K/V，CLA2 两层共读一份。相同 K/V 形状、精度与长度下，32 层的载荷分别是 1 GiB 和 0.5 GiB。](resources/kv-cache-layer-sharing.svg)
+
+You Only Cache Once（YOCO）从前半段（self-decoder）的输出生成一份全局 K/V，供后半段（cross-decoder）的所有层读取。前半段自己的滑动窗口或递归状态还要另算。
+
+DeepSeek-V4.1-Flash 的 Compressed Sparse Attention 2 (第二版压缩稀疏注意力，CSA2) 在指定层之间共享全局主 KV 和用于筛选的索引 key。共享这些缓存后，有些层仍重新选候选条目，有些层直接沿用先前选出的 ID。每层各有自己的窗口 KV。报告中的 **890 字节/词元**是常驻显存的全局 KV，来自跨层共享、压缩和 FP4 (4 位浮点) 等改动的叠加。
+
+若同一层还会运行多轮，要看每轮留下哪些历史条目，见[循环层组的 KV 布局](recurrent-depth-transformers.md#每轮产生哪些%20KV，要留到什么时候？)。
 
 ## 24 GiB 的缓存池能同时放下几条请求？
 
-每条全长序列要 1 GiB，所以 24 GiB 的池最多同时容纳 `floor(24/1) = 24` 条全长序列。高峰时的 32 条请求不能同时增长到 8,192 个位置。
+回到逐层独立缓存的配置。每条全长序列要 1 GiB，所以 24 GiB 的池最多同时容纳 `floor(24/1) = 24` 条全长序列。高峰时的 32 条请求不能同时增长到 8,192 个位置。
 
 24 是上限，实际只会更少。公式算的是 KV 数据载荷，它只是下界：
 
@@ -148,6 +165,8 @@ DistServe 论文在特定工作负载、互连和 TTFT/TPOT (time per output tok
 > - **因果缓存、prefill 与 decode 的分工与瓶颈（“一条请求为什么先慢一次，再慢很多次？”）。** Hugging Face，[Transformers 缓存说明](https://huggingface.co/docs/transformers/main/en/cache_explanation)；Agrawal et al.，[Sarathi-Serve](https://arxiv.org/abs/2403.02310)，§§2–4。
 > - **滑动窗口的可见范围与滚动缓存（“一条请求的 KV 占多少显存？”末段的对照）。** Jiang et al.，[Mistral 7B](https://arxiv.org/html/2310.06825#S2)，arXiv v1，§2，Figures 1–3。
 > - **GQA 与 KV 量化（“一条请求的 KV 占多少显存？”）。** Ainslie et al.，[GQA](https://aclanthology.org/2023.emnlp-main.298/)，EMNLP 2023，§2；Liu et al.，[KIVI](https://arxiv.org/abs/2402.02750)，§3；vLLM，[KV cache 配置](https://docs.vllm.ai/en/latest/api/vllm/config/cache/)，核对于 2026-11-12。
+> - **独立存储组数与跨层共享。** *Reducing Transformer Key-Value Cache Size with Cross-Layer Attention* v1（2024-05-21），§§2.2–2.3、图 1–2 对应生产层、共享组与读取量。*You Only Cache Once* v2（2024-05-09），§§2.1–2.2、图 2 对应共享全局 KV 和 self-decoder 状态。[CLA 论文](https://arxiv.org/html/2405.12981v1#S2) · [YOCO 论文](https://arxiv.org/html/2405.05254v2#S2)。
+> - **CSA2 的独立窗口、跨层缓存和索引复用。** *DeepSeek-V4.1-Flash Technical Report* v1（2026-09-17），摘要给出 890 字节/词元的全局载荷，§§2.2–2.4、图 4 对应跨层共享、索引模式和 FP4。[V4.1-Flash 报告](https://arxiv.org/html/2609.19969v1)。
 > - **权重切分（“权重本身放不下时怎么办”）。** vLLM，[Parallelism and Scaling](https://docs.vllm.ai/en/latest/serving/parallelism_scaling/)，核对于 2026-11-12。
 > - **FlashAttention 内核。** Dao et al.，[FlashAttention](https://arxiv.org/abs/2205.14135)，§3；[FlashAttention-4](https://arxiv.org/abs/2603.05451)，2026。
 > - **分页缓存、引用回收与写时复制。** Kwon et al.，[PagedAttention](https://arxiv.org/html/2309.06180v1)，arXiv v1，§§4.2–4.5、§§6–7（逻辑块、物理块、共享与性能边界；块大小 4 的例子）；vLLM，[Automatic Prefix Caching 设计的 Free/Eviction 段](https://docs.vllm.ai/en/latest/design/prefix_caching/#free)；vLLM，[原 PagedAttention 内核说明](https://docs.vllm.ai/en/latest/design/paged_attention/)，已标为历史文档。核对于 2026-11-12。

@@ -9902,7 +9902,7 @@ FIFO (先进先出) 队列只描述消息的排队和投递次序。多个 consu
 - broker 还在接收，不代表 worker 有处理能力。
 - worker 发出 ACK，只说明应用到达了自己选定的处理边界，不等于用户后来下载到了报表。
 
-用户结果怎样定义成 SLI、发布后的故障怎样从这些信号走到根因，见[怎样用用户结果衡量一个服务](#59.%20%E6%80%8E%E6%A0%B7%E7%94%A8%E7%94%A8%E6%88%B7%E7%BB%93%E6%9E%9C%E8%A1%A1%E9%87%8F%E4%B8%80%E4%B8%AA%E6%9C%8D%E5%8A%A1%EF%BC%8C%E5%B9%B6%E5%86%B3%E5%AE%9A%E8%BF%98%E8%83%BD%E4%B8%8D%E8%83%BD%E6%94%BE%E9%87%8F%EF%BC%9F)和[发布后用户结果变坏，怎样定位并确认恢复](#61.%20%E5%8F%91%E5%B8%83%E5%90%8E%E7%94%A8%E6%88%B7%E7%BB%93%E6%9E%9C%E5%8F%98%E5%9D%8F%EF%BC%8C%E6%80%8E%E6%A0%B7%E4%BB%8E%E4%BF%A1%E5%8F%B7%E8%B5%B0%E5%88%B0%E6%A0%B9%E5%9B%A0%E5%B9%B6%E7%A1%AE%E8%AE%A4%E6%81%A2%E5%A4%8D%EF%BC%9F)。
+用户结果怎样定义成 SLI、发布后的故障怎样从这些信号走到根因，见[怎样用用户结果衡量一个服务](#59.%20%E6%80%8E%E6%A0%B7%E7%94%A8%E7%94%A8%E6%88%B7%E7%BB%93%E6%9E%9C%E8%A1%A1%E9%87%8F%E4%B8%80%E4%B8%AA%E6%9C%8D%E5%8A%A1%EF%BC%8C%E5%B9%B6%E5%86%B3%E5%AE%9A%E8%BF%98%E8%83%BD%E4%B8%8D%E8%83%BD%E6%94%BE%E9%87%8F%EF%BC%9F)和[发布后用户结果变坏，怎样定位并确认恢复](#62.%20%E5%8F%91%E5%B8%83%E5%90%8E%E7%94%A8%E6%88%B7%E7%BB%93%E6%9E%9C%E5%8F%98%E5%9D%8F%EF%BC%8C%E6%80%8E%E6%A0%B7%E4%BB%8E%E4%BF%A1%E5%8F%B7%E8%B5%B0%E5%88%B0%E6%A0%B9%E5%9B%A0%E5%B9%B6%E7%A1%AE%E8%AE%A4%E6%81%A2%E5%A4%8D%EF%BC%9F)。
 
 ### 本章产出与下一步
 
@@ -10644,7 +10644,7 @@ r × T + b
 5. **长查询。** 若曾暂停 365 天汇总，先给 `user-17` 放开一次合法的长汇总，核验结果、查询耗时、数据库等待、并发和队列；稳定后再逐步恢复正常准入。短读取正常不能证明长查询已恢复。
 6. **客户端。** 收到 `Retry-After` 的客户端确实等待了；临时限制分步放宽时，重复同一组短读、长汇总和无权探针，观察合法成功率、拒绝率、链路和数据库信号。任何一项回退，就恢复刚放宽的策略并重新定位瓶颈。常驻的工作预算和并发、等待上限按实测容量保留。
 
-应急结束后，记录开始和结束时刻、受影响的路由、各层信号、提供商和边缘动作、拒绝与误伤情况、恢复探针的结果，再据此调整常驻额度和预案。事后复盘的通用流程见[发布后用户结果变坏，怎样定位并确认恢复](#61.%20%E5%8F%91%E5%B8%83%E5%90%8E%E7%94%A8%E6%88%B7%E7%BB%93%E6%9E%9C%E5%8F%98%E5%9D%8F%EF%BC%8C%E6%80%8E%E6%A0%B7%E4%BB%8E%E4%BF%A1%E5%8F%B7%E8%B5%B0%E5%88%B0%E6%A0%B9%E5%9B%A0%E5%B9%B6%E7%A1%AE%E8%AE%A4%E6%81%A2%E5%A4%8D%EF%BC%9F)。
+应急结束后，记录开始和结束时刻、受影响的路由、各层信号、提供商和边缘动作、拒绝与误伤情况、恢复探针的结果，再据此调整常驻额度和预案。事后复盘的通用流程见[发布后用户结果变坏，怎样定位并确认恢复](#62.%20%E5%8F%91%E5%B8%83%E5%90%8E%E7%94%A8%E6%88%B7%E7%BB%93%E6%9E%9C%E5%8F%98%E5%9D%8F%EF%BC%8C%E6%80%8E%E6%A0%B7%E4%BB%8E%E4%BF%A1%E5%8F%B7%E8%B5%B0%E5%88%B0%E6%A0%B9%E5%9B%A0%E5%B9%B6%E7%A1%AE%E8%AE%A4%E6%81%A2%E5%A4%8D%EF%BC%9F)。
 
 ### 本支线产出
 
@@ -11446,7 +11446,7 @@ report = session.scalar(
 
 **判据：删掉条件，测试必须失败。** 证明区分力的方法很直接：把要守的条件从实现里拿掉（或换回已知错误的写法），至少一条测试必须变红。思路与 mutation testing (变异测试) 相同：人为制造一个已知错误的版本，看测试能否把它“杀死”。本例中，把查询换回 `session.get(Report, report_id)` 后，所有者那条检查仍然通过，只有 `user-29` 经 acct-29 读 42 的那条失败。正是这条跨账户反例承担了全部区分力。
 
-**断言要精确到能排除泄露。** 只断言 `404` 不够；要断言 `user-29` 读 42 的正文与读不存在的 43 完全相同，才能证明响应没有带出 acct-17 的数据或归属。
+**断言要覆盖正文。** 规格要求 `user-29` 读 42 和读不存在的 43 都返回同一个通用 `404`。同时检查状态码和通用正文，才能发现状态码正确、正文却带出 acct-17 数据的错误。
 
 **独立阅读实现与测试。** 同一个人或同一个 AI 模型同时写出的实现和测试，可能共享同一个遗漏的假设，测试全绿不说明漏掉的条件已经被检查。审查时，从需求列出“哪些请求必须被拒绝”，再分别读实现和测试：
 
@@ -11454,6 +11454,14 @@ report = session.scalar(
 - **测试侧**：是否用了归属不同的可信主体；是否经过被修改的入口；fixture (测试夹具) 接的是不是预期的数据库；断言有没有检查“不该发生的成功响应”。
 
 **每种替身只覆盖自己那一层。** 模拟的会话、本地的重复调用、健康探针，各自只证明它所在那一层的事实。结论若涉及数据库约束、消息代理重投或部署装配，先确认测试真的用了目标数据库、真实代理或部署路径。
+
+#### 差分比较需要独立判据
+
+differential testing (差分测试) 给两套实现相同的输入和初始状态，再根据契约比较输出和状态变化。旧版结果加上比较规则，可以充当判断兼容性的 test oracle (测试预言机)。例如，调用方约定按解析后的 JSON 消费报表响应，就可比较键和值。若契约约定对响应原文验签，则要比较字节。
+
+两套实现可能共有一个缺陷。比如两版都向 `user-29` 返回报表 42 和 `200`，差分会判一致。规格给了独立判据。同一可信主体无权读取一份报表时，这次请求和读取不存在的报表都应返回 `404` 和规定的通用正文。用 property-based testing (基于属性的测试)，可以生成多组账户归属、可信主体和报表编号，对每组输入直接检查这条规则。同一组输入也能交给两版做差分比较。
+
+移植测试时，用同一个错误版本检验新旧断言。例如让越权读 42 的 `404` 正文带上报表标题。原断言会发现正文错误，只检查状态码的断言却会放行。怎样把这两类检查接到线上观察，见[大规模兼容迁移](#%E7%BA%BF%E4%B8%8A%E5%B7%AE%E5%BC%82%E6%80%8E%E6%A0%B7%E5%8F%98%E6%88%90%E4%B8%80%E6%9D%A1%E8%83%BD%E9%87%8D%E8%B7%91%E7%9A%84%E8%AF%81%E6%8D%AE%EF%BC%9F)。
 
 ### API 集成测试：保留真实路由，只替换身份
 
@@ -11463,7 +11471,7 @@ report = session.scalar(
 
 | 实现 | `contract_violations` 的结果 | 说明 |
 | --- | --- | --- |
-| 显式查询 `(account_id, report_id)` | `[]` | 三条读取契约全部满足 |
+| 显式查询 `(account_id, report_id)` | `[]` | 读取结果和报表 43 的对照均符合契约 |
 | `session.get(Report, report_id)` | `["user-29 经 acct-29 读 42"]` | `user-29` 得到 `200` 和 `Service health`；所有者检查和经 acct-17 的那条仍通过 |
 
 第二行就是区分力的证据：回归实现只在跨账户反例上失败。实际项目里不必把回归实现永久留在测试套件中，在审查时临时换回一次、确认测试变红即可；示例保留它，是为了让这次判定可以重放。
@@ -11578,20 +11586,22 @@ report = session.scalar(
 >     def get(principal: str, path: str):
 >         return client.get(path, headers={"X-Test-Principal": principal})
 >
->     missing = get("user-29", "/v1/accounts/acct-29/reports/43")
+>     def is_generic_not_found(response):
+>         return response.status_code == 404 and response.json() == {"detail": "report not found"}
+>
 >     checks = {
 >         "user-17 读自己账户的 42":
 >             lambda r: r.status_code == 200
 >             and r.json() == {"report_id": 42, "title": "Service health"},
->         "user-29 经 acct-29 读 42":
->             lambda r: r.status_code == 404 and r.json() == missing.json(),
->         "user-29 经 acct-17 读 42":
->             lambda r: r.status_code == 404 and r.json() == missing.json(),
+>         "user-29 经 acct-29 读 42": is_generic_not_found,
+>         "user-29 经 acct-17 读 42": is_generic_not_found,
+>         "user-29 经 acct-29 读 43": is_generic_not_found,
 >     }
 >     responses = {
 >         "user-17 读自己账户的 42": get("user-17", "/v1/accounts/acct-17/reports/42"),
 >         "user-29 经 acct-29 读 42": get("user-29", "/v1/accounts/acct-29/reports/42"),
 >         "user-29 经 acct-17 读 42": get("user-29", "/v1/accounts/acct-17/reports/42"),
+>         "user-29 经 acct-29 读 43": get("user-29", "/v1/accounts/acct-29/reports/43"),
 >     }
 >     return [name for name, ok in checks.items() if not ok(responses[name])]
 >
@@ -11661,7 +11671,7 @@ report = session.scalar(
 **这组测试不能声称什么。** 它是串行的轨迹，不能据此说多个 worker 并发争用时的行为已经测过；它没有连接消息代理，本地执行两次更新不等于代理完成了重投。真实的领取还要先占执行槽、检查 `available_at`、设置租约，完整条件见[怎样保证一个任务同一时刻只由一个 worker 推进？](#43.%20%E6%80%8E%E6%A0%B7%E4%BF%9D%E8%AF%81%E4%B8%80%E4%B8%AA%E4%BB%BB%E5%8A%A1%E5%90%8C%E4%B8%80%E6%97%B6%E5%88%BB%E5%8F%AA%E7%94%B1%E4%B8%80%E4%B8%AA%20worker%20%E6%8E%A8%E8%BF%9B%EF%BC%9F)。
 
 > [!example]- 用标准库 SQLite 重放唯一键与条件领取
-> 这段独立示例只执行本地数据库约束，没有消息代理，也没有并发 worker。运行 `python dedupe.py`，预期输出 `SQLITE_CONSTRAINT_PRIMARYKEY 1 0 ('job-demo-731', 'running', 1)`。
+> 这段独立示例用串行操作验证本地数据库约束。用 Python 3.11 或更新版本运行 `python dedupe.py`，预期输出 `SQLITE_CONSTRAINT_PRIMARYKEY 1 0 ('job-demo-731', 'running', 1)`。示例用到的 `sqlite_errorname` 从 Python 3.11 起提供。
 >
 > ~~~python
 > import sqlite3
@@ -11732,12 +11742,14 @@ report = session.scalar(
 这组测试读的是工作区里的文件。下一章[Git 怎样记录一次改动，出错时又怎样按层撤回？](#54.%20Git%20%E6%80%8E%E6%A0%B7%E8%AE%B0%E5%BD%95%E4%B8%80%E6%AC%A1%E6%94%B9%E5%8A%A8%EF%BC%8C%E5%87%BA%E9%94%99%E6%97%B6%E5%8F%88%E6%80%8E%E6%A0%B7%E6%8C%89%E5%B1%82%E6%92%A4%E5%9B%9E%EF%BC%9F)回答：怎样保证被测的那份内容，正是要提交、要交给 CI 构建的那份快照。
 
 > [!info]- 来源
+> - **用输入策略生成样本并检查性质**（同节的属性断言）。Hypothesis *Quickstart*，latest 文档，2026-12-01 核对，§Write your first test。[Hypothesis](https://hypothesis.readthedocs.io/en/latest/quickstart.html#write-your-first-test)
 > - **TestClient 在进程内调用应用、不建立真实 socket**（“API 集成测试”）：FastAPI, [Testing](https://fastapi.tiangolo.com/tutorial/testing/)、[TestClient 参考](https://fastapi.tiangolo.com/reference/testclient/)，核对于 2026-11-12。
 > - **用 `dependency_overrides` 替换认证依赖、保留真实路由**（“API 集成测试”）：FastAPI, [Testing Dependencies with Overrides](https://fastapi.tiangolo.com/advanced/testing-dependencies/)，核对于 2026-11-12。
 > - **响应模型决定 OpenAPI schema；未设 `response_model` 时 200 schema 为 `{}`**（“自动生成的 OpenAPI 不证明兼容”）：FastAPI, [Response Model](https://fastapi.tiangolo.com/tutorial/response-model/)，核对于 2026-11-12；`{}` 为本地运行结果。
 > - **fixture 注入与默认 function scope**（完整测试折叠块）：pytest, [How to use fixtures](https://docs.pytest.org/en/stable/how-to/fixtures.html)，核对于 2026-11-12。
 > - **SQLite 内存库与 `StaticPool` 只适合串行访问**（完整测试折叠块）：SQLAlchemy 2.0, [SQLite dialect — Using a Memory Database in Multiple Threads](https://docs.sqlalchemy.org/en/20/dialects/sqlite.html#using-a-memory-database-in-multiple-threads-or-coroutines)，核对于 2026-11-12。
 > - **主键与唯一约束；`REPLACE` 会删除冲突的原行；扩展错误码区分主键与非空约束**（“重复处理”）：SQLite, [CREATE TABLE](https://www.sqlite.org/lang_createtable.html)、[ON CONFLICT](https://sqlite.org/lang_conflict.html)、[Result and Error Codes](https://www.sqlite.org/rescode.html)，核对于 2026-11-12。
+> - **`sqlite_errorname` 从 Python 3.11 起提供**（SQLite 示例）。[Python 3.11 `sqlite3` 标准库文档](https://docs.python.org/3.11/library/sqlite3.html#sqlite3.Error.sqlite_errorname)。
 > - **Bearer 质询的认证参数**（“API 集成测试”的 401 断言）：IETF [RFC 6750 §3](https://www.rfc-editor.org/rfc/rfc6750.html#section-3)；401 必须带适用的 `WWW-Authenticate`：[RFC 9110 §15.5.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.2)，核对于 2026-11-12。
 > - **outbox 的本地原子写入不消除重复消息**（“本地测试管不到的两件事”）：AWS Prescriptive Guidance, [Transactional outbox pattern](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html)，核对于 2026-11-12。
 > - **发布确认与消费者 ACK 是不同的交接边界**（“测试边界”表的消息代理一行）：RabbitMQ 4.4, [Consumer Acknowledgements and Publisher Confirms](https://www.rabbitmq.com/docs/confirms)，核对于 2026-11-12。**消费者未 ACK 就终止（通道或连接关闭）时，消息重新入队并再投递**（“消息代理集成”）：RabbitMQ, [Tutorial 2: Work Queues — Message acknowledgment](https://www.rabbitmq.com/tutorials/tutorial-two-python)，核对于 2026-11-25。本章示例没有执行 RabbitMQ。
@@ -12601,7 +12613,7 @@ worker 的一条规则值得单独说：队列消息只带 job ID，worker 读�
 
 **好事件**：API 在 400 ms 内给出与授权关系一致的结果。`user-17` 是 acct-17 成员，读报表 42 应得到 `200` 和预期报表；`user-29` 属于另一个账户 acct-29，无论经哪个账户路径请求 42，都应得到与不存在的报表 43 相同的通用 `404`。所以 `404` 是好是坏，取决于主体和资源的关系，不能只按状态码分类。
 
-**坏事件**：有权的请求得到 `404`、超时、无响应或 `5xx`；无权的请求得到 `200`。最后这一种正是本主线修复的缺陷：只按全局主键取数时，`user-29` 经 `GET /v1/accounts/acct-29/reports/42` 读到 acct-17 的报表 42，得到 `200`。
+未满足好事件条件的合格请求都计为**坏事件**。例如无响应、超过 400 ms 才返回，或无权读取却得到 `200`。最后一种正是本主线修复的缺陷。只按全局主键取数时，`user-29` 经 `GET /v1/accounts/acct-29/reports/42` 读到 acct-17 的报表 42，得到 `200`。
 
 入口为每次合格请求记录时间、路由模板、区域和实际处理它的镜像摘要，即使服务没有响应也保留记录。未响应的请求即使归不到某个摘要，也仍是坏事件；它只是不能用来证明新版本健康。
 
@@ -12630,7 +12642,7 @@ worker 的一条规则值得单独说：队列消息只带 job ID，worker 读�
 
 业务目标说的是“提交”时刻，现有遥测未必测得到。本例能取到的是**提交确认**时刻：应用收到 `COMMIT` 成功响应后，再向同一数据库查询 `clock_timestamp()` 并记录，得到 `accepted_commit_confirmed_at` 和 `succeeded_commit_confirmed_at`。完成 SLI 据此定义：从受理确认起算 2 分钟内，是否观察到成功确认。
 
-这两个确认是分别采集的，它们的差不一定比真实提交间隔更保守。设物理提交间隔为 121 秒，受理那次确认等了 10 秒、成功那次只等了 1 秒，观测到的间隔就是 `121 + 1 − 10 = 112` 秒，低估了实际间隔；反过来也可能高估。受理确认甚至可能晚于成功确认，这时本口径视为达标，但推不出两次提交的实际先后。所以它是一种独立的服务观测口径；要验证“数据库必须在 2 分钟内提交”这一物理时限，需要经过验证的权威提交时刻。
+两个确认分别采集，实际提交到采集之间的延迟可以不同。设实际提交间隔为 121 秒，受理确认晚了 10 秒，成功确认晚了 1 秒，观测到的间隔就是 `121 + 1 − 10 = 112` 秒。延迟关系反过来时，观测也可能高估。受理确认甚至可能比成功确认采集得更晚，本口径仍计为好事件。任务协议保证先提交受理，再提交成功。若要考核数据库两次提交的实际间隔，需要经过验证的权威提交时刻。
 
 > [!info] 实例：PostgreSQL 里哪个时间是提交时刻（PostgreSQL 18，核对于 2026-11-12）
 > 事务内写入的 `accepted_at`、`succeeded_at` 不能直接当提交时刻：`now()`（以及 `current_timestamp`）返回的是事务开始时间，`clock_timestamp()` 才随墙钟变化。开启 `track_commit_timestamp` 后可以用 `pg_xact_commit_timestamp` 查询事务的提交时间，但只对开启之后的事务有效，且这些信息会被 vacuum 清理；不能假设它已开启，也不能假设历史一直保留。
@@ -12664,7 +12676,7 @@ SLO 再进一步，就能算出 error budget (错误预算)。本例读取 SLO �
 - 允许的坏请求数是 `(1 − 0.995) × 10,000 = 50`。
 - 实际坏请求 60 个，超预算 10 个，即用掉了 `60 ÷ 50 = 120%` 的预算。
 
-错误预算的单位是窗口里的坏事件数，不是百分比或毫秒。burn rate (错误预算消耗率) 是实际坏事件率与 SLO 允许的坏事件率之比：这里 `0.6% ÷ 0.5% = 1.2`：大于 1 表示预算消耗得比 SLO 允许的快，照 1.2 的速率，30 天的预算约在第 `30 ÷ 1.2 = 25` 天用完。长期 SLO 告警可以按 burn rate 组合一长一短两个窗口：长窗口确认问题不是偶发，短窗口让告警在问题消失后尽快复位。Google SRE Workbook 给出的是配置方法和起始示例，其中具体的比例和窗口不应直接套到所有服务。
+错误预算用窗口里的坏事件数表示。burn rate (错误预算消耗率) 是实际坏事件率与 SLO 允许的坏事件率之比。本例为 `0.6% ÷ 0.5% = 1.2`，表示消耗比 SLO 允许的快。若请求量平稳、坏事件率维持在 0.6%，预计 30 天的预算会在第 `30 ÷ 1.2 = 25` 天用完。长期 SLO 告警可以按 burn rate 组合一长一短两个窗口。长窗口判断累计消耗是否达到告警线，短窗口确认消耗率当前仍高，让告警在缓解后尽快复位。窗口和门槛按服务的实际流量与恢复目标配置。
 
 ### 金丝雀门禁用分钟级窗口
 
@@ -12678,6 +12690,8 @@ SLO 再进一步，就能算出 error budget (错误预算)。本例读取 SLO �
 
 告警要附上好与坏事件数、分母、窗口、摘要、路由与区域，以及指标和追踪的查询链接，让值班人能核对门槛是否基于同一个 SLI。导出完成率另按成熟 job 窗口计数，同时看未成熟 job 中最老任务的等待时长，以免“完成率还没变差”掩盖排队正在变长。
 
+告警里的分母、窗口和摘要也是[用 Codex 调查读取异常](#%E5%91%8A%E8%AD%A6%E8%A7%A6%E5%8F%91%E5%90%8E%EF%BC%8CCodex%20%E8%83%BD%E6%8A%8A%E8%B0%83%E6%9F%A5%E6%8E%A8%E8%BF%9B%E5%88%B0%E5%93%AA%E4%B8%80%E6%AD%A5%EF%BC%9F)的输入。值班人据此复核报告中的影响与止损建议。
+
 ### 金丝雀不能和稳定版合在一起评估
 
 新版本只承担一小部分流量，合并统计会把它的问题平均掉。设同一路由、同一区域、同一窗口里，`d-new` 是 `98/100`，稳定版 `d-old` 是 `900/900`：
@@ -12685,7 +12699,7 @@ SLO 再进一步，就能算出 error budget (错误预算)。本例读取 SLO �
 - `d-new` 自身是 98%，低于 99% 的门槛；
 - 合并后是 `998/1,000 = 99.8%`，看起来完全健康。
 
-`d-old` 的 900/900 也不说明它安全：它正带着跨账户缺陷，这 900 个读取都好，只是因为受影响的入口已经隔离（见[金丝雀章](#%E5%B0%B1%E7%BB%AA%E4%B9%8B%E5%90%8E%E3%80%81%E5%BC%80%E6%B5%81%E4%B9%8B%E5%89%8D%EF%BC%9A%E7%94%9F%E4%BA%A7%E5%86%92%E7%83%9F%E6%A3%80%E6%9F%A5)），跨账户读取到不了它的缺陷代码。
+`d-old` 的 900/900 衡量的是[带有入口隔离的读取路径](#%E5%B0%B1%E7%BB%AA%E4%B9%8B%E5%90%8E%E3%80%81%E5%BC%80%E6%B5%81%E4%B9%8B%E5%89%8D%EF%BC%9A%E7%94%9F%E4%BA%A7%E5%86%92%E7%83%9F%E6%A3%80%E6%9F%A5)。隔离挡住了通向缺陷代码的跨账户请求，`d-old` 里仍有这处缺陷。
 
 所以门禁只统计能归因到目标摘要的请求（多平台发布还要归到实际运行的平台子摘要）。归不到摘要的无响应请求仍留在总分母里，但它们不能当作目标版本的健康样本，发布判断应保持不放量。判断恢复时也用同样的口径：看变更后实际运行的摘要，用新的时间窗口。
 
@@ -12721,6 +12735,8 @@ SLO 再进一步，就能算出 error budget (错误预算)。本例读取 SLO �
 
 三种检查各回答一个问题：readiness 说明平台可以发流量；冒烟检查验证目标版本的关键业务路径；之后的用户 SLI 按版本统计，说明真实用户经过它时结果如何。
 
+兼容迁移从影子比较走到首轮金丝雀时，先用[独立验收证据](#%E6%8B%BF%E5%88%B0%E4%BB%80%E4%B9%88%E8%AF%81%E6%8D%AE%E6%89%8D%E4%BA%A4%E6%8E%A5%E7%94%9F%E4%BA%A7%E8%81%8C%E8%B4%A3%EF%BC%9F)确认关键契约，再按本节完成生产冒烟和隔离检查，才把少量真实请求及相应业务写入交给候选。
+
 ### 每一轮怎样判定：加流、保持、止损
 
 每一轮都要有完整、可归因到本轮目标摘要的证据：先用冒烟检查对目标摘要重测两个身份，并从追踪确认版本与摘要；再只统计属于该版本的合格请求、错误与延迟、依赖容量，以及 worker 的最老消息年龄、未确认消息数和代表性任务结果。版本标签缺失、聚合数据分不清新旧版本，或两个身份没有命中新摘要，都不拿稳定版的结果替新版本背书。
@@ -12735,7 +12751,7 @@ SLO 再进一步，就能算出 error budget (错误预算)。本例读取 SLO �
 
 授权失败单独处理：`user-29` 读到 acct-17 的内容，就是已确认的数据泄露，不能被 99% 的汇总成功率平均掉，必须立即止损，不等统计窗口。
 
-套用上一章的门禁：某一分钟的评价点看到 `d-new` 为 `98/100`，低于 99%，但还没持续 5 分钟，落在第二行，**保持**并调查；若此后六个评价点都满足样本条件且低于 99%，就进入第三行。
+套用上一章的门禁，第一次看到 `d-new` 为 `98/100` 时先**保持**并调查。从这个点到 5 分钟后，若六个评价点都满足样本条件且低于 99%，就进入第三行。
 
 ![逐轮判定只用可归因到本轮摘要的证据：达标加流，未达标但未越线保持，越线或授权失败止损；回退或前向修复后都要复验摘要、配置、两个身份的结果和 worker。](../../engineering-foundations/practice/resources/application-deployment-decision.svg)
 
@@ -12822,7 +12838,7 @@ micro-frontend (微前端) 把前端的一部分按业务或团队边界独立�
 
 ### 交给下一步的是什么
 
-本章给出了放量的完整判定：开流前的冒烟检查，每一轮按版本归因的三分规则，worker 与兼容期的单独控制，回退目标的三个条件，以及数据库结构与外部副作用为什么不随回退复原。剩下的问题是：真的越线了、用户结果变坏时，怎样从信号走到根因，又怎样用同一口径确认已经恢复？见[事故诊断与恢复](#61.%20%E5%8F%91%E5%B8%83%E5%90%8E%E7%94%A8%E6%88%B7%E7%BB%93%E6%9E%9C%E5%8F%98%E5%9D%8F%EF%BC%8C%E6%80%8E%E6%A0%B7%E4%BB%8E%E4%BF%A1%E5%8F%B7%E8%B5%B0%E5%88%B0%E6%A0%B9%E5%9B%A0%E5%B9%B6%E7%A1%AE%E8%AE%A4%E6%81%A2%E5%A4%8D%EF%BC%9F)。
+本章给出了放量的完整判定：开流前的冒烟检查，每一轮按版本归因的三分规则，worker 与兼容期的单独控制，回退目标的三个条件，以及数据库结构与外部副作用为什么不随回退复原。剩下的问题是：真的越线了、用户结果变坏时，怎样从信号走到根因，又怎样用同一口径确认已经恢复？见[事故诊断与恢复](#62.%20%E5%8F%91%E5%B8%83%E5%90%8E%E7%94%A8%E6%88%B7%E7%BB%93%E6%9E%9C%E5%8F%98%E5%9D%8F%EF%BC%8C%E6%80%8E%E6%A0%B7%E4%BB%8E%E4%BF%A1%E5%8F%B7%E8%B5%B0%E5%88%B0%E6%A0%B9%E5%9B%A0%E5%B9%B6%E7%A1%AE%E8%AE%A4%E6%81%A2%E5%A4%8D%EF%BC%9F)。
 
 > [!info]- 来源
 > - **放量信号的窗口与门槛**（“每一轮怎样判定”）：本领域 [SLI 章](#59.%20%E6%80%8E%E6%A0%B7%E7%94%A8%E7%94%A8%E6%88%B7%E7%BB%93%E6%9E%9C%E8%A1%A1%E9%87%8F%E4%B8%80%E4%B8%AA%E6%9C%8D%E5%8A%A1%EF%BC%8C%E5%B9%B6%E5%86%B3%E5%AE%9A%E8%BF%98%E8%83%BD%E4%B8%8D%E8%83%BD%E6%94%BE%E9%87%8F%EF%BC%9F)的门禁定义；10 分钟、100 个与 99% 是合成教学值。
@@ -12830,7 +12846,145 @@ micro-frontend (微前端) 把前端的一部分按业务或团队边界独立�
 > - **结构变更与代码变更解耦**（“数据库结构怎样迁移才能回退”）：AWS Whitepaper，[Blue/Green Deployments on AWS](https://docs.aws.amazon.com/pdfs/whitepapers/latest/blue-green-deployments/blue-green-deployments.pdf) §“Decoupling schema changes from code changes”、[Best practices for managing data synchronization and schema changes](https://docs.aws.amazon.com/whitepapers/latest/blue-green-deployments/best-practices-for-managing-data-synchronization-and-schema-changes.html)，核对于 2026-11-12。捕获变更、回填防覆盖、水位与反向同步的具体安排是按本例推导的通用做法，实际机制须匹配所选数据库与写入模型。
 > - **微前端的收益、集成方式与成本；路由作为跨应用契约**（“先判断是否值得拆”“外壳持有路由，按 cohort 分流”）：Cam Jackson，[Micro Frontends](https://martinfowler.com/articles/micro-frontends.html)，2019-06-19，§Benefits、§Integration approaches、§Downsides、§[Cross-application communication via routing](https://martinfowler.com/articles/micro-frontends.html#Crossapplicationcommunicationviarouting)。
 > - **客户端检查不代替服务端授权**（cohort 一节的授权提醒）：OWASP，[Micro Frontend Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Micro_Frontend_Security_Cheat_Sheet.html) §“Authorize Every Request on the Server”、[Input Validation Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Input_Validation_Cheat_Sheet.html) §“Client-only checks”，核对于 2026-11-12。
-## 61. 发布后用户结果变坏，怎样从信号走到根因并确认恢复？
+## 61. Agent 承担大部分编码后，怎样组织一次大规模兼容迁移？
+
+先确定迁移范围和调用方依赖的行为。Agent (智能体) 写出候选实现后，让候选与基线处理可比的输入，把差异变成可复现的修复任务。独立验收通过后，候选才可以开始交付真实结果、执行正式写入。
+
+**案例。** 本章另设一次报表导出迁移，假定跨账户读取的修复版 `d-new` 已稳定运行。团队以它为起始基线，想降低导出的 CPU 开销。沿用 `user-17` 导出 `acct-17` 的报表 42 的例子。API 持久受理请求后，幂等键 `export-demo-415` 对应任务 `job-demo-731`。worker (工作进程) 领取任务，把 CSV (逗号分隔值) 压缩成可下载的 gzip 文件。本例的导出数据和比较计数都是教学构造。
+
+### 换哪一段，调用方的哪些承诺要保住？
+
+先用同一批导出任务测量局部替换的收益。如果只换 CSV 编码器就要逐行跨运行时传值，要把调用、数据拷贝和维护两套依赖的成本一起算进去。交接开销高时，可以按页批量传递，也可以把相邻步骤一起迁移。本例假设逐行交接抵消了单换编码器的收益，于是把交接移到任务领取之后，由候选负责执行时的授权复查、分页读取、编码和压缩。API 受理、任务领取和结果提交沿用已有协议。
+
+负责人先写下要保留的行为和允许的例外。
+
+- **调用方依赖的结果。** 相同的合法任务导出相同的列值与行序。失败或取消时，任务状态和可下载结果仍符合原契约。迁移前先列清调用方依赖的前置条件、结果和不变量。见[替换实现时的行为契约](#%E6%9B%BF%E6%8D%A2%E5%AE%9E%E7%8E%B0%E6%97%B6%EF%BC%8C%E5%AD%90%E7%B1%BB%E5%9E%8B%E4%B8%8D%E8%83%BD%E6%94%B9%E5%8F%98%E8%B0%83%E7%94%A8%E8%80%85%E4%BE%9D%E8%B5%96%E7%9A%84%E8%A1%8C%E4%B8%BA)。
+- **直接按规格验收的行为。** worker 在读取前[重验当前导出权限](#%E6%97%81%E8%B7%AF%E4%BA%8C%EF%BC%9A%E5%AF%BC%E5%87%BA%E4%BB%BB%E5%8A%A1%E5%9C%A8%E5%8F%97%E7%90%86%E5%92%8C%E6%89%A7%E8%A1%8C%E6%97%B6%E5%90%84%E6%8E%88%E6%9D%83%E4%B8%80%E6%AC%A1)。原键原请求重放仍指向同一任务，重复投递时仍由[条件领取与提交协议](#43.%20%E6%80%8E%E6%A0%B7%E4%BF%9D%E8%AF%81%E4%B8%80%E4%B8%AA%E4%BB%BB%E5%8A%A1%E5%90%8C%E4%B8%80%E6%97%B6%E5%88%BB%E5%8F%AA%E7%94%B1%E4%B8%80%E4%B8%AA%20worker%20%E6%8E%A8%E8%BF%9B%EF%BC%9F)裁定哪一次 attempt (执行尝试) 可以提交正式结果。
+- **允许的差异。** 本例约定客户端按 CSV 内容消费，gzip 的压缩字节可以不同。若下游按压缩文件的原始字节验签，就要保留字节契约。有意改动的行为也要写清适用条件、预期结果和审批人，随候选一起验收。
+
+### 线上差异怎样变成一条能重跑的证据？
+
+线上可以抽取真实任务做 shadow traffic (影子流量) 比较。稳定版处理已领取的任务，把文件写到这次 attempt 的私有位置，再按原协议提交结果引用、任务状态和用于发通知的 `report.ready` outbox (发件箱) 记录。提交之后，用户才可下载文件。
+
+候选只拿到任务副本，权限只允许读受控的数据和写隔离的临时文件。任务提交、消息确认和通知都走原生产路径。给影子执行单独设资源限额，避免争抢生产容量。线上副作用难以隔离或流量太少时，可以在独立环境回放有代表性的输入。
+
+可比的输入包括同一份任务参数和同一时点的授权与数据快照。本例先比较两版实际读取的范围和行序，再比较解压后的 CSV 与两版拟提交的任务状态。若外部依赖的返回值每次可能不同，可以先比较两版拟发出的调用参数，再把一次实际调用的结果给两版回放。这样可以分清差异是出在调用前，还是出在处理返回值时。用 differential testing (差分测试) 寻找兼容差异时，授权等关键契约还要按[独立判据](#%E5%B7%AE%E5%88%86%E6%AF%94%E8%BE%83%E9%9C%80%E8%A6%81%E7%8B%AC%E7%AB%8B%E5%88%A4%E6%8D%AE)检查。
+
+~~~mermaid
+---
+config:
+  theme: neutral
+  sequence:
+    width: 112
+    height: 40
+    actorMargin: 48
+    messageMargin: 28
+    mirrorActors: false
+    actorFontSize: 16
+    messageFontSize: 16
+    noteFontSize: 16
+---
+sequenceDiagram
+    accTitle: 同一次导出的影子比较
+    accDescr: 稳定版领取任务并提交正式结果。候选回放任务副本，两版用同一快照，比较器记录首处差异。
+    participant S as 稳定版 d-new
+    participant C as 影子 worker
+    participant D as 比较器
+    participant P as 生产存储
+    Note over S: 已领取 job-demo-731<br/>attempt 1
+    S--)C: 复制已领取的任务
+    Note over S,C: 同一时点的授权与数据快照
+    par 稳定版执行
+        S--)D: 读取范围、行序
+        S--)D: 解压后 CSV、拟提交状态
+        S->>P: 写 attempt 私有结果文件
+        S->>P: 原子提交引用、状态与 outbox
+    and 候选隔离执行
+        C--)D: 读取范围、行序
+        C--)D: 解压后 CSV、拟提交状态
+    end
+    Note over D: 记录首个差异
+~~~
+
+`job-demo-731` 的 attempt 1 中，两版编码器都接到同一个 `value` 字段，分成 `A\n` 和 `B` 两片，`\n` 表示换行。解压后用同一个 CSV 解析器读回字段就看到了首处差异。稳定版得到 `A\nB`，候选得到 `AB`。按 UTF-8 编码，字段分别长 3 和 2 字节，第 2 字节一个是换行，一个是 `B`。记录保留两版的构建摘要与配置版本，并用阶段、字段、首处差异的字节位置和长度差等特征组成 fingerprint (指纹)，供后续归组。真实内容留在受控的比较路径内，修复者用这些线索合成复现输入。
+
+计数时先说清有多少任务具备比较条件。例如抽到 520 个任务，缺少快照的 20 个另记为未比较。余下 500 个任务里，字段内无换行的匹配 `480/480`，字段内含换行的匹配 `15/20`。具备比较条件但候选崩溃或超时的任务也计入这 500 个，记为不匹配。总匹配率是 `495/500 = 99%`，含换行的一组只有 `75%`。优先修哪一组，要看出现频率和契约影响。越权读取或重复写入按各自的契约单独判定。
+
+### 多个 Agent 怎样同时修，负责人怎样复核？
+
+先按 fingerprint 归组，再按可能的原因分派。字段位置变了，同一缺陷也可能留下不同 fingerprint。修掉首处差异后，两版继续比较，原先被挡住的差异才会露出来。给每个能独立修复和验收的问题安排一位修复者。若多个问题都要改同一个编码接口，由接口负责人合并处理，合入后重跑受影响的契约。交给 Agent 的任务包含两版的构建与配置引用、差异记录、可写范围和[需要交回的证据](../../ai-engineering/actions/multi-stage-orchestration.md#%E4%BA%A4%E7%BB%99%E5%B7%A5%E4%BD%9C%E8%80%85%E7%9A%84%E4%BB%BB%E5%8A%A1%E8%A6%81%E5%86%99%E6%B8%85%E8%8C%83%E5%9B%B4%E5%92%8C%E5%9B%9E%E4%BC%A0)。
+
+1. **在沙箱里复现。** Agent 用 `A\n` 和 `B` 重现差异，定位到候选在拼接前删掉了每片末尾的换行。补丁保留原文本，编码时用双引号包住含换行的字段。保留一条固定断言，要求解析后读回 `A\nB`，用同一份输入证明候选修前失败、修后通过。见[怎样留下可复放的本地证据](../../ai-engineering/actions/coding-agent-harness.md#%E4%B8%80%E6%AC%A1%E6%9C%AC%E5%9C%B0%E4%BF%AE%E5%A4%8D%E6%80%8E%E6%A0%B7%E7%95%99%E4%B8%8B%E5%8F%AF%E5%A4%8D%E6%94%BE%E7%9A%84%E8%AF%81%E6%8D%AE%EF%BC%9F)。
+2. **由工程师裁决。** 工程师确认差异是缺陷还是获准的变化，再检查补丁的依赖和长期维护成本。在本例中，字段内换行属于用户数据。若补丁改成让比较器忽略字段内的换行，就退回修复。审查结论要能回到[对应版本、执行路径和反例](#%E4%B8%80%E6%9D%A1%E5%AE%A1%E6%9F%A5%E6%84%8F%E8%A7%81%E8%A6%81%E5%B8%A6%E4%BB%80%E4%B9%88%E8%AF%81%E6%8D%AE)。
+3. **回到同类线上样本复验。** 评审通过的构建重回影子路径。以可比较且含换行的同类任务为分母，比较修复前后的差异比例，核对未比较数，同时检查是否有新的 fingerprint。异常仍出现就补复现材料。观察窗口内相关样本充足，复查仍未重现，才关闭记录。复发时带新版本证据重开。
+
+~~~mermaid
+---
+config:
+  theme: neutral
+  themeVariables:
+    fontSize: 16px
+  flowchart:
+    padding: 12
+    wrappingWidth: 240
+    rankSpacing: 32
+---
+flowchart TB
+    accTitle: 报表导出的差异怎样修复并复验
+    accDescr: 先按指纹归组，再把独立问题分给修复者。沙箱修复经过工程师审查，再用同类线上样本复验。仍出现或复发时继续修复，经常出现的审查意见写入检查。
+    A["CSV 字段 value 少了换行"] --> B["按指纹归组<br/>为独立问题分派修复者"]
+    B --> C["用合成输入复现和修复<br/>同一断言修前失败、修后通过"]
+    C --> D["工程师审查契约与补丁"]
+    D -->|批准| E["按同类线上样本复验"]
+    D -->|退回| C
+    E -->|仍出现| C
+    E -->|样本充足且未复现| F["关闭差异记录"]
+    F -->|复发| B
+    D -.->|反复纠正| G["补测试、lint 或合并检查"]
+~~~
+
+稳定版仍可发布新功能。每次比较都要记录当时的新旧构建、配置与比较规则。若基线行为变了，负责人确认变更意图，让候选同步或记录获准的例外，再重跑受影响的路径。保存差异的负责人、复现输入与裁决依据，Agent 接到新记录时就可以判断是否已有任务在处理。反复出现的问题可以写成测试、lint (静态代码检查) 或合并检查。
+
+只有当 token (词元) 和执行资源足够、Agent 能持续交出可运行且附有复现证据的补丁，并且交付速度超过团队复验与裁决的速度，瓶颈才会从编码转到验证与裁决。比如换行补丁在沙箱里很快就能验过，线上复验却要等一批含换行的可比任务，工程师也要有足够的时间裁定哪些差异可以保留。按每个阶段单位时间能处理多少条差异、各等了多久，决定同时开工多少。若大部分候选连构建或核心契约都过不了，即使有测试可跑，产出合格实现仍可能是最慢的一步。
+
+### 拿到什么证据才交接生产职责？
+
+准备放量时，冻结候选摘要、对照版本、配置、比较规则和放行门槛，再取一批未参与修补、选版或定门槛的样本做[独立验收](../../ai-engineering/evaluation-and-release/holdout-acceptance-and-paired-statistics.md#%E5%BC%80%E5%8F%91%E8%AF%81%E6%8D%AE%E4%B8%8E%E7%8B%AC%E7%AB%8B%E9%AA%8C%E6%94%B6)。验收人要看到各类任务的样本数和差异、未比较的范围、关键契约的检查结果，以及获准例外。重要的低频路径可以用单独计数的受控用例补足。
+
+先让候选处理受控的生产冒烟任务，核对受理、领取、提交和下载。取消和重复投递另用覆盖真实写入边界的测试验证。首轮 canary (金丝雀) 才把少量真实任务在领取前分配给候选 worker，由它处理并提交正式结果。每个任务仍由领取与提交协议裁定哪次 attempt 有效。
+
+看任务能否按时完成和下载，也按相近的任务规模复核每次导出的 CPU 开销。结果要能归到实际处理它的 worker 摘要。[worker 的切换单独控制](#HTTP%20%E5%85%A5%E5%8F%A3%E6%94%BE%E9%87%8F%E7%AE%A1%E4%B8%8D%E5%88%B0%20worker)，加流、保持和止损沿用[各轮放量的判定](#%E6%AF%8F%E4%B8%80%E8%BD%AE%E6%80%8E%E6%A0%B7%E5%88%A4%E5%AE%9A%EF%BC%9A%E5%8A%A0%E6%B5%81%E3%80%81%E4%BF%9D%E6%8C%81%E3%80%81%E6%AD%A2%E6%8D%9F)。若还要改变写入权威或持久数据格式，读结果一致只提供读路径的证据。写入路径须按[结构变更的交接条件](#%E6%95%B0%E6%8D%AE%E5%BA%93%E7%BB%93%E6%9E%84%E6%80%8E%E6%A0%B7%E8%BF%81%E7%A7%BB%E6%89%8D%E8%83%BD%E5%9B%9E%E9%80%80%EF%BC%9Aexpand/contract)安排两版在兼容期内的读写。
+
+全量后，在约定的回退窗口内保留[当前安全、兼容且有容量的回退目标](#%E5%9B%9E%E9%80%80%E5%89%8D%E5%85%88%E7%A1%AE%E8%AE%A4%E7%9B%AE%E6%A0%87%E5%BD%93%E5%89%8D%E5%AE%89%E5%85%A8%E3%80%81%E6%95%B0%E6%8D%AE%E5%85%BC%E5%AE%B9%E3%80%81%E6%9C%89%E5%AE%B9%E9%87%8F)。全量窗口达标、旧 worker 的在途任务已处理完或交接、获准回退的版本也无需依赖待清理的数据和接口时，才退役对应资源。把处理任务的实际摘要与配置、观察时间窗、按版本的用户指标、代表性任务与回退条件留给值班人。一旦用户结果变坏，可以沿这些记录[定位事故并复验恢复](#62.%20%E5%8F%91%E5%B8%83%E5%90%8E%E7%94%A8%E6%88%B7%E7%BB%93%E6%9E%9C%E5%8F%98%E5%9D%8F%EF%BC%8C%E6%80%8E%E6%A0%B7%E4%BB%8E%E4%BF%A1%E5%8F%B7%E8%B5%B0%E5%88%B0%E6%A0%B9%E5%9B%A0%E5%B9%B6%E7%A1%AE%E8%AE%A4%E6%81%A2%E5%A4%8D%EF%BC%9F)。
+
+### Anthropic 的 Messages API 迁移实例（2026-11-25）
+
+2026 年 3 月，Anthropic 先让 Python 调用 Rust 写的输出解析器。团队报告 API CPU 用量下降约 8%–10%，每个输出 token 仍要跨 Python 和 Rust 三次，团队认为收益低于新增的复杂度和维护成本。随后，团队把模型调用前的请求处理与调用后的输出处理都迁到 Rust，图 2 的入口仍有一次 Python 到 Rust 的交接。Claude 大约一周写出了核心请求路径的首版。
+
+原有约 700 条集成测试在进程内运行 Python API 和计费等替身，随实现一起移植后，审计找出逾 100 条被削弱的断言。4 月，Rust 的测试约 98% 通过，影子请求中最初只有约四分之一的输入匹配。前者按测试用例计数，后者按请求计数，一个常见差异就能影响大量请求。例如，Python 会把工具调用 JSON 里的 emoji 写成转义序列，Rust 保留原字符。解析 JSON 得到的值相同，拼入提示词的字节却不同。
+
+团队逐步比较请求是否受理、设置、提示词等中间产物。模型只调用一次，两版处理同一份输出，限额和计费也只计一次。图 6 末尾标注的 `99.6%` 是当时参与比较的请求中输入匹配的比例，输出另行比较。样本从自有流量扩展到了更广的范围。图中的点按日计算，曲线用 7 日中位数，原文说明省略了六天数据。
+
+团队给修复者差异位置、片段编号和长度等信息，客户请求和回复正文留在比较流程内。脚本每 10–30 分钟归组，由协调 Agent 分派新类型。修复者合成请求或模型回复，在沙箱里复现。输入检查无需调用模型，比较耗时不到一秒。工程师审查 pull request (拉取请求，PR) 后，再按模型和功能对照修复前后构建的 fingerprint 出现频率。
+
+候选一度缺少搜索工具的说明。Agent 把说明复制进文件后通过了本地比较，工程师拒绝合入，因为 Rust 上线后需要从提供说明的服务取当前内容。团队记下这次裁决，后续出现不同 fingerprint 也能归到同一问题。重复出现的问题后来写成了测试、lint 和合并检查。例如改 Python 时，要同步改 Rust 或申请例外。
+
+4 月开始用影子流量调试，9 月公开流量陆续迁到 Rust。团队称服务持续在线，功能开发也继续进行。图 15 比较了切换期间的观测值。一个区域的每请求 CPU 用量约降 70%，整个生产环境的每请求内存用量降逾 80%。较短窗口内，客户 Claude Code 请求等到首个输出 token 的耗时中位数约降 20%。在几乎所有这类请求仍由 Python 处理时，延迟就已出现过下降，图中的约 20% 指随后标出的两点之间。
+
+团队把验证视为这次迁移的瓶颈。文章提到的「逾 80%」是到 2026 年 5 月时全公司合入代码中 Claude 编写的占比。迁移本身的编码分工、token 用量、人时和每轮放量门槛仍缺公开数据。
+
+### 对照实例：Bun 用同一套测试检查两版（2026）
+
+Bun 从 Zig 移到 Rust，原有 TypeScript 测试可以直接检查两版。六个平台的 CI (持续集成) 测试全过后，移植于 5 月 14 日合并。7 月的工程报告记载，合并前历时 11 天，token 用量按 API 价格折算约 16.5 万美元。报告称有 19 个已知回归，均已修复。其中一个回归来自发布构建去掉了 `debug_assert!` 里的表达式，导致热重载依赖图漏更新。首个正式发布的 Rust 版本是 8 月 20 日的 Bun 1.4。可以用独立测试检查两版的行为，也要用准备发布的构建核查关键路径。
+
+> [!info]- 来源
+> - **Messages API 的边界成本、测试与影子比较的分母、单次模型调用、差异修复与切流观测**。Lance Martin 等，Anthropic Engineering，2026-11-25 网页版，2026-12-01 核对。见 [§01 图 2 与全公司编码占比](https://www.anthropic.com/research/migrating-api-to-rust#incremental-or-all-at-once)、[§02 图 4–9](https://www.anthropic.com/research/migrating-api-to-rust#how-we-verified-the-migration)、[§03 图 10–14](https://www.anthropic.com/research/migrating-api-to-rust#verification-loops)、[§04 图 15–16](https://www.anthropic.com/research/migrating-api-to-rust#lessons-learned)。
+> - **影子副本与生产结果的分工**（“线上差异怎样变成一条能重跑的证据？”）。Istio 1.32 *Mirroring* §Mirroring traffic to httpbin-v2，2026-12-01 核对。GitHub Engineering *Scientist: Measure Twice, Cut Once* §Caveats，2016-02-03 发布、2020-12-03 更新，生产使用限于读操作。[Istio](https://istio.io/latest/docs/tasks/traffic-management/mirroring/#mirroring-traffic-to-httpbin-v2)、[GitHub](https://github.blog/developer-skills/application-development/scientist/#caveats)
+> - **含换行的 CSV 字段用双引号包住**（换行差异的修复）。IETF，[RFC 4180 §2 第 6 条](https://www.rfc-editor.org/rfc/rfc4180.html#section-2)。
+> - **有可执行测试时，代码生成仍可能卡住迁移**（“多个 Agent 怎样同时修，负责人怎样复核？”）。最佳配置中 32.8% 的受测仓库翻译任务通过全部测试。Wang 等，arXiv v2，2025-12-16，§V-C、§VI-A 表 IV。[RepoTransBench](https://arxiv.org/html/2412.17744v2)
+> - **读一致以后再逐步改变写入路径并移除旧存储**（“拿到什么证据才交接生产职责？”）。Stripe Engineering，2017-02-02，Part 2–4。[Online migrations at scale](https://stripe.com/blog/online-migrations)
+> - **Bun 的独立测试、合并前投入、已修复回归和正式发版**。Jarred Sumner，2026-07-08，[CI 与合并](https://bun.com/blog/bun-in-rust#get-the-test-suite-passing-in-ci)、[Stats](https://bun.com/blog/bun-in-rust#stats)、[Porting mistakes](https://bun.com/blog/bun-in-rust#porting-mistakes)。[合并 PR](https://github.com/oven-sh/bun/pull/30412)（2026-05-14）、[Bun 1.4](https://bun.com/blog/bun-v1.4#we-rewrote-bun-in-rust)（2026-08-20）。
+## 62. 发布后用户结果变坏，怎样从信号走到根因并确认恢复？
 
 沿用主线五的案例。`d-new` 正承担 10% 的金丝雀流量。12:10 起，用户读取 acct-17 的报表 42 变慢或遇到 `5xx`；同一时段，导出请求已收到 `202 Accepted`，结果却迟迟不来。[SLI 章](#59.%20%E6%80%8E%E6%A0%B7%E7%94%A8%E7%94%A8%E6%88%B7%E7%BB%93%E6%9E%9C%E8%A1%A1%E9%87%8F%E4%B8%80%E4%B8%AA%E6%9C%8D%E5%8A%A1%EF%BC%8C%E5%B9%B6%E5%86%B3%E5%AE%9A%E8%BF%98%E8%83%BD%E4%B8%8D%E8%83%BD%E6%94%BE%E9%87%8F%EF%BC%9F)已经定义了怎样判断这两种用户结果的好坏，[金丝雀章](#60.%20%E6%96%B0%E7%89%88%E6%9C%AC%E6%80%8E%E6%A0%B7%E9%80%90%E6%AD%A5%E6%94%BE%E9%87%8F%EF%BC%8C%E5%87%BA%E9%97%AE%E9%A2%98%E6%97%B6%E8%83%BD%E6%92%A4%E5%9B%9E%E4%BB%80%E4%B9%88%EF%BC%9F)给出了止损与回退的条件。本章回答剩下的问题：metrics (指标)、traces (追踪) 和 logs (日志) 各能把人带到哪里；两个同时出现的症状怎样下结论而不把相关当成根因；怎样按证据缓解，并用同一口径确认真的恢复了；遥测怎样既可诊断，又不爆炸、不泄露。文中的时间、计数和日志都是教学构造。
 
@@ -12880,7 +13034,11 @@ trace 把一次操作拆成有父子关系的 span (操作区间)。同步调用
 
 #### 读取变慢：先确认缺口真实，再下钻
 
-在 12:10–12:20 这个窗口里，同一路由、同一区域的 `d-new` 收到 100 次合格读请求，98 次在 400 ms 内给出了与授权关系一致的结果；稳定版 `d-old` 是 900/900（它带着跨账户缺陷，这些读取之所以都好，是因为受影响入口已按金丝雀章隔离）。按 SLI 章的规则，只看 `d-new` 自身（[为什么不能合并](#%E9%87%91%E4%B8%9D%E9%9B%80%E4%B8%8D%E8%83%BD%E5%92%8C%E7%A8%B3%E5%AE%9A%E7%89%88%E5%90%88%E5%9C%A8%E4%B8%80%E8%B5%B7%E8%AF%84%E4%BC%B0)），它低于 99% 的门槛。门禁每分钟评价一次，图中六个评价点首末相隔整 5 分钟，每个点上 `d-new` 的滚动 10 分钟窗口都满足样本数和比例条件，所以满足持续止损条件。事先运行的冒烟核验也确认，钉到 `d-new` 的 `user-17` 得到 `200` 和已知标记，`user-29` 经 acct-29 读 42 得到与报表 43 相同的 `404`，所以这个缺口不是把正当的拒绝误算成了失败。
+在 12:10–12:20 这个窗口里，同一路由、同一区域的 `d-new` 收到 100 次合格读请求，98 次在 400 ms 内给出了与授权关系一致的结果。经入口隔离的稳定版 `d-old` 是 900/900。[门禁按摘要分开评估](#%E9%87%91%E4%B8%9D%E9%9B%80%E4%B8%8D%E8%83%BD%E5%92%8C%E7%A8%B3%E5%AE%9A%E7%89%88%E5%90%88%E5%9C%A8%E4%B8%80%E8%B5%B7%E8%AF%84%E4%BC%B0)，所以看 `d-new` 的 98/100。
+
+本例中 `d-new` 每分钟有 10 次合格读取，12:10:30 和 12:14:30 各发生一次坏事件。12:14 的窗口只包含第一次坏事件，结果为 99/100。12:15 到 12:20 每分钟评价一次，六个向前取 10 分钟的窗口都包含这两次坏事件，结果均为 98/100，满足持续止损条件。
+
+值班人复核告警查询的分类规则，确认符合授权且按时返回的通用 `404` 计为好事件。开流前的冒烟检查核对的是业务响应：钉到 `d-new` 的 `user-17` 得到了 `200` 和已知标记，`user-29` 经 acct-29 读 42 得到了与报表 43 相同的 `404`。
 
 接着从指标下钻到 trace。同一窗口里一条慢读请求总耗时 900 ms：
 
@@ -12936,6 +13094,74 @@ trace 把一次操作拆成有父子关系的 span (操作区间)。同步调用
 
 **追踪和日志只记必要字段。** 在有访问控制和保留期限的前提下，它们可以包含用于关联的操作 ID，但不得记录 access token、cookie、授权请求头、报表正文或原始用户内容。优先用有界的事件分类，例如 `authorization=allow|deny`、`db_error=timeout|unavailable`、`job_state=queued|running|succeeded|failed|cancelled`、`error_code=capacity_exhausted|attempts_exhausted`。跨账户授权错误要靠独立的安全审计和回归测试排查，不能靠在指标里暴露账户 ID。
 
+### 告警触发后，Codex 能把调查推进到哪一步？
+
+在同一次事故里，Codex 可以先替值班人整理证据。`d-new` 的读取告警触发后，值班人把告警链接、时间窗、路由模板、区域和镜像摘要交给 Codex，要求交回已确认的影响、还待验证的原因和有依据的处置建议。
+
+本例中，Codex 用只读工具查报表服务的指标、按 ID 查 trace 与任务状态、取限量日志、查看部署记录和对应提交的源码。服务端按值班人的资源权限与连接器所用 service account (服务账号) 的授权共同限制查询，返回前滤掉敏感字段。日志里出现的命令按事件文本分析。见[沙箱、审批和服务端授权](../../ai-engineering/actions/coding-agent-harness.md#%E6%B2%99%E7%AE%B1%E5%92%8C%E5%AE%A1%E6%89%B9%E4%B8%BA%E4%BB%80%E4%B9%88%E6%98%AF%E4%B8%A4%E6%9D%A1%E7%8B%AC%E7%AB%8B%E7%9A%84%E8%BD%B4%EF%BC%9F)。
+
+每条观察都附能回查的位置。指标附查询链接、窗口和筛选条件，trace 附 `trace_id` 和 `span_id`，日志附事件链接，源码固定到提交和文件行号。数据库活动查询如果被拒，报告就写明缺了这条证据，把共享数据库压力保留为待查假设。数据未收齐和查完无记录也分别标明。
+
+~~~mermaid
+---
+config:
+  sequence:
+    width: 105
+    height: 42
+    actorMargin: 46
+    messageAlign: left
+    messageMargin: 27
+    mirrorActors: false
+---
+sequenceDiagram
+    accTitle: d-new 读取告警的调查与交接
+    accDescr: Codex 只读查询并交回报告。值班人核对回退条件后授权发布系统切流，再根据读取和导出证据判定恢复。
+    participant S as 告警与证据源
+    participant A as Codex
+    participant O as 值班人
+    participant R as 发布系统
+    S-->>O: 读取告警、窗口和摘要
+    O->>A: 指定调查范围
+    A->>S: 按授权只读查询
+    S-->>A: 证据及引用位置
+    A-->>O: 报告含证据、假设与建议
+    opt 证据不足
+        O->>A: 指定获准的补查来源
+        A->>S: 补查缺失的证据
+        S-->>A: 补查结果
+        A-->>O: 更新报告或标明缺口
+    end
+    Note over O,R: 核对门禁、隔离与回退条件
+    O->>R: 授权切回 d-old
+    R-->>O: 返回实际切换时刻
+    O->>A: 给出实际切换时刻
+    A->>S: 查询切换后完整窗口
+    S-->>A: 同口径读取 SLI
+    A-->>O: 读取复验证据
+    Note over O,R: 经生产入口复验新导出
+    alt 恢复信号达标
+        Note over O: 记录恢复结论
+    else 复验未通过
+        O->>A: 附复验证据继续调查
+    end
+~~~
+
+> [!example] `d-new` 告警的调查报告摘录
+> 本章以案例记录代替实际的查询链接和事件 ID。
+>
+> - **读取影响。** 告警所指路由和区域，12:10–12:20 窗口内 `d-new` 的读取 SLI 为 98/100。复核时只看这个摘要，并按[读取 SLI](#%E8%AF%BB%E5%8F%96%20SLI%EF%BC%9A%E6%8C%89%E6%8E%88%E6%9D%83%E5%85%B3%E7%B3%BB%E5%88%A4%E5%A5%BD%E5%9D%8F)检查通用 `404` 的分类。见[读取记录与评价点](#%E8%AF%BB%E5%8F%96%E5%8F%98%E6%85%A2%EF%BC%9A%E5%85%88%E7%A1%AE%E8%AE%A4%E7%BC%BA%E5%8F%A3%E7%9C%9F%E5%AE%9E%EF%BC%8C%E5%86%8D%E4%B8%8B%E9%92%BB)。
+> - **问题阶段与待查原因。** [慢读 trace](#%E8%AF%BB%E5%8F%96%E5%8F%98%E6%85%A2%EF%BC%9A%E5%85%88%E7%A1%AE%E8%AE%A4%E7%BC%BA%E5%8F%A3%E7%9C%9F%E5%AE%9E%EF%BC%8C%E5%86%8D%E4%B8%8B%E9%92%BB)指向 API 等连接，[任务状态与 worker 日志](#%E5%AF%BC%E5%87%BA%E4%B8%8D%E6%9D%A5%EF%BC%9A%E4%BB%8E%E6%9D%83%E5%A8%81%E7%8A%B6%E6%80%81%E6%9F%A5%E8%B5%B7)指向领取前取连接失败。先比较同一窗口两版同类读取的连接等待。若等待集中在 `d-new`，查该版的连接使用。若 API 与 worker 两个池的等待同时上升，核对同期数据库活动，检验[共享数据库压力的假设](#%E7%9B%B8%E5%85%B3%E4%B8%8D%E7%AD%89%E4%BA%8E%E6%A0%B9%E5%9B%A0)。
+> - **处置建议。** 暂缓加流，复核六个评价点的分母和比例。持续止损条件成立后，按[第 4 步](#%E6%8C%89%E8%AF%81%E6%8D%AE%E7%BC%93%E8%A7%A3%E4%B8%8E%E5%A4%8D%E9%AA%8C%E7%9A%84%E5%85%AD%E6%AD%A5)核对回退条件，尤其是临时归属预检能否覆盖全部将交给 `d-old` 的相关读取。
+
+值班人复核报告并授权发布系统切流。Codex 仍用原有读取权限，查得切换后第一个完整窗口里的读取结果为 1,000/1,000。值班人再用 `job-demo-732` 核对按时完成和授权下载，按[第 5 步](#%E6%8C%89%E8%AF%81%E6%8D%AE%E7%BC%93%E8%A7%A3%E4%B8%8E%E5%A4%8D%E9%AA%8C%E7%9A%84%E5%85%AD%E6%AD%A5)记录恢复结论。根因是否查明单独记录。
+
+如果报告漏用或误读了证据，查调查助手这次运行的 trace，核对它实际收到的工具结果和所用版本。见 [build 73 怎样追查一次误诊](../../ai-engineering/evaluation-and-release/production-traces-and-metric-denominators.md#build%2073%20%E7%9A%84%20trace%EF%BC%9A%E6%8A%8A%E8%AF%AF%E8%AF%8A%E5%AE%9A%E4%BD%8D%E5%88%B0%E8%A7%A3%E9%87%8A%E5%B1%82)。
+
+> [!info] Codex 接入生产监控实例（OpenAI Developers，2026-11-24）
+> 教程用 Grafana、Kubernetes 和 Codex Security 演示调查。可观测性平台触发告警并保存证据，Codex 的执行环境通过工具把证据和代码交给模型。作者建议从小范围只读访问起步，要求每项判断附证据和引用，用报告或 pull request (拉取请求) 提出范围明确的处置方案，并尽量准备回退计划。具名审批人授权后才执行变更，再从原先获准读取的来源回查约定好的恢复信号。
+>
+> 作者建议先用旧事故演练，流程成熟后可把运行手册写进 [Skill](../../ai-engineering/actions/coding-agent-harness.md#Skill%20%E6%80%8E%E6%A0%B7%E6%89%BF%E8%BD%BD%E4%B8%9A%E5%8A%A1%E8%A7%84%E5%88%99%EF%BC%9F)。
+
 ### 这次事故留下了什么
 
 本章从一个变坏的用户结果出发，走完了定位、止损和复验：三种信号各自把范围缩小一步，两个同期症状只有补齐对照证据才能归因，缓解按可逆动作推进，恢复用切换后完整窗口里同一口径的 SLI 和一条新的端到端导出证明。主线五到此结束。事后改进通常会回到前面几章：把漏掉的条件写成[能区分对错的测试](#53.%20%E4%B8%80%E6%AC%A1%E6%94%B9%E5%8A%A8%E8%AF%A5%E5%9C%A8%E5%93%AA%E4%B8%80%E5%B1%82%E6%B5%8B%E8%AF%95%EF%BC%8C%E6%80%8E%E6%A0%B7%E8%AF%81%E6%98%8E%E6%B5%8B%E8%AF%95%E8%83%BD%E5%8C%BA%E5%88%86%E5%AF%B9%E9%94%99%EF%BC%9F)，把没起作用的信号加进[放量门禁](#60.%20%E6%96%B0%E7%89%88%E6%9C%AC%E6%80%8E%E6%A0%B7%E9%80%90%E6%AD%A5%E6%94%BE%E9%87%8F%EF%BC%8C%E5%87%BA%E9%97%AE%E9%A2%98%E6%97%B6%E8%83%BD%E6%92%A4%E5%9B%9E%E4%BB%80%E4%B9%88%EF%BC%9F)。
@@ -12946,3 +13172,4 @@ trace 把一次操作拆成有父子关系的 span (操作区间)。同步调用
 > - **标签与基数**（“遥测既要可诊断，又不能爆炸或泄露”）：Prometheus，[Metric and label naming](https://prometheus.io/docs/practices/naming/)，核对于 2026-11-12；标签组合形成时序、高基数标签有风险。这是实践建议，不是所有遥测系统的强制规范。
 > - **按用户结果定义 SLI、长短窗口告警**（案例中的门禁与复验口径）：Google SRE Workbook，[Implementing SLOs](https://sre.google/workbook/implementing-slos/)、[Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/)，核对于 2026-11-12；本章的窗口与阈值沿用 SLI 章的合成教学值。
 > - **job 受理、成功提交的原子性与 attempt 归属**（“导出不来：从权威状态查起”与六步中的第 2 步）：本领域主线四的持久受理、条件领取与队列确认三章；数据库是任务状态的权威。
+> - **Codex 实例的告警入口、只读取证、处置提案、人工审批、复验与演练**。Anke Hao、Tony Loehr、Tony Alaniz，OpenAI Developers，2026-11-24。流程和角色见 [Production monitoring with Codex · Incorporating Codex](https://developers.openai.com/blog/production-monitoring-with-codex#incorporating-codex)、[Give it the right access](https://developers.openai.com/blog/production-monitoring-with-codex#give-it-the-right-access)。提案与回查见 [Proposing a fix](https://developers.openai.com/blog/production-monitoring-with-codex#proposing-a-fix)、[Reviewing and verifying recovery](https://developers.openai.com/blog/production-monitoring-with-codex#reviewing-and-verifying-recovery)。演练与手册见 [Creating a repeatable workflow](https://developers.openai.com/blog/production-monitoring-with-codex#creating-a-repeatable-workflow)。

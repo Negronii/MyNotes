@@ -57,6 +57,9 @@ Codex 是开源的，可以直接看实现。在源码 tag `rust-v0.172.0` 中�
 
 这是该源码版本的实现，其他版本可能不同。
 
+> [!info] 实例：Codex 的 `new_context`（PR #42385，2026-09-02，commit `cff76fa`）
+> 此版本在符合条件且使用 Codex 后端的 ChatGPT 会话中，可通过 `features.context_management.experimental_mode` 启用。模型能看到预算信息，可以先用 `notes` 记下等会儿要查的测试，再用 `new_context` 请求从初始上下文重新组装输入。切换后，模型从笔记找回下一步，可用只读的 `history` 按旧窗口和条目 ID 查回原来的消息或工具结果，再按下文流程核对 `c1`。压缩触发和续跑验收见[何时压缩正在进行的任务，谁决定保留什么？](context-budget-and-state-layers.md#何时压缩正在进行的任务，谁决定保留什么？)。
+
 在 API 一侧，Conversations API 用持久 ID 保存消息、工具调用和工具结果，可以跨会话、设备和任务继续。独立的 `POST /responses/compact` 返回压缩后的历史输入项；下一次 `POST /responses` 把这些项按原顺序放进 `input`，再附加新的用户消息。
 
 对 `c1` 来说，常规路径保留的是较新的用户消息和一段模型摘要；工具结果里的精确字段是否进入摘要，取决于模型这一次怎样写。
@@ -101,5 +104,6 @@ Project 的持久文件跨 agent 和上下文重置保存偏好、待办和工�
 > - **Message Threads**（Claude API 段落）：Anthropic，[Message threads](https://platform.claude.com/docs/en/build-with-claude/message-threads)，beta header `message-threads-2026-08-12`。
 > - **Codex CLI 与 Responses API 的会话状态**（“Codex CLI 与 Responses API”与比较表）：OpenAI，[Developer commands](https://developers.openai.com/codex/cli/slash-commands)、[Memories](https://learn.chatgpt.com/codex/customization/memories)、[Conversation state](https://developers.openai.com/api/docs/guides/conversation-state)、[Compaction](https://developers.openai.com/api/docs/guides/compaction)。
 > - **Codex 固定源码版本的两条压缩路径**（同上节）：OpenAI Codex，tag `rust-v0.172.0`，[`compact.rs` 的摘要生成与按预算保留用户消息](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/compact.rs#L399-L408)、[`build_compacted_history`](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/compact.rs#L733-L858)；[`compact_remote_v2.rs` 的 ResponsesCompactionV2 分支](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/compact_remote_v2.rs#L152-L174)、[`compact_remote_v2_attempt.rs` 的 compaction trigger](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/compact_remote_v2_attempt.rs#L224-L250)。
+> - **实验模式的启用条件、新窗口与历史回查**（`new_context` 实例）：OpenAI Codex，[PR #42385](https://github.com/openai/codex/pull/42385)，2026-09-02，commit `cff76fa`；[新窗口重建输入](https://github.com/openai/codex/blob/cff76fa96f70f9f3b63d221446fd02cfd87e6d2e/codex-rs/core/src/session/mod.rs#L4164-L4221)、[`history` 和 `notes` 工具说明](https://github.com/openai/codex/blob/cff76fa96f70f9f3b63d221446fd02cfd87e6d2e/codex-rs/ext/history-notes/src/tools.rs#L24-L53)。
 > - **Devin CLI 会话与 Devin Memory**（“Devin CLI 与 Devin Cloud”与比较表）：Cognition，[Essential commands](https://docs.devin.ai/cli/essential-commands)（本地会话历史、云会话 URL、恢复与压缩）与 [Memory and Dreaming](https://docs.devin.ai/product-guides/memory)（`MEMORY.md` 常驻、其他笔记按需读取、会话摘要与任务状态的排除项）。
 > - **Cursor Agent 的会话、Cloud Agent 与 Projects**（“Cursor Agent CLI、Cloud Agent 与 Projects”与比较表）：Cursor，[Dynamic Context Discovery](https://cursor.com/blog/dynamic-context-discovery)（工具输出文件、摘要后搜索历史文件）、[Using Agent in CLI](https://cursor.com/docs/cli/using)（`/summarize`、resume 与云端交接）、[What is a Cursor Project?](https://cursor.com/help/ai-features/projects)（跨 agent 与上下文重置的共享文件）。

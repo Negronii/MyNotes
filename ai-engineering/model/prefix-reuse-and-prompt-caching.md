@@ -1,14 +1,14 @@
 # 重复的前缀怎样在引擎里复用，又怎样体现在 API 账单上？
 
-[KV 缓存一章](kv-cache-and-serving-capacity.md)说明了每条请求都要先做一次 prefill，把所有提示词元的 K/V 算出来存进缓存。可是很多请求的开头完全相同：同一段系统指令、同一份工具 schema、同一篇参考文档。本章回答这些重复的开头怎样只算一次：推理引擎怎样找到并复用它们的 K/V，托管 API 又怎样把同一件事做成 prompt cache 并单独计价。最后用一组请求逐项算出缓存到底省了多少钱。
+[KV 缓存一章](kv-cache-and-serving-capacity.md)说明了每条请求都要先做一次 prefill (预填充)，把所有提示词元的 K/V 算出来存进缓存。可是很多请求的开头完全相同：同一段系统指令、同一份工具 schema、同一篇参考文档。本章回答这些重复的开头怎样只算一次：推理引擎怎样找到并复用它们的 K/V，托管 API 又怎样把同一件事做成 prompt cache 并单独计价。最后用一组请求逐项算出缓存到底省了多少钱。
 
 引擎侧和 API 侧是同一个机制的两面。前者决定能不能少算，后者决定能不能少付；两者都只跳过重复的计算，不跳过本次请求的生成，也不改变模型这一轮看见什么。
 
-## 前缀为什么能复用，又为什么只能是前缀？
+## 标准前缀缓存为什么从请求开头匹配？
 
-在因果模型里，位置 `t` 的 K/V 只取决于三样东西：位置 1 到 `t` 的词元 ID、模型权重（含适配器），以及影响计算的推理配置。它不读 `t` 之后的任何内容。所以两条请求只要前 `t` 个词元 ID 完全相同、模型和配置也相同，它们在位置 1 到 `t` 上的 K/V 就完全相同，后一条可以直接拿前一条的结果。
+对纯文本请求，因果模型位置 `t` 上的 K/V 由前 `t` 个词元 ID、模型权重（含适配器）和影响计算的推理配置决定。后面的词元参与的是之后的位置计算。当前 `t` 个词元、模型和配置都相同时，两条请求在位置 1 到 `t` 上的 K/V 相同，后一条可以直接沿用前一条的结果。
 
-一旦在某个位置出现第一个不同的词元，从这里开始的每个位置都读到了不同的历史，K/V 全都不同。即使后面有一大段文字逐字相同，也不能复用：它们所在的位置变了，看到的前文也变了，RoPE 位置编码和注意力结果都跟着变。因此能复用的只有“从开头连续相同”的那一段。
+标准前缀缓存只匹配到第一个不同的词元之前。后面的文字即使逐字相同，能注意到的前文也已经变了。若编辑还改变了输入长度，后续词元的位置编码也可能变化。引擎在这段连续匹配的前缀里，按实际保存的边界复用状态。
 
 这带来一条简单的工程规则：**稳定的内容放前面，变化的内容放后面。** 系统指令、工具 schema、长期不变的文档在前；用户问题、本轮数据、时间戳在后。若 schema 由遍历顺序不固定的 map 生成，先把序列化顺序固定下来，否则每次请求的前缀都不一样。
 
@@ -53,7 +53,7 @@ vLLM 的对策是 `cache_salt`：服务端为每个租户配置一个独立的�
 
 ## API 的 prompt cache 承诺了什么？
 
-托管 API 把同一个机制包装成 prompt cache (提示缓存)：服务端保存匹配前缀的 KV 状态，后续请求命中时跳过这段 prefill，并按较低的“缓存读取”单价计费。它复用的是计算状态，不是上一次的回答；模型仍为本次请求生成全新的输出。
+托管 API 通过 prompt cache (提示缓存) 暴露前缀复用及相应的计费规则。推理端成功复用已保存的 KV 时，可以跳过这段 prefill。服务商也可对匹配前缀按较低的缓存读取价计费。每次请求仍会生成自己的输出。
 
 一次请求要命中，需要同时满足三个条件：
 
@@ -80,17 +80,20 @@ TTL 要按复用间隔选。几分钟内反复使用的短会话，短 TTL 就�
 | 前缀缓存 / prompt cache | 照常提交完整请求 | 不因缓存而删减 | 若前缀符合条件，跳过这段 prefill |
 | KV 缓存 | 照常提交请求；缓存由推理服务在生成过程中使用 | 由本次输入决定 | 同一次生成内，每步 decode 不必重算旧位置 |
 
-删减和缓存会互相影响，因为删减发生在哪个位置决定共同前缀还剩多少。下面两张图用主线二 CI 诊断助手的输入作例子，片段依次是应用指令、当前问题、手册和历史工具结果 `c1`。两次比较的请求问的是同一个问题，所以问题在前也不影响结论。
+删减和标准前缀缓存会互相影响，因为删减发生在哪个位置决定共同前缀还剩多少。下面两张图用主线二 CI 诊断助手的输入作例子，片段依次是应用指令、当前问题、手册和历史工具结果 `c1`。两次比较的请求问的是同一个问题，所以问题在前也不影响结论。
 
-先看**只删末尾的无关对话**。裁剪后，前面四段仍与裁剪前逐字相同，整段仍是共同前缀，缓存照样命中。
+先看**只删末尾的无关对话**。裁剪前后的前四段相同，仍能在缓存有效且满足匹配粒度时复用。
 
 ![裁剪前后四个输入片段仍连续相同，只有末尾无关旧对话被省略](resources/context-engineering-principles-prefix-tail.svg)
 
-再看**中间的手册换了版本**。即使后面的 `c1` 没变，共同前缀也在手册里第一个不同的词元处结束，`c1` 只是相同的后缀，不能复用。图按消息片段分组；手册内部的具体分界取决于服务怎样序列化和分词，不是“整块消息全有或全无”。
+再看**中间的手册换了版本**。即使后面的 `c1` 没变，共同前缀也在手册里第一个不同的词元之前结束。下图按标准前缀缓存标注，失配处及之后的内容要重算，包括 `c1`。图中的方框按消息分组，具体分界取决于服务怎样序列化和分词。
 
-![手册版本变化位于两个相同片段之间，相同的历史c1只能构成后缀](resources/context-engineering-principles-prefix-change.svg)
+![中段手册版本变化后，标准前缀缓存需重算相同的 c1 后缀](resources/context-engineering-principles-prefix-change.svg)
 
-删减和摘要会改变模型看见的信息：输入变短可能降低总成本，也可能缩短可复用的前缀，还可能删掉回答需要的证据。哪种更划算没有通用比例，要按目标模型和任务比较质量、实际命中和每成功任务成本。删减和摘要怎样影响回答，见[上下文预算与状态分层](../context/context-budget-and-state-layers.md)。
+> [!info] 实例：NOOA 的近似后缀复用（Devoto 等，arXiv v1，2026-11-25）
+> 作者在 SGLang 中尝试沿用未改后缀之前算出的 K/V。这些 K/V 受旧前文影响，因此用它们近似编辑后的状态。用 Qwen3.6-27B、32K 输入预算测试文档问答、机器学习和编码任务时，相对标准前缀缓存，每次请求需重新 prefill 的输入词元少约 4%–15%，任务评分未观察到可测差异。衡量端到端时延和费用需要另测。
+
+删减和摘要会改变模型看见的信息：输入变短可能降低总成本，也可能缩短可复用的前缀，还可能删掉回答需要的证据。哪种更划算没有通用比例，要按目标模型和任务比较质量、实际命中和每成功任务成本。压缩时怎样保留证据与验收续跑，见[何时压缩正在进行的任务，谁决定保留什么？](../context/context-budget-and-state-layers.md#何时压缩正在进行的任务，谁决定保留什么？)。
 
 续接服务端会话省下的是上传，不是计算。设每条用户消息 `Uᵢ` 和回复 `Aᵢ` 都是一个等长块，忽略系统提示、工具和协议字段：
 
@@ -188,13 +191,14 @@ KV 缓存和 prompt cache 都不承担任务状态：它们会过期、会被淘
 
 本章交出两样东西。一是一条排布规则：稳定内容在前、变化内容在后，序列化顺序固定，租户之间不共享可探测的前缀。二是一套核算口径：命中率、缓存词元占比、三类输入分别计价，并最终落到每成功任务成本。
 
-所有缓存机制都只决定能不能少算一些重复的前缀。它们不删减、也不补充模型这一轮看见的内容；回答对不对，取决于输入里放了什么。主线一到此讲完了模型怎样计算以及代价落在哪里。下一个问题是[模型这次能看见什么，提示词该怎样写成可验收的契约](../context/model-input-and-prompt-contract.md)。
+前缀缓存减少重复计算。模型这一轮看见哪些材料，由应用组装的输入决定。主线一到此讲完了模型怎样计算以及代价落在哪里。下一个问题是[模型这次能看见什么，提示词该怎样写成可验收的契约](../context/model-input-and-prompt-contract.md)。
 
 > [!info]- 来源
 > 本章的块对齐例子、Kimi K3 的 128 粒度推算、缓存费用表和响应缓存演算都按文中列明的教学输入手算，不是任何供应商报价或实测。
 >
 > - **前缀缓存的块哈希、额外键与回收（“引擎按什么粒度找到可复用的前缀？”）。** vLLM，[Automatic Prefix Caching](https://docs.vllm.ai/en/latest/features/automatic_prefix_caching/)，说明相同前缀复用缓存并减少 prefill；vLLM 快照 `c64134cbc4f67f6ce348050d877d5d5475d79a75` 的[前缀块哈希设计](https://github.com/vllm-project/vllm/blob/c64134cbc4f67f6ce348050d877d5d5475d79a75/docs/design/prefix_caching.md)，列出 LoRA ID 与多模态输入身份作为额外哈希；[当前设计文档的 Free/Eviction 段](https://docs.vllm.ai/en/latest/design/prefix_caching/#free)，说明引用归零的块进入空闲队列并保留前缀身份。核对于 2026-11-12。
 > - **SGLang RadixCache。** Zheng et al.，[SGLang](https://arxiv.org/html/2312.07104v2)，arXiv v2，RadixAttention 的前缀复用设计；[`radix_cache.py`](https://github.com/sgl-project/sglang/blob/0ebfaa356c7b93616d2d746655c67cf22b583de7/python/sglang/srt/mem_cache/radix_cache.py)，按 token ID 比较、按 `page_size` 对齐，以及 `extra_key`、`cache_salt` 的命名空间检查（核对于 2026-11-25）。
+> - **中段编辑使标准缓存失配、近似后缀 KV 复用的测量口径**（“删减输入、续接服务端会话、前缀缓存和 KV 缓存各改变什么？”）：Devoto et al.，[Letting Models Manage Their Own Context: Where We Stand](https://arxiv.org/html/2611.34147v1#S7)，arXiv v1，2026-11-25，§§7–8、图 12–13；OfficeQA Pro、MLE-bench Lite 和 DeepSWE。
 > - **`cache_salt` 与时序侧信道（“多租户共享缓存会泄露什么？”）。** vLLM，[Security](https://docs.vllm.ai/en/latest/usage/security/)，说明 `cache_salt` 的用途和它不构成多租户隔离边界，核对于 2026-11-12。
 > - **Kimi K3 的 KDA 状态与前缀边界（“混合架构的前缀边界由什么决定？”）。** [Kimi K3 Technical Report](https://arxiv.org/html/2607.24653v2)，v2，§5.4.1，512 词元哈希单位、6,144 词元物理页、稀疏 KDA 检查点与 2,800→2,560 的示例；vLLM，[Kimi K3 preview](https://vllm.ai/blog/2026-07-22-kimi-k3-preview)，物理状态块与匹配粒度分离；[K3 recipe](https://github.com/vllm-project/recipes/blob/b5c6ea1963af780b78eee83e3902287fc8009960/models/moonshotai/Kimi-K3.yaml#L501-L516)，`--prefix-match-unit=128`（核对于 2026-11-25）。
 > - **OpenAI prompt caching（“API 的 prompt cache 承诺了什么？”“怎样判断缓存真的生效？”与 OpenAI 实例）。** OpenAI，[Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)，2026-11-12 初核、2026-11-26 复核：“What is the prompt cache?”（缓存存 KV 张量，不复用答案）、“How caching works”与 GPT-5.6 and later（1,024 门槛、1.25×/2.5× 写入、0.1×/0.05× 读取、写入价非附加费）、“Choose a caching mode”（explicit/implicit、最多 4 次写入）、“Cache lifetime”（期限决定计价资格，不保证复用或降低时延）、缓存不跨组织与区域、“Prompt cache keys”、“Summary of model differences”、“Monitor cache performance”（`cached_tokens`、`cache_write_tokens`、`ttl_30m_tokens`/`ttl_12h_tokens` 拆分，`cached_tokens` 向下取整到 128 的倍数）。

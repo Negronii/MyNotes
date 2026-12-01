@@ -48,7 +48,11 @@ trace 把一次操作拆成有父子关系的 span (操作区间)。同步调用
 
 ### 读取变慢：先确认缺口真实，再下钻
 
-在 12:10–12:20 这个窗口里，同一路由、同一区域的 `d-new` 收到 100 次合格读请求，98 次在 400 ms 内给出了与授权关系一致的结果；稳定版 `d-old` 是 900/900（它带着跨账户缺陷，这些读取之所以都好，是因为受影响入口已按金丝雀章隔离）。按 SLI 章的规则，只看 `d-new` 自身（[为什么不能合并](slis-slos-and-error-budgets.md#金丝雀不能和稳定版合在一起评估)），它低于 99% 的门槛。门禁每分钟评价一次，图中六个评价点首末相隔整 5 分钟，每个点上 `d-new` 的滚动 10 分钟窗口都满足样本数和比例条件，所以满足持续止损条件。事先运行的冒烟核验也确认，钉到 `d-new` 的 `user-17` 得到 `200` 和已知标记，`user-29` 经 acct-29 读 42 得到与报表 43 相同的 `404`，所以这个缺口不是把正当的拒绝误算成了失败。
+在 12:10–12:20 这个窗口里，同一路由、同一区域的 `d-new` 收到 100 次合格读请求，98 次在 400 ms 内给出了与授权关系一致的结果。经入口隔离的稳定版 `d-old` 是 900/900。[门禁按摘要分开评估](slis-slos-and-error-budgets.md#金丝雀不能和稳定版合在一起评估)，所以看 `d-new` 的 98/100。
+
+本例中 `d-new` 每分钟有 10 次合格读取，12:10:30 和 12:14:30 各发生一次坏事件。12:14 的窗口只包含第一次坏事件，结果为 99/100。12:15 到 12:20 每分钟评价一次，六个向前取 10 分钟的窗口都包含这两次坏事件，结果均为 98/100，满足持续止损条件。
+
+值班人复核告警查询的分类规则，确认符合授权且按时返回的通用 `404` 计为好事件。开流前的冒烟检查核对的是业务响应：钉到 `d-new` 的 `user-17` 得到了 `200` 和已知标记，`user-29` 经 acct-29 读 42 得到了与报表 43 相同的 `404`。
 
 接着从指标下钻到 trace。同一窗口里一条慢读请求总耗时 900 ms：
 
@@ -104,6 +108,74 @@ trace 把一次操作拆成有父子关系的 span (操作区间)。同步调用
 
 **追踪和日志只记必要字段。** 在有访问控制和保留期限的前提下，它们可以包含用于关联的操作 ID，但不得记录 access token、cookie、授权请求头、报表正文或原始用户内容。优先用有界的事件分类，例如 `authorization=allow|deny`、`db_error=timeout|unavailable`、`job_state=queued|running|succeeded|failed|cancelled`、`error_code=capacity_exhausted|attempts_exhausted`。跨账户授权错误要靠独立的安全审计和回归测试排查，不能靠在指标里暴露账户 ID。
 
+## 告警触发后，Codex 能把调查推进到哪一步？
+
+在同一次事故里，Codex 可以先替值班人整理证据。`d-new` 的读取告警触发后，值班人把告警链接、时间窗、路由模板、区域和镜像摘要交给 Codex，要求交回已确认的影响、还待验证的原因和有依据的处置建议。
+
+本例中，Codex 用只读工具查报表服务的指标、按 ID 查 trace 与任务状态、取限量日志、查看部署记录和对应提交的源码。服务端按值班人的资源权限与连接器所用 service account (服务账号) 的授权共同限制查询，返回前滤掉敏感字段。日志里出现的命令按事件文本分析。见[沙箱、审批和服务端授权](../../ai-engineering/actions/coding-agent-harness.md#沙箱和审批为什么是两条独立的轴？)。
+
+每条观察都附能回查的位置。指标附查询链接、窗口和筛选条件，trace 附 `trace_id` 和 `span_id`，日志附事件链接，源码固定到提交和文件行号。数据库活动查询如果被拒，报告就写明缺了这条证据，把共享数据库压力保留为待查假设。数据未收齐和查完无记录也分别标明。
+
+~~~mermaid
+---
+config:
+  sequence:
+    width: 105
+    height: 42
+    actorMargin: 46
+    messageAlign: left
+    messageMargin: 27
+    mirrorActors: false
+---
+sequenceDiagram
+    accTitle: d-new 读取告警的调查与交接
+    accDescr: Codex 只读查询并交回报告。值班人核对回退条件后授权发布系统切流，再根据读取和导出证据判定恢复。
+    participant S as 告警与证据源
+    participant A as Codex
+    participant O as 值班人
+    participant R as 发布系统
+    S-->>O: 读取告警、窗口和摘要
+    O->>A: 指定调查范围
+    A->>S: 按授权只读查询
+    S-->>A: 证据及引用位置
+    A-->>O: 报告含证据、假设与建议
+    opt 证据不足
+        O->>A: 指定获准的补查来源
+        A->>S: 补查缺失的证据
+        S-->>A: 补查结果
+        A-->>O: 更新报告或标明缺口
+    end
+    Note over O,R: 核对门禁、隔离与回退条件
+    O->>R: 授权切回 d-old
+    R-->>O: 返回实际切换时刻
+    O->>A: 给出实际切换时刻
+    A->>S: 查询切换后完整窗口
+    S-->>A: 同口径读取 SLI
+    A-->>O: 读取复验证据
+    Note over O,R: 经生产入口复验新导出
+    alt 恢复信号达标
+        Note over O: 记录恢复结论
+    else 复验未通过
+        O->>A: 附复验证据继续调查
+    end
+~~~
+
+> [!example] `d-new` 告警的调查报告摘录
+> 本章以案例记录代替实际的查询链接和事件 ID。
+>
+> - **读取影响。** 告警所指路由和区域，12:10–12:20 窗口内 `d-new` 的读取 SLI 为 98/100。复核时只看这个摘要，并按[读取 SLI](slis-slos-and-error-budgets.md#读取%20SLI：按授权关系判好坏)检查通用 `404` 的分类。见[读取记录与评价点](#读取变慢：先确认缺口真实，再下钻)。
+> - **问题阶段与待查原因。** [慢读 trace](#读取变慢：先确认缺口真实，再下钻)指向 API 等连接，[任务状态与 worker 日志](#导出不来：从权威状态查起)指向领取前取连接失败。先比较同一窗口两版同类读取的连接等待。若等待集中在 `d-new`，查该版的连接使用。若 API 与 worker 两个池的等待同时上升，核对同期数据库活动，检验[共享数据库压力的假设](#相关不等于根因)。
+> - **处置建议。** 暂缓加流，复核六个评价点的分母和比例。持续止损条件成立后，按[第 4 步](#按证据缓解与复验的六步)核对回退条件，尤其是临时归属预检能否覆盖全部将交给 `d-old` 的相关读取。
+
+值班人复核报告并授权发布系统切流。Codex 仍用原有读取权限，查得切换后第一个完整窗口里的读取结果为 1,000/1,000。值班人再用 `job-demo-732` 核对按时完成和授权下载，按[第 5 步](#按证据缓解与复验的六步)记录恢复结论。根因是否查明单独记录。
+
+如果报告漏用或误读了证据，查调查助手这次运行的 trace，核对它实际收到的工具结果和所用版本。见 [build 73 怎样追查一次误诊](../../ai-engineering/evaluation-and-release/production-traces-and-metric-denominators.md#build%2073%20的%20trace：把误诊定位到解释层)。
+
+> [!info] Codex 接入生产监控实例（OpenAI Developers，2026-11-24）
+> 教程用 Grafana、Kubernetes 和 Codex Security 演示调查。可观测性平台触发告警并保存证据，Codex 的执行环境通过工具把证据和代码交给模型。作者建议从小范围只读访问起步，要求每项判断附证据和引用，用报告或 pull request (拉取请求) 提出范围明确的处置方案，并尽量准备回退计划。具名审批人授权后才执行变更，再从原先获准读取的来源回查约定好的恢复信号。
+>
+> 作者建议先用旧事故演练，流程成熟后可把运行手册写进 [Skill](../../ai-engineering/actions/coding-agent-harness.md#Skill%20怎样承载业务规则？)。
+
 ## 这次事故留下了什么
 
 本章从一个变坏的用户结果出发，走完了定位、止损和复验：三种信号各自把范围缩小一步，两个同期症状只有补齐对照证据才能归因，缓解按可逆动作推进，恢复用切换后完整窗口里同一口径的 SLI 和一条新的端到端导出证明。主线五到此结束。事后改进通常会回到前面几章：把漏掉的条件写成[能区分对错的测试](testing-by-failure-boundary.md)，把没起作用的信号加进[放量门禁](canary-rollout-and-rollback.md)。
@@ -114,3 +186,4 @@ trace 把一次操作拆成有父子关系的 span (操作区间)。同步调用
 > - **标签与基数**（“遥测既要可诊断，又不能爆炸或泄露”）：Prometheus，[Metric and label naming](https://prometheus.io/docs/practices/naming/)，核对于 2026-11-12；标签组合形成时序、高基数标签有风险。这是实践建议，不是所有遥测系统的强制规范。
 > - **按用户结果定义 SLI、长短窗口告警**（案例中的门禁与复验口径）：Google SRE Workbook，[Implementing SLOs](https://sre.google/workbook/implementing-slos/)、[Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/)，核对于 2026-11-12；本章的窗口与阈值沿用 SLI 章的合成教学值。
 > - **job 受理、成功提交的原子性与 attempt 归属**（“导出不来：从权威状态查起”与六步中的第 2 步）：本领域主线四的持久受理、条件领取与队列确认三章；数据库是任务状态的权威。
+> - **Codex 实例的告警入口、只读取证、处置提案、人工审批、复验与演练**。Anke Hao、Tony Loehr、Tony Alaniz，OpenAI Developers，2026-11-24。流程和角色见 [Production monitoring with Codex · Incorporating Codex](https://developers.openai.com/blog/production-monitoring-with-codex#incorporating-codex)、[Give it the right access](https://developers.openai.com/blog/production-monitoring-with-codex#give-it-the-right-access)。提案与回查见 [Proposing a fix](https://developers.openai.com/blog/production-monitoring-with-codex#proposing-a-fix)、[Reviewing and verifying recovery](https://developers.openai.com/blog/production-monitoring-with-codex#reviewing-and-verifying-recovery)。演练与手册见 [Creating a repeatable workflow](https://developers.openai.com/blog/production-monitoring-with-codex#creating-a-repeatable-workflow)。

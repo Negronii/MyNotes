@@ -1,6 +1,6 @@
 # MoE、mHC 和 MTP 分别改了 Transformer 的哪一块？
 
-[模型怎样把提示词算成下一个词元](next-token-computation.md)用的是一个标准块：一条残差流，每层一个稠密的 SwiGLU FFN，训练只预测下一个词元。DeepSeek 的模型在这三处各做了一个改动：MoE 改 FFN，mHC 改残差流，MTP 改训练目标。本章分三节讲它们各自怎样计算，以及改动之后什么变了、什么没变。
+[模型怎样把提示词算成下一个词元](next-token-computation.md)用的是一个标准块：一条残差流，每层一个稠密的 SwiGLU FFN，训练只预测下一个词元。DeepSeek 的模型在这三处各做了一个改动：MoE 改 FFN，mHC 改残差流，MTP 改训练目标。本章分三节讲它们各自怎样计算，残差一节再用 DeepCrossAttention 对照另一种读法。
 
 三处改动来自不同的模型版本，每节开头说明用的是哪个配置。它们不能拼成一套玩具模型，也不能把某一节的数字套到另一个版本上。
 
@@ -157,6 +157,37 @@ V4 怎样得到这个矩阵：对 $B_l$ 的原始分数取指数，再用 20 步
 
 LM head 只接收一行宽度为 `d` 的向量。V4-Pro 的参考实现用 HyperHead 以非负权重把 4 条流合成一行，再做最终归一化并投影到词表。主线一里单流模型的 `1 × 8` LM head 输入，在 mHC 模型中对应这一步合成之后的结果。
 
+### 残差连接怎样为 Q、K、V 选取早期特征？
+
+普通残差把每次更新加进同一条流。后续层拿到累加后的表示，很难单独取回某个早期块写入的特征。[mHC 的读写](#读取、混合、写回)把更新混入固定数量的流。DeepCrossAttention（DCA，ICML 2025，论文 v2）为早期块的更新量各留一个位置，再从同一组更新量中分别为 Q、K、V 构造输入。
+
+固定词元位置 $p$。第 $\ell$ 块可用的来源包括该位置的 embedding (嵌入) $r_{0,p}$，以及之前各块的更新量 $r_{1,p},\ldots,r_{\ell-1,p}$。这些都是宽度为 `d` 的行向量。块内的三个读出模块各有一套参数，都是论文中的 Generalized Residual Network (广义残差网络，GRN) 第三种形式 GRN-v3。以 $a\in\{Q,K,V\}$ 标记其中一路，它的投影输入为
+
+$$
+\tilde x_{a,p}=\sum_{i=0}^{\ell-1}\bigl(b_{a,i}+\operatorname{ReLU}(r_{i,p}w_a)\,\mathbf 1\bigr)\odot r_{i,p}.
+$$
+
+每个来源 $i$ 有一行静态权重 $b_{a,i}$，每个特征一项。本路共用参数列 $w_a$，与每个来源向量做点积，再用 ReLU (修正线性单元) 把负数截为 0，得到随词元表示变化的标量。乘上全为 1 的行向量 $\mathbf 1$，就能把这个标量加到该来源的每个特征权重上。最后把各来源按新权重逐元素缩放，再相加。
+
+三路读出各自归一化、投影成 Q、K、V 后，因果注意力才沿词元位置做 softmax。每块的输出也分开保留。按论文图 4，FFN 读取 Q 路的读出与注意力更新之和（再归一化），块结束时只把注意力和 FFN 两份更新相加，作为下一块可单独读取的新来源。
+
+> [!example] 两个位置先各自混合深度，再沿位置做注意力
+> 取 `ababca` 的前两个位置 `abab`、`c`。为便于手算，取单头、宽度 1，投影取恒等，省略归一化和位置变换。两个位置的「嵌入、上一块的更新量」分别设为 `(1, 0)`、`(1, 1)`。
+>
+> - Q 路取两来源的静态权重为 $(1,0)$，取 $w_Q=0$，只读嵌入，所以 $q_1=q_2=1$。
+> - K 路的静态权重为 $(-1,0)$，取 $w_K=1$。两个位置的嵌入权重都是 $-1+\operatorname{ReLU}(1)=0$。上一块的更新量取 $0$ 时贡献 $0$，取 $1$ 时贡献 $1$，得 $k_1=0,k_2=1$。
+> - V 路的静态权重为 $(1,1)$，取 $w_V=0$，两来源直接相加，得 $v_1=1,v_2=2$。
+>
+> 位置 2 对两个 key 打分得 `[0, 1]`，softmax 约为 `[0.269, 0.731]`，加权输出约为 `1.731`。
+
+![DCA 在同一位置从嵌入和上一块的更新量分别构造 Q、K、V。位置 2 的 Q 对位置 1、2 的 K 打分并混合 V，得到约 1.731。](resources/dca-depth-and-position.svg)
+
+处理完这两个位置后，本块为后续词元缓存两对自己算出的 K/V，共四个标量。用于深度读出的早期块更新量只需留到本次前向的最后一次读取，完整保留会增加暂存和读取成本。论文的 `2-DCA` 最多保留四条向量。嵌入和最近两个块的更新量单独留存，更早的块合成一条求和向量。层间共用一份历史 K/V 的情况见[数有几份独立存储的 K/V](kv-cache-and-serving-capacity.md#数有几份独立存储的%20K/V)。
+
+Attention Residuals (注意力残差，AttnRes) 用学到的查询向量给早期表示打分，再沿深度做 softmax。Block AttnRes 把多层归为一组，只保存每组的和及当前组的累计值。Inkling 2 Small 用了这种分组汇总，在全局注意力层再用三个独立的深度查询分别为 Q、K、V 构造输入。
+
+论文在 One Billion Word Benchmark（LM1B）上比较 24 层模型。序列长 128，批量 2,048，使用 64 个 TPU。基线每秒训练 8.14 批，`2-DCA` 每秒 5.39 批，但后者只用基线 0.33 倍的时间就达到了同一 perplexity (困惑度，PPL) 阈值 15.14。按表中均值折算，`2-DCA` 达标时只走了基线约 22% 的步数，最终 PPL 降到 14.41。PPL 衡量模型对验证文本的预测质量，越低越好。
+
 ## MTP：训练时多预测一个更远的词元
 
 > [!info] 本节配置：DeepSeek-V3，MTP 深度 `D=1`
@@ -210,12 +241,16 @@ MTP 是训练目标，不要求推理时保留附加模块。推理可以只运�
 
 这些改动都没有改变主线一的基本循环：输入算出最后一个位置的 logits，选出一个词元，再接回下一轮。长上下文下 attention 状态本身怎样压缩，是另一类改动，见[DeepSeek 怎样压缩长上下文的注意力状态](deepseek-compressed-attention.md)。
 
+还可以在选出一个词元之前重复运行同一组层，见[共享一组 Transformer 层循环时，什么要重算，什么能复用？](recurrent-depth-transformers.md)。
+
 > [!info]- 来源
 > 路由分数、专家输出、批次负载、`γ = 0.01` 与两流 mHC 矩阵都是教学设定，数值按正文公式复算。
 >
 > - **MoE 路由与 V3 配置（MoE 一节）。** [DeepSeek-V3 Technical Report, v2, §2.1.2](https://arxiv.org/html/2412.19437v2#S2.SS1.SSS2) 支持 sigmoid 亲和度、偏置只改 top-k 选择、原分数重新归一化和 sequence-wise balance loss；[§4.2 “Model Hyper-Parameters”](https://arxiv.org/html/2412.19437v2#S4.SS2.SSS0.Px1) 给出前 3 层稠密、1 个共享 / 256 个路由 / 每词元选 8 个；[§4.2 “Training Hyper-Parameters”](https://arxiv.org/html/2412.19437v2#S4.SS2.SSS0.Px2) 记录 `γ` 调度（前 14.3T 为 0.001、最后 500B 为 0）与 `α = 0.0001`；§§4.5.2–4.5.3 讨论平衡机制。[V3 官方 Gate 实现](https://github.com/deepseek-ai/DeepSeek-V3/blob/main/inference/model.py#L576-L599) 对照原分数与偏置后的选择；教学例令 `route_scale = 1` 并省略组/节点约束。
 > - **V4 路由差异（实例 callout）。** [DeepSeek-V4 Technical Report, v1, §§2.1、4.2.1](https://arxiv.org/html/2606.19348v1#S2.SS1) 说明 sqrt-softplus 亲和度、初始层 hash routing，以及 Pro / Flash 的专家数与每词元路由数。
 > - **mHC 定义与 V4 实现（mHC 一节）。** [mHC, v2, §§4.1–4.2](https://arxiv.org/html/2512.24880v2#S4) 定义非负双随机残差映射、谱范数界与动态参数化；[DeepSeek-V4 Technical Report, v1, §§2.2、4.2.1](https://arxiv.org/html/2606.19348v1#S2.SS2) 指定 4 流 mHC 与 20 次 Sinkhorn–Knopp 迭代。官方 [V4-Pro config](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/main/config.json) 的 `hc_mult=4`、`hc_sinkhorn_iters=20`、`hc_eps=1e-6` 与 [V4-Pro 推理层实现](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/a1fd202632e91bc0efe4eedb63ce554649c53997/inference/model.py)（动态映射、sigmoid / `2·sigmoid`、HyperHead）、[Sinkhorn kernel](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/5607980f3a4b8ea0371b9f11e1848ac41f14979e/inference/kernel.py) 一致（核对 2026-11-11）。固定 `B` 的线性界与动态全层梯度的区分是本章的推论。
+> - **DCA 的三路 GRN、块输出与训练时间。** Heddes et al., *DeepCrossAttention: Supercharging Transformer Residual Connections*，ICML 2025，arXiv v2（2025-07-23）。§§3.1–3.2、图 3–4 给出读出、历史缩减和块内残差。§5 表 1 给出每秒批数、达标时间和最终 PPL。正文的达标步数比例由表 1 折算。[正式出版页](https://proceedings.mlr.press/v267/heddes25a.html) · [方法与图 4](https://arxiv.org/html/2502.06785v2#S3) · [表 1](https://arxiv.org/html/2502.06785v2#S5.T1) · [Google Research 导读，2026-11-23](https://research.google/blog/supercharging-transformer-residual-connections/)。
+> - **AttnRes 与 Inkling 2 Small 的分组读出。** *Attention Residuals* v1（2026-03-16），§§3.1–3.2 给出深度 softmax 和分块汇总。Inkling 2 Small 的全局层三路读出见 Hugging Face 文章 “What's new in Inkling 2 Small”，核对日期 2026-12-01。[Attention Residuals](https://arxiv.org/pdf/2603.15031v1) · [Inkling 发布说明](https://huggingface.co/blog/thinkingmachines-inkling)。
 > - **MTP 与推理时的去留（MTP 一节）。** [DeepSeek-V3 Technical Report, v2, §2.2](https://arxiv.org/html/2412.19437v2#S2.SS2) 支持真实偏移词元 embedding、按深度串接、共享 embedding / output head 与 MTP loss，末段 “MTP in Inference” 说明模块可移除或用作推测解码；[§4.2](https://arxiv.org/html/2412.19437v2#S4.SS2.SSS0.Px1) 记录 `D = 1` 与 `λ` 调度，§4.5.1 给出消融。V4 report v1 §2.1 说明 MTP 策略沿用 V3。[vLLM MTP guide（核对 2026-11-11）](https://docs.vllm.ai/en/latest/features/speculative_decoding/mtp/) 限定该路径适用的模型族。
 >
 > 相关论文见 [AI 好文集](../../review/ai-literature-index.md)。

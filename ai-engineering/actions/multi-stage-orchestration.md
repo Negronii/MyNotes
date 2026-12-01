@@ -30,7 +30,7 @@ orchestration (编排)决定各步骤的顺序、执行条件、哪些可以并�
 这些结构不互斥，常常在同一条运行路径的不同层同时出现：
 
 - **外层应用**用固定的状态机或图维护运行身份、资源授权、审批、副作用和停止条件。
-- **需要看观察决定下一步的节点**，可以复用现成 agent harness (智能体执行框架)提供的模型循环、工具执行和会话管理。
+- **需要看观察决定下一步的节点**，可以复用现成 agent harness (智能体执行框架) 提供的模型循环、工具执行和会话管理。循环怎样接收模型、工具和用户的消息，见[一轮内的事件调度](coding-agent-harness.md#一轮运行怎样响应模型、工具和用户的事件？)。
 - **循环内部**再按需读取 Skill、调用工具，或把独立子任务委托出去。
 
 build 42 里，应用先核验调用者对 `build_id=42` 的只读范围，内层循环读日志得到 `c1`。只有用户要求代码根因、应用开放了相应的只读来源，循环才继续查；只有这些来源能各自独立调查，才值得派出 worker (工作者)。写入审批和结束运行始终归应用。
@@ -104,6 +104,8 @@ A、B 和主运行读到同一份事实，汇合也可能出错：大家对字�
 按数据最小化原则，只给工作者完成任务所需的上下文；但如果它要判断实际状态码，就必须明确传入 `c1` 或它的可靠引用，不能假定子智能体看得到完整历史。本例里，主运行保留用户目标、运行标识和外部副作用状态；A、B 只拿到 `c1`、目标提交引用和各自的只读问题。
 
 每次交接都要传送状态、等待结果、核验回传。要共享的状态多，或者步骤短而彼此依赖时，交接成本很容易超过并行的收益。只有两项读取互不等待、确实同时执行，且精简的回传足以让主运行复核时，并行才可能划算。
+
+大规模兼容迁移可以先把同类线上差异归组，再按组分派复现和修复，见[多个 Agent 怎样同时修，负责人怎样复核？](../../engineering-foundations/practice/agent-assisted-migrations.md#多个%20Agent%20怎样同时修，负责人怎样复核？)。
 
 ## 什么时候拆出子智能体
 
@@ -236,4 +238,5 @@ plan-and-execute (先计划、再执行)适合这样的目标：能拆成若干�
 > - **workflow 与 agent 的图式表达（“计划执行与重规划”）：** LangGraph，[Workflows and agents](https://docs.langchain.com/oss/python/langgraph/workflows-agents)，核对于 2026-11-12；计划状态表和无进展门槛是本章的应用层设计。
 > - **middleware 重试（“三种‘又调用了一次’”实例）：** LangChain，[Middleware overview](https://docs.langchain.com/oss/python/langchain/middleware/overview)，“The agent loop”“Use middleware inside a LangGraph workflow”；[Custom middleware](https://docs.langchain.com/oss/python/langchain/middleware/custom)，“Wrap-style hooks”；核对于 2026-11-12。
 > - **持久中间产物（GitSwarm 实例）：** Shah et al.，[GitSwarm: Decentralized Compounding Inference](https://arxiv.org/html/2610.04862v1)，arXiv v1，2026-10-04，§§2.1–2.5、§3、§4；发布验证不代表产物正确，本章只借其可追溯中间产物的设计。
+> - **按差异字段归组并分派复现、修复**（“交给工作者的任务要写清范围和回传”）。Anthropic，[Migrating our Messages API to Rust](https://www.anthropic.com/research/migrating-api-to-rust)，2026-11-25，§03 Verification loops、Inner loop，图 10–11。
 > - **单智能体与协作的对照（“怎样验证编排值得维护”实例）：** Google Research，[Towards a science of scaling agent systems](https://research.google/blog/towards-a-science-of-scaling-agent-systems-when-and-why-agent-systems-work/)，2026-01-28，基于 180 种配置的初期解读；Kim et al.，[Capable language models can outgrow the benefits of collaboration](https://www.nature.com/articles/s42256-026-01268-y)，2026-07-24，Results、Methods，扩展到 260 种配置并说明经验分界的验证范围与统计限制；[作者实现 v2.2.3](https://github.com/ybkim95/agent-scaling/tree/v2.2.3) 提供配置与分析脚本。
