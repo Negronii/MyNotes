@@ -6,7 +6,7 @@ wrapper (包装器)是一个新函数：它调用原函数，并在调用前后�
 
 ## rest 参数收集实参
 
-rest parameter (剩余参数)把前面形参没接住的实参收集成数组。下面的函数只有 `...args`，所以收集全部实参；显式传入的 `undefined` 也算一个。
+普通函数只想数实参可以读 `arguments.length`。如果要把已声明形参之后的实参当数组处理，`arguments` 还得先转换并截取。箭头函数也没有自己的 `arguments`。rest parameter (剩余参数)直接把前面形参没接住的实参收集成数组。下面的函数只有 `...args`，所以收集全部实参。显式传入的 `undefined` 也算一个。
 
 ~~~javascript
 function argumentsLength(...args) {
@@ -30,7 +30,7 @@ createHelloWorld()({}, null, 42); // "Hello World"
 
 ## 柯里化与部分应用：实参分几次给
 
-严格意义的 currying 把多参数函数变成一串单参数函数：`sum(a, b, c)` 变成 `curriedSum(a)(b)(c)`。partial application (部分应用)先固定一部分实参，返回等待其余实参的函数，不要求每次只给一个。
+三个值都已知时，直接调 `sum(a, b, c)` 即可。同一个 `a` 以后会配多组 `b, c` 时，可以写一个 `(b, c) => sum(a, b, c)` 保存它。如果值分几步取得，或许多函数都需要分阶段传参，就要反复写保存前面实参的包装。严格意义的 currying 把多参数函数变成一串单参数函数：`sum(a, b, c)` 变成 `curriedSum(a)(b)(c)`。partial application (部分应用)先固定一部分实参，返回等待其余实参的函数，不要求每次只给一个。
 
 下面是常见的宽松版 `curry`：每次可以给一个或多个实参，凑够声明的个数才调用原函数。“声明的个数”取 `fn.length`，即 arity (元数)。
 
@@ -79,7 +79,7 @@ partial.call({ name: "final" }, "May"); // "final:daily/May"
 
 ## 组合：上一步的输出接到下一步的输入
 
-function composition (函数组合)按从右到左执行：`compose([f, g, h])(x)` 计算 `f(g(h(x)))`。列表为空时返回 identity function (恒等函数)，原样返回输入。
+步骤固定时，可以直接写 `f(g(h(x)))`。步骤由配置决定时，调用方得每次遍历列表、把上一步结果传给下一步。function composition (函数组合)把接线写成可复用的函数，本节的 `compose([f, g, h])(x)` 保留原嵌套顺序，从最右侧的 `h` 开始。列表为空时返回 identity function (恒等函数)，原样返回输入。
 
 ~~~javascript
 function compose(functions) {
@@ -111,7 +111,7 @@ compose([])(42); // 42
 
 ## 包装通则：用 apply 转发，用 finally 收尾
 
-计时包装器展示了包装器的基本写法：转发 `this` 和全部实参；无论原函数正常返回还是抛错，都报告耗时。
+只测一处调用，可以就地取开始时间，用 `finally` 统一记录结束时间。每个报表方法都需要做时，在各调用点重复这段代码容易漏掉异常路径。计时包装器把日志放到一处，仍转发调用时的 `this` 和全部实参。代价是多一层调用，而且这里计的是同步耗时。
 
 ~~~javascript
 function withTiming(fn) {
@@ -136,7 +136,7 @@ function withTiming(fn) {
 
 ## once：最多执行一次，失败也算一次
 
-`once` 用闭包里的布尔值 `called` 记录是否调用过，并在调用目标**之前**就设为 `true`。第一次的返回值或异常原样传出，之后的调用都返回 `undefined`。
+只有一个入口时，可以就在入口用布尔值阻止重复初始化。若多个入口会调用同一个初始化函数，各留一个标志依然可能执行两次。`once` 把这一个标志放进共享包装器的闭包，并在调用目标**之前**设为 `true`。第一次的返回值或异常原样传出，之后的调用都返回 `undefined`。
 
 ~~~javascript
 function once(fn) {
@@ -178,7 +178,7 @@ attempts;   // 1
 
 ## memoize：先定义缓存键和失败结果
 
-memoization 缓存函数结果，命中时不再调用原函数。用之前先确认两点：相同的键确实可以复用同一个结果；跳过原调用的副作用可以接受。函数读取随时间变化的状态时，还需要失效策略。判断命中要看键**是否存在**，不看缓存值真假：`0`、`false`、`undefined` 都可能是有效结果，`Map.has` 能区分“没有这个键”和“缓存值是 `undefined`”。
+像 `add` 这么便宜的函数，直接重新算即可。若每次都要做昂贵的计算，且同一组实参会反复出现，直接调用会重复那份工作。memoization 缓存函数结果，命中时跳过原调用，换来键计算和缓存空间的成本。下面三次调用只计算两次，说明复用方式。使用前要确认同键可复用、跳过副作用可接受。如果函数读取会变化的状态，还要规定何时失效。应查键**是否存在**：`0`、`false`、`undefined` 都可能是有效结果。
 
 下例假设输入契约是有限范围的整数实参（如 `0 ≤ a, b ≤ 10^5`），这时按顺序把实参用 `JSON.stringify` 序列化成键是安全的。键只含实参，所以只适用于结果不依赖 `this` 的函数；未命中时代码照样转发 `this`，但键并没有考虑它。
 
@@ -224,7 +224,7 @@ const add = memoizeNumeric(function (a, b) {
 
 ## debounce 与 throttle：闭包里的计时状态
 
-沿用主线一的报表页，本章给它加一个搜索框：用户停止输入后再按搜索词请求报表列表。排序按钮则不该延迟，点击就立即导航。
+给报表页加搜索框时，最直接的写法是每次输入都发请求。下面 0、40、110 ms 的三次输入会发三次请求，其中 A、B 的结果可能在用户已经输入 C 后才返回。如果只想查最后一个词，可以等一段静默再查。如果想在连续输入时也更新预览，可以让第一次输入立即查，之后限制频率。排序按钮点击后应立即导航，继续用直接调用。
 
 debounce (防抖)在一串连续调用停下、静默一段时间后，只执行最后一次；throttle (节流)限制执行频率。执行时机可以在 leading edge (首沿，一串调用的开头)、trailing edge (尾沿，一串调用结束后)，或两者都要。两者都由返回的包装函数用闭包保存状态，区别在存什么、何时更新。
 
@@ -307,6 +307,8 @@ function throttleLeading(fn, interval) {
 
 > [!info] 版本
 > 本节按 lodash 4.18.1（2026-04-01 发布；2026-11-12 核对仍为最新稳定版）。下面的时刻用 lodash 4.18.1 源码配合假时钟复算。
+
+一个只等静默的搜索框，可以沿用上面的手写函数。若长时间连续输入也要出结果，手写尾沿版需要另记最长等待的起点。需要立即提交时，还得加上执行并清理待处理调用的逻辑。已有 Lodash 的项目可用它的配置和 `flush()` 接手这些状态，仍要核对默认首尾沿，也仍由调用方管理已经发出的请求。
 
 `_.debounce(func, wait, options)` 默认只在尾沿执行；`options` 有 `leading`、`trailing`、`maxWait`，返回的函数带 `cancel()` 和 `flush()`。`_.throttle(func, wait, options)` 默认 `leading` 和 `trailing` 都为 `true`，实现上就是调用 `_.debounce`，并令 `maxWait` 等于 `wait`。
 
@@ -420,7 +422,7 @@ search.flush();                           // 现在就执行 "Ops"
 > [!info] 版本
 > 本节按 ahooks v3.11.0（2026-10-27 发布；2026-11-12 核对仍为最新）。
 
-ahooks 把同样的计时策略包成两类 Hook：一类延迟**值**，一类包装**函数**。
+上面的 React 例子用 `useRef` 跨渲染保存计时器，再挂上清理逻辑。只有一个控件且需要自定义切换排序的规则时，可以保留这个写法。很多控件都需要防抖时，重复创建包装器容易忘记在卸载时取消尚未运行的调用。已有 ahooks 的项目可以把这部分交给 Hook：一类延迟**值**，一类包装**函数**。排序变更后旧请求该何时作废，仍由页面决定。
 
 | Hook | 返回 | 默认时序 |
 |---|---|---|
@@ -447,3 +449,4 @@ ahooks 把同样的计时策略包成两类 Hook：一类延迟**值**，一类�
 > - 计时器延迟只是安排任务、Node.js 的延迟钳制（“cancel 和 flush 只管还没执行的调用”末段）：[WHATWG HTML Timers](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timers)（Living Standard，核对日期 2026-11-12）、[Node.js Timers: `setTimeout`](https://nodejs.org/api/timers.html#settimeoutcallback-delay-args)（官方文档 26.13.1；略短等待为 Node.js 26.13.0 实测）。请求取消只停客户端：[WHATWG DOM Aborting ongoing activities](https://dom.spec.whatwg.org/#aborting-ongoing-activities)、[Fetch Standard: Aborting a fetch](https://fetch.spec.whatwg.org/#abort-fetch)、[MDN AbortController.abort()](https://developer.mozilla.org/en-US/docs/Web/API/AbortController/abort)。
 > - lodash 实例（“实例：lodash 的 `_.debounce` 与 `_.throttle`”）：[Lodash 4.18.1 release](https://github.com/lodash/lodash/releases/latest)（2026-04-01 发布，2026-11-12 核对）；[`_.debounce` 的 leading/trailing/maxWait、cancel、flush 说明](https://github.com/lodash/lodash/blob/4.18.1/doc/README.md#_debouncefunc-wait0-options)；`_.throttle` 默认值及其委托 `_.debounce`、`maxWait: wait` 的实现：[lodash 4.18.1 `lodash.js`](https://github.com/lodash/lodash/blob/4.18.1/lodash.js)（`throttle` 函数）。maxWait 与 `_.throttle` 两条时间线为 lodash 4.18.1 + 假时钟复算。Hook 例子用到的 React [`useRef`](https://react.dev/reference/react/useRef) 与 [`useEffect`](https://react.dev/reference/react/useEffect)，核对日期 2026-11-12。
 > - ahooks 实例（“实例：ahooks 的防抖与节流 Hook”）：[useDebounce](https://ahooks.js.org/hooks/use-debounce/)、[useDebounceFn](https://ahooks.js.org/hooks/use-debounce-fn/)、[useThrottle](https://ahooks.js.org/hooks/use-throttle/)、[useThrottleFn](https://ahooks.js.org/hooks/use-throttle-fn/)；v3 `debounceWait` / `throttleWait`：[v3.11.0 useRequest option types](https://github.com/alibaba/hooks/blob/v3.11.0/packages/hooks/src/useRequest/src/types.ts)；v2 旧选项迁移：[ahooks upgrade guide](https://ahooks.js.org/guide/upgrade/)（2026-11-06）；版本：[ahooks v3.11.0 release](https://github.com/alibaba/hooks/releases/tag/v3.11.0)（2026-10-27 发布，2026-11-12 核对）。
+> - ahooks 的 `useDebounceFn` 在卸载时调用 `cancel()`，见 [v3.11.0 源码](https://github.com/alibaba/hooks/blob/v3.11.0/packages/hooks/src/useDebounceFn/index.ts)。

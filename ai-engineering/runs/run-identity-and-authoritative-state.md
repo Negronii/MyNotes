@@ -1,6 +1,6 @@
 # 一次 AI 运行断线或崩溃后，凭什么恢复？
 
-主线三结束时，应用放行了一个写动作，并留下几件持久记录：用户批准的那一份精确草稿及其摘要、审批记录、执行时要用的 grant 引用，以及发送前登记的发送意图。本章从这些记录出发回答：浏览器断线、worker 崩溃或远端迟迟不回话之后，应用凭什么判断运行到了哪一步、外部动作有没有发生。本章还给出主线四共用的退款案例、状态机总图和标识符词汇表，后续各章都从这里取状态名和标识符。
+主线三结束时，应用放行了一个写动作，并留下几件持久记录：用户批准的那一份精确草稿及其摘要、审批记录、执行时要用的 grant 引用，以及发送前登记的发送意图。本章从这些记录出发回答：浏览器断线、worker (工作进程)崩溃或远端迟迟不回话之后，应用凭什么判断运行到了哪一步、外部动作有没有发生。本章还给出主线四共用的退款案例、状态机总图和标识符词汇表，后续各章都从这里取状态名和标识符。
 
 ## 退款助手的一笔退款停在了哪里？
 
@@ -23,9 +23,7 @@
 
 ## 谁持有运行的权威状态？
 
-答案是应用自己。一次运行会经过很多参与者：客户端到服务的 HTTP 请求、推送进度的事件流、执行步骤的 worker (工作进程)、唤醒 worker 的队列消息、模型的上下文，以及供应商侧的会话或线程。它们都可能单独消失，而且消失本身不说明任何事：浏览器断线不说明运行停止或客户想取消，worker 崩溃不说明它登记意图后的请求没有发出，读超时不说明提供方没有创建退款，消息重投不说明任务要从头再做。
-
-所以，能回答“任务到哪一步、外部动作发生了什么”的，只能是应用在自己的数据库里用条件事务提交的记录。恢复的顺序也随之固定：先读持久状态，再按外部接口的契约去查询、去重或对账。不要让一轮新的模型生成来决定“要不要再退一次”：重新调用模型可能给出不同的输出，而外部结果是一个已经发生或尚未发生的事实，只能查。
+可重做的只读问答可以在同一条 HTTP 请求里完成。若退款也只靠这条连接交付，断线后就分不清是退款成功但客户没收到答复，还是支付方还没执行退款。应用用条件事务保存进度和发送意图，重连后先找回原操作，必要时再去支付方对账。这样要维护检查点和操作账本，HTTP 响应与事件流仍负责交付。
 
 ## 运行、工具调用和执行各用什么身份？
 
@@ -60,23 +58,23 @@
 
 ## 事件历史能恢复什么？
 
-更复杂的编排可以使用保存事件历史的工作流运行时。以 Temporal 为例，它把工作流发出的命令和活动返回的结果记成 event history (事件历史)，worker 崩溃后按历史重放，重建编排状态。这能恢复应用的工作流，但有两件事它不做：它不会让模型调用变得确定，也不会替你判断一个历史里没有记下结果的远端写入有没有提交。用了这类运行时，仍要为每个外部写入定义操作记录，以及幂等或对账契约。
+退款这条固定路径可以用运行表和队列恢复。若加了计时器和并行活动，比如计时器到期时两个活动只完成了一个，应用就得另外记录哪个结果已收到、下一步该等谁。
 
-持久化的关键不在于用哪种技术。运行表、操作记录加持久队列就能完成本主线的全部职责；要检验的是：进程、连接或 worker 消失后，系统仍能回答“任务到哪一步、外部动作发生了什么”。
+Temporal 把调度、计时器和活动结果记进 event history (事件历史)。worker 崩溃后，重放工作流代码来重建编排状态，直接读取已记录的活动结果。这要维护额外的运行时，并让工作流代码可以确定地重放。模型调用放在 Activity (活动)里，远端写入若尚无结果记录，仍凭原操作做幂等核验或对账。
 
 > [!info] 实例：Qwen Code v0.28.6 的 Action parking (托管会话挂起)
-> 托管会话遇到可恢复的审批或提问时，先保存接续记录，包括原始请求 `Prompt`、待审或待答项 `Action` 的身份和截止时间。过了空闲期，若这项等待是会话里唯一的在途工作，harness 封存会话并写下挂起凭证，记录原 `Prompt` 的 ID、下次唤醒时刻和适用的审批版本。
+> 原先等审批时，协调器持续读事件流、给派发租约续期，久等会占着连接与协调器线程。若可恢复的待审或待答项 `Action` 是唯一在途工作，Action parking 可在空闲期过后封存会话，凭证记录原 `Prompt` 的 ID、下次唤醒时刻和审批版本。
 >
-> 控制面核对凭证仍对应当前等待，才用条件更新释放该轮次的派发租约。收到决定、取消、审批模式变更，或到了唤醒时刻，控制面会重新派发原 `Turn`（处理该请求的轮次）。接手的 harness 从保存的记录恢复同一个 `Action`，根据唤醒原因继续或结束。这项能力默认关闭，开启时还依赖控制面的重新派发功能 `wake-dispatch.enabled`。
+> 控制面核对凭证后释放派发租约。收到决定、取消、审批模式变更，或到唤醒时刻，再派发原轮次 `Turn`，接手的 harness 重载会话并恢复同一个 `Action`。功能默认关闭，开启时依赖 `wake-dispatch.enabled`。即使开启，默认审批在 10 分钟到期，挂起需空闲 10 分钟再加最多 10% 抖动。按设计估计，审批一般会先到期，挂起很少触发。
 
 ## 退款运行会经过哪些状态？
 
-下图是 `run-o73-1` 的状态机总图，全主线共用这套状态名。图中一个状态就是运行记录里 `status` 字段的一个值；状态之间的每次转移都由一笔条件事务完成，事务先核验预期状态，有执行者时还要核验当前 attempt 与 lease。
+退款若只记“处理中”，恢复时就分不清该请客户确认还是去支付方查回执。`run-o73-1` 为这两种等待分别保存状态。每次转移用条件事务核验上一状态，有执行者时也核验当前 attempt 与 lease。受理时的 outbox (事务发件箱)保存之后要发布的唤醒事件。
 
 ```mermaid
 stateDiagram-v2
     [*] --> accepted: 持久化运行记录<br/>与 outbox
-    accepted --> queued: 投递唤醒
+    accepted --> queued: 发布器准备投递唤醒
     queued --> running: 领取 attempt<br/>与 lease
     running --> queued: lease 过期<br/>且无发送意图
     running --> awaiting_input: 提问后挂起
@@ -89,7 +87,7 @@ stateDiagram-v2
     effect_in_flight --> completed
     effect_in_flight --> provider_pending
     effect_in_flight --> failed: 契约证明<br/>未产生退款
-    effect_in_flight --> effect_unknown: 超时、500<br/>或 lease 过期
+    effect_in_flight --> effect_unknown: 超时、结果不明的 500<br/>或 lease 过期
     effect_unknown --> effect_unknown: 对账无结论<br/>或同键重放
     effect_unknown --> provider_pending
     effect_unknown --> completed
@@ -111,12 +109,12 @@ stateDiagram-v2
 | 状态 | 含义 | 谁能推进它 | 详见 |
 |---|---|---|---|
 | `accepted` | 运行记录和 outbox 事件已在同一事务写入，唤醒尚未投递 | outbox 发布器 | [受理与领取](accepting-queuing-and-claiming-runs.md) |
-| `queued` | 等待 worker 领取，没有有效 lease | 收到唤醒的 worker，条件领取下一 attempt | 同上 |
+| `queued` | 已可领取，没有有效 lease，唤醒可由 outbox 补投 | 收到唤醒的 worker，条件领取下一 attempt | 同上 |
 | `running` | 某个 attempt 持有有效 lease，执行读订单、调模型、拟方案等不产生外部写入的步骤 | 当前 attempt；lease 过期后由扫描器放回 `queued` | 同上；模型调用的边界见[有界的模型 API 调用](bounded-model-api-calls.md) |
 | `awaiting_input` | 向客户提的问题已保存在待答记录里，不依赖答案的步骤已做完，等答复或截止时刻；期间没有执行 lease | 只消费这条待答记录的答复、超时或取消事务 | [断线、取消与用户输入](disconnect-cancel-and-user-input.md) |
 | `awaiting_approval` | 不可变方案 `Q-204` 已保存，等客户确认；期间没有执行 lease | 只消费当前待审版本的确认、拒绝或取消事务 | [外部写入与对账](external-writes-and-reconciliation.md) |
 | `effect_in_flight` | 当前 attempt 已登记发送意图，请求可能正在发送或处理 | 当前 attempt 按回执推进：`succeeded` 转 `completed`，`pending` 或 `requires_action` 转 `provider_pending`；lease 过期后由扫描器转 `effect_unknown` | 同上 |
-| `effect_unknown` | 已登记意图，但没有可判定的结果 | 对账 worker：找到 `pending`、`succeeded` 对象分别转 `provider_pending`、`completed`，找到 `failed` 或 `canceled` 对象转 `failed`；满足全部前提时才可同键重放 | 同上 |
+| `effect_unknown` | 已登记意图，但没有可判定的结果 | 对账 worker：找到 `pending` 或 `requires_action` 对象转 `provider_pending`，`succeeded` 转 `completed`，`failed` 或 `canceled` 转 `failed`；满足全部前提时才可同键重放 | 同上 |
 | `provider_pending` | 回执或对账给出的提供方退款对象已核实，仍是 `pending` 或 `requires_action` | 读取提供方对象的 worker 或已验签事件：读到 `succeeded` 转 `completed`，读到 `failed` 或 `canceled` 转 `failed` | 同上 |
 | `cancel_requested` | 已有发送意图时收到取消；停止新动作，只读对账 | 对账 worker：确认已退款转 `completed`，读到 `failed` 或 `canceled` 对象转 `failed`，证实没有也不会有退款则转 `canceled` | [断线、取消与用户输入](disconnect-cancel-and-user-input.md) |
 | `completed` | 终态：提供方确认退款 `succeeded`，答复已保存 | 不再变化 | — |
@@ -138,7 +136,7 @@ sequenceDiagram
     Note over C,P: 第 1 步：受理
     C->>API: POST /runs<br/>Idempotency-Key:<br/>cli-o73-1
     API-->>C: 202<br/>runId=run-o73-1
-    Note over API: accepted<br/>→ 投递唤醒后<br/>queued
+    Note over API: accepted → queued<br/>然后投递唤醒
     Note over C,P: 第 2 步：attempt 1 拟出方案
     API->>W: attempt 1<br/>条件领取<br/>取得 lease
     Note over API: running
@@ -203,8 +201,8 @@ sequenceDiagram
 
 > [!info]- 来源
 >
-> - **事件历史重建工作流状态，但不判定未记录的远端副作用**（“事件历史能恢复什么”）。Temporal，[Event History](https://docs.temporal.io/encyclopedia/event-history)，核对日期 2026-11-06；说明工作流命令和活动结果怎样记录、worker 崩溃后怎样重放。它是运行时实现例。
-> - **持久等待、封存凭证、释放派发租约与恢复原轮次**（“事件历史能恢复什么？”的托管会话实例）。Qwen Code v0.28.6，2026-11-26，[Managed Action Parking](https://github.com/QwenLM/qwen-code/blob/v0.28.6/docs/design/2026-11-21-managed-action-parking.md)，§1.3、§§3–4、§9，[PR #18115](https://github.com/QwenLM/qwen-code/pull/18115)及[配置表](https://github.com/QwenLM/qwen-code/blob/v0.28.6/docs/users/managed-agent-configuration-reference.md#L37)的 `action-parking.enabled` 和 `wake-dispatch.enabled`。
+> - **事件记录、确定性重放与活动结果**（“事件历史能恢复什么？”）。Temporal，[Event History](https://docs.temporal.io/encyclopedia/event-history)、“Replay”及 [Durable execution](https://docs.temporal.io/encyclopedia/durable-execution) 的 worker 恢复说明。
+> - **驻留等待的资源成本、默认时限、封存凭证与重新派发**（托管会话实例）。Qwen Code v0.28.6，2026-11-26，[Managed Action Parking](https://github.com/QwenLM/qwen-code/blob/v0.28.6/docs/design/2026-11-21-managed-action-parking.md)，§§1.3–1.4、§§3–4、§9，[PR #18115](https://github.com/QwenLM/qwen-code/pull/18115)及[配置表](https://github.com/QwenLM/qwen-code/blob/v0.28.6/docs/users/managed-agent-configuration-reference.md#L37)的 `action-parking.enabled` 和 `wake-dispatch.enabled`。
 > - **循环标识的作用域**（“本主线用到哪些标识符？”）。Qwen Code v0.28.6，[事件总线设计](https://github.com/QwenLM/qwen-code/blob/v0.28.6/docs/design/2026-11-11-event-bus-agent-loop.md#identity-and-event-mapping)，Identity and event mapping。
 > - **缓存如何复用计算、服务端会话如何重建输入**（“检查点和推理缓存各恢复什么？”）。见[前缀缓存一章](../model/prefix-reuse-and-prompt-caching.md#API%20的%20prompt%20cache%20承诺了什么？)和[服务端 thread 实例](../context/context-budget-and-state-layers.md#服务端%20thread%20只改变传输方式)的来源。
 > - **退款案例的接口与对象**（“退款助手的一笔退款停在了哪里”、词汇表）。Stripe，[Create a refund](https://docs.stripe.com/api/refunds/create)（同一 Charge 可多次部分退款，支持 metadata）与 [Refund object](https://docs.stripe.com/api/refunds/object)（退款对象有唯一 ID，状态含 pending、requires_action、succeeded、failed、canceled；金额用最小货币单位），核对日期 2026-11-12。案例中的商户、grant、标识符与金额都是合成设定。

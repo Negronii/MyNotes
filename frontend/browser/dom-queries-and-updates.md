@@ -54,7 +54,7 @@ HTML 解析完成后，页面在内存里是一棵 Document Object Model (DOM，
 
 ## 用选择器查询：拿到一个、拿到全部，或者拿到 null
 
-最常用的入口是 CSS 选择器查询。`querySelector()` 返回第一个匹配的元素，没有匹配时返回 `null`；`querySelectorAll()` 返回所有匹配元素组成的 `NodeList`，没有匹配时是长度为 0 的列表。`getElementById()` 也返回元素或 `null`。选择器字符串不是合法 CSS 时，两者都抛出 `SyntaxError`，而不是返回空结果。
+已知唯一 ID 时，直接用 `getElementById()` 查元素，找不到得到 `null`。报表里的排序按钮没有独立 ID，需要同时检查标签、`data-sort` 与所属容器。可以逐个读属性，也可以把条件写成 CSS 选择器。`querySelector()` 返回第一个匹配的元素或 `null`。`querySelectorAll()` 返回由匹配元素组成的 `NodeList`，没有匹配项时长度为 0。传入无效的 CSS 选择器时，这两个选择器 API 都抛出 `SyntaxError`。
 
 先拿到容器，再在容器内部查询，就不会把页面别处的同类控件当成报表控件：
 
@@ -280,6 +280,8 @@ for (const student of students) {
 
 ### 移动已有节点：把报表重排成 April、May
 
+主线一的脚本为两行新建 `<li>`，再用 `replaceChildren()` 替换旧行。行只有静态文字时这就够了。若 May 行内已有输入框，用户未提交的输入存在原节点上，整体重建会丢掉它。只换顺序时可以保留原有节点，把位置改成新顺序。
+
 `append()` 把节点放到父节点末尾；传入的节点若已在文档里，它会被**移动**而不是复制。`insertBefore(node, reference)` 把节点放到参考节点之前，`remove()` 把节点移出树。报表页的排序正好利用移动：
 
 ~~~javascript
@@ -300,9 +302,7 @@ function applySort(intent, activeButton) {
 }
 ~~~
 
-`applySort()` 先拒绝未知的排序值，再取当前行的静态快照，转成数组排序。`data-date` 是 `YYYY-MM-DD` 格式，按字典序比较就是按时间先后比较。`intent` 为 `oldest` 时 `direction` 为 1，April（`2026-04-01`）排在前面；依次 `append()` 现有两行，就把它们移成 April、May，节点本身和它们上面的状态都保留。最后把被点按钮的 `aria-pressed` 设为 `"true"`，另一个设为 `"false"`。
-
-主线一的 `/reports.js` 用的是另一种写法：按数据数组新建两个 `<li>`，再用 `list.replaceChildren(...rows)` 一次替换全部子节点。两种写法得到的行序相同，差别在节点身份：移动保留原来的节点对象，挂在它上面的监听器和 property（例如行内输入框的当前值）都跟着走；重建得到的是新节点，这些都要重新建立。行只是静态文字时两者等价；行里有控件或单独注册了监听器时，要先想清楚需要保留哪一种身份。
+`applySort()` 先拒绝未知的排序值，再取当前行的静态快照，转成数组排序。`data-date` 是 `YYYY-MM-DD` 格式，按字典序比较就是按时间先后比较。`intent` 为 `oldest` 时 `direction` 为 1，April（`2026-04-01`）排在前面。依次 `append()` 现有两行，节点对象及其监听器、输入值会跟着移动。若节点中有焦点，传统插入操作移除再插入时可能丢焦点，需另行管理。最后把被点按钮的 `aria-pressed` 设为 `"true"`，另一个设为 `"false"`。
 
 | 时点 / 意图 | 行顺序（`data-id`） | `recent` 按钮 | `oldest` 按钮 |
 |---|---|---|---|
@@ -340,3 +340,4 @@ May 行自身和后代都没有 `id`，副本保留 `data-id="r-104"` 和 `data-
 > - 输入框默认值、dirty value flag 与表单 reset：[WHATWG HTML, The input element](https://html.spec.whatwg.org/multipage/input.html#the-input-element)；控件禁用与 fieldset 继承（含第一个 legend 例外）：[Enabling and disabling form controls](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#enabling-and-disabling-form-controls:-the-disabled-attribute)、[The fieldset element](https://html.spec.whatwg.org/multipage/form-elements.html#the-fieldset-element)。Living Standard，核对于 2026-11-12。
 > - `element.style` 读写行内声明、`getComputedStyle()` 读取解析后的样式：[CSS Object Model (CSSOM)](https://drafts.csswg.org/cssom/) §7，CSS Working Group Editor’s Draft，核对于 2026-11-12。
 > - `cloneNode()` 的复制范围（attribute 随节点复制，监听器不复制）：[WHATWG DOM Standard, clone a node](https://dom.spec.whatwg.org/#concept-node-clone)，Living Standard，核对于 2026-11-12。
+> - 用普通插入移动节点时先移除再插入，见 [WHATWG DOM — Adopt](https://dom.spec.whatwg.org/#concept-node-adopt) 和 [WHATWG HTML — Focus fixup rule](https://html.spec.whatwg.org/multipage/interaction.html#focus-fixup-rule)。

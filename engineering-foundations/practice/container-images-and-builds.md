@@ -32,13 +32,15 @@
 **/secrets
 ~~~
 
-BuildKit 按每条指令及其输入复用 build cache (构建缓存)：某一步的输入变了，这一步和之后的所有步骤都要重做。因此 Dockerfile 通常先复制依赖锁文件、安装依赖，再复制源码，只改源码时就不必重装依赖。
+把全部源码一次复制进镜像，再安装依赖，写法很直接。但若只改一行报表查询，`COPY` 的输入也会变化。BuildKit 按指令和输入复用 build cache (构建缓存)，后面的依赖安装通常随之失效。把锁文件先复制进来，安装后再复制源码，就能沿用未变的依赖层。代价是要把真正影响安装的文件都放在前一步。依赖安装很快，或安装本就依赖整棵源码时，直接复制更合适。
 
 缓存命中不说明依赖仍是最新的，也不让构建自动可复现。基础镜像 tag、依赖索引或下载内容、目标平台和构建工具都可能变化，同一份源码分别重建，仍可能得到内容不同的镜像。这一点决定了下一章的做法：各环境晋级同一次构建的摘要，而不是各自重建。
 
 ## 一份可审计的 Python 多阶段 Dockerfile
 
-报表服务用 Python，下面是它的两阶段 Dockerfile。示例写 tag 是为了好读；生产用的 Dockerfile 或构建参数要在每个 `FROM` 换成审核过的基础镜像摘要。
+只安装可直接运行的 wheel 时，一个构建阶段也能完成打包。若安装要编译原生扩展，沿用单阶段做法会把编译器、头文件乃至构建缓存带进运行镜像。若它们已经写入前一层，后面再删文件也不会把字节从旧层移除。multi-stage build (多阶段构建) 让安装在独立阶段完成，运行镜像只复制需要的产物。构建者要明确复制哪些文件以及运行时还依赖哪些共享库。
+
+下面是报表服务的两阶段 Dockerfile。示例用 tag 便于阅读，生产构建应在每个 `FROM` 使用审核过的基础镜像摘要。
 
 ~~~dockerfile
 # syntax=docker/dockerfile:1
@@ -81,7 +83,7 @@ worker 复用同一镜像时只替换启动命令。Docker Compose 的覆盖规�
 
 ## 构建期凭据只在一条 RUN 里出现
 
-若私有依赖源需要认证，用 BuildKit secret mount (构建密钥挂载) 只在某条 `RUN` 执行期间提供凭据文件：
+公开依赖可以直接下载。若私有依赖需要认证，沿用普通构建参数或把配置文件复制进上下文，可能把凭据留进构建记录或镜像。BuildKit secret mount (构建密钥挂载) 保留原来的安装命令，只在指定的 `RUN` 提供凭据文件。流水线要多管理一个临时输入，并核对安装命令不会把它留在别处。
 
 ~~~dockerfile
 RUN --mount=type=secret,id=pip_config,target=/etc/pip.conf \
@@ -153,13 +155,13 @@ RUN --mount=type=secret,id=pip_config,target=/etc/pip.conf \
 本地 tag `report-api:c4f2a91` 只是别名，不会验证源码是否真的来自该提交。只有 `imagetools inspect` 通过后，CI 才把打印出的完整 `registry@sha256:…` 交给后续步骤，作为环境变量 `REPORT_IMAGE`，这就是 `d-new`。接收方若用 Compose 插值 `${REPORT_IMAGE:?…}`，它只拒绝空值，不检查值是不是摘要引用；传值的一方要保证传的是这次 push 核验过的引用。
 
 > [!info]- 实例：本机能否载入多平台镜像（Docker Buildx，核对于 2026-11-12）
-> `--load` 是 `--output=type=docker` 的 CLI 简写，本例只构建一个平台。本机能否载入多平台镜像取决于 builder 和 Engine 的 image store：classic image store (经典镜像存储) 不支持 image index 或 manifest list (清单列表)，载入不了多平台镜像；containerd image store 可以。Docker Engine 29.0 起新安装默认用 containerd image store，Docker Desktop 也默认用它；从旧版本升级的 Engine 可能仍是 classic store。当前 Buildx 探测到目标 Engine 支持 OCI importer 时会改走能导入多平台镜像的路径，否则多平台的 docker 导出会报错。无论哪种，本机输出和 metadata 都不能证明 registry 已收到镜像。
+> `--load` 是 `--output=type=docker` 的 CLI 简写。只验收本机的一个平台时，直接载入该平台镜像就够了。classic image store (经典镜像存储) 可以保存单平台镜像，但不能存 image index 或 manifest list (清单列表)。要在本机保留多个平台的完整索引，可用 containerd image store。切换存储后，原存储里的镜像和容器要切回才能看到。Docker Engine 29.0 起新安装默认用 containerd image store，Docker Desktop 也默认用它。当前 Buildx 探测到目标 Engine 支持 OCI importer 时会改走能导入多平台镜像的路径，否则多平台的 docker 导出会报错。
 
 ## 摘要标识内容，不证明来源
 
 registry 摘要固定了镜像清单（或多平台 index）的内容：谁拿着 `d-new` 去拉取，得到的都是同一份内容。它回答不了“这份内容由哪个源码提交、用什么依赖构建”。CI 若检出错了提交、用了被篡改的依赖，产物照样有一个合法的摘要。
 
-所以构建记录要把这些东西和摘要绑在一起：确切的提交 `c4f2a91`、依赖锁文件、基础镜像摘要、Buildx/BuildKit 版本、目标平台、构建参数和 CI 检查结果，并用可核验的 provenance attestation (构建来源证明) 把源码和产物关联起来。之后有人问“生产里这个摘要是从哪来的”，查的是这份记录，而不是摘要本身。
+同一条受控流程内，可以按摘要查构建记录，找到确切提交 `c4f2a91`、锁文件、基础镜像摘要、构建器、平台、参数和检查结果。若验收方拿到镜像却查不到内部记录，发布方可附上 provenance attestation (构建来源证明)，把来源声明绑定到产物摘要。验收方仍要核对摘要，以及证明是否来自受信的构建方。单独生成一份未验证来源的证明，无法建立这层信任。
 
 多平台构建还多一层：index digest 只证明它包含哪些平台子清单，不证明每个平台的子镜像都运行过；index 里还可能挂着 provenance 等不能运行的附件，不能把任意子项当成可启动的平台镜像。哪个子摘要算验收过，在[下一章](build-once-promote-by-digest.md)处理。
 

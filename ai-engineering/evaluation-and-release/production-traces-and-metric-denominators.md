@@ -22,7 +22,7 @@ flowchart LR
 
 ## 一次请求留下哪些可关联的记录
 
-一条 trace (追踪) 把请求的根 span 与子 span 串成一次端到端操作。span (追踪片段) 记录一个阶段的耗时、状态和关联版本，例如身份检查、读取构建日志、检索运行手册、模型生成、结构校验和结果交付。日志可以通过 trace ID 和 span ID 挂到对应 span 上。通用的 trace、metrics、日志各回答什么，见[发布后用户结果变坏，怎样从信号走到根因并确认恢复？](../../engineering-foundations/practice/incident-diagnosis-and-recovery.md#指标、追踪和日志各回答什么)；按用户结果定义服务指标，见[怎样用用户结果衡量一个服务，并决定还能不能放量？](../../engineering-foundations/practice/slis-slos-and-error-budgets.md)。这里只讲 AI 应用要额外关联的东西。
+单进程里按请求 ID 查日志，通常能找到操作的起止和结果。跨服务重试时，只按构建号就可能把第一次读到的日志接到第二次的回答上。这里沿用各阶段日志，再为一次尝试建立 trace (追踪)，用 span (追踪片段) 记下每一步的耗时、状态和版本。跨服务传递和保存这些标识的做法，见[追踪：哪个阶段慢或失败](../../engineering-foundations/practice/incident-diagnosis-and-recovery.md#追踪：哪个阶段慢或失败)。
 
 AI 应用的一次任务往往不止一次调用，所以关联键要分层：
 
@@ -30,11 +30,11 @@ AI 应用的一次任务往往不止一次调用，所以关联键要分层：
 - 尝试之下还有应用的模型调用 ID、SDK 内部的重试、`runId` 与 worker 尝试、每次工具调用的 `tool_call_id`。
 - 每条记录带上版本：模型部署、提示词、检索索引、工具、来源文档。
 
-这些 ID 各自的含义和谁持有它们，见[运行身份与权威状态](../runs/run-identity-and-authoritative-state.md)。运行经队列交给 worker 后，每个 attempt 单独建 span，并用 span link (跨度链接) 接回受理请求的上下文，做法与异步导出相同，见[追踪：哪个阶段慢或失败](../../engineering-foundations/practice/incident-diagnosis-and-recovery.md#追踪：哪个阶段慢或失败)。分层的意义在于区分三种“又调用了一次”：客户端重试、运行恢复，以及 Agent 自己反复发起却没有进展的循环。后一种怎样识别，见[多阶段编排](../actions/multi-stage-orchestration.md)。
+这些 ID 各自的含义和谁持有它们，见[运行身份与权威状态](../runs/run-identity-and-authoritative-state.md)。运行经队列交给 worker 后，用 span link (跨度链接) 把每次执行接回受理请求的上下文。分层的意义在于区分三种“又调用了一次”：客户端重试、运行恢复，以及 Agent 自己反复发起却没有进展的循环。后一种怎样识别，见[多阶段编排](../actions/multi-stage-orchestration.md)。
 
 ## 每个阶段记什么，默认不存什么
 
-记录要够定位，又不能把用户数据复制到处都是。下表按阶段列出：
+存全量输入输出方便复查，也会把构建日志和内部路径复制进通用日志。build 73 可以记录实际送进模型的制品版本和第 20–22 行的引用，复查时由获授权的人员回原系统查看。原文须在复查窗口内可用。
 
 | 阶段 | 可用于定位的记录 | 默认不保存 |
 |---|---|---|
@@ -78,7 +78,7 @@ AI 应用的一次任务往往不止一次调用，所以关联键要分层：
 
 除了任务结果，线上还要看端到端时延、time to first token (TTFT，首个词元时延)、吞吐、排队、超时、错误、尝试成本、工具调用成功率、权限拒绝、交付、人工升级和用户纠正。计算比例或单位成本时，**先确定观察单位，再写分子和分母。**
 
-一个任务可以有多次尝试，一次尝试可以有多次工具调用。三个层级的数量不同，不能混用：
+任务都只尝试一次时，一条执行记录就能同时计入任务数和尝试数。发生重试后，要按任务 ID 去重算用户结果，另用尝试和工具计数核算开销。通用口径见[先决定数什么：request、job、attempt](../../engineering-foundations/practice/slis-slos-and-error-budgets.md#先决定数什么：request、job、attempt)。
 
 | 指标 | 观察单位与计算 | 口径提醒 |
 |---|---|---|
@@ -91,7 +91,7 @@ AI 应用的一次任务往往不止一次调用，所以关联键要分层：
 | 标签覆盖率 | 有可信标签的任务数 ÷ 全部符合条件任务数 | 未核实的记为未知，不默认为通过或失败 |
 
 > [!example] 合成计数：同一批数据，五个分母
-> 假设一段时间内有 100 个符合条件任务、101 次尝试（一个任务重试了一次）、60 次工具调用。80 个任务已确认完成。从全部 100 个任务中随机抽 20 个，取得了可信标签，其中 17 个满足契约。60 次工具调用中 57 次成功。101 次尝试的总费用记为 `$C`。
+> 100 个任务中有 1 个重试了一次，共 101 次尝试。80 个任务已确认完成，完成率是 80/100 = 80%。若错拿尝试数作分母，同一批数据就变成 80/101 ≈ 79.2%。再从全部任务中随机抽 20 个审核，其中 17 个满足契约。60 次工具调用中 57 次成功。101 次尝试的总费用记为 `$C`。
 >
 > 下图把三层观察单位分开画，标出每个指标的分子和分母各取自哪一层、哪一组：
 >
@@ -130,8 +130,8 @@ AI 应用的一次任务往往不止一次调用，所以关联键要分层：
 
 收到 build 73 的纠正时，先只记录：任务类别、出错版本、可引用的日志行范围、用户明确的修正、隐私审查状态和来源标识。必须打开原文时，按权限访问原始构建系统并记录访问审计，到保留期限后删除。外部系统的授权、用户同意和保留时长由实际服务约束决定，不能由模型推断。
 
-> [!info] 实例：OpenTelemetry GenAI span 约定（2026-11-12 核对主分支）
-> 该约定说明输入输出消息和工具参数可能包含敏感内容，默认不记录，并建议生产中谨慎使用外部受控存储。约定标为 development 级，字段和稳定性在部署时要重新核对，不要把正在变化的字段当固定标准。
+> [!info] 实例：OpenTelemetry GenAI span 约定（2026-12-02 核对主分支）
+> 单一服务可以用自己的字段记录模型调用。跨 SDK 汇总时，要把模型名和 token 用量映射到共用字段，OpenTelemetry GenAI span 约定给出了这些字段。约定仍处于开发阶段，接入时要锁定版本。输入输出消息和工具参数可能含有敏感内容，应默认关闭采集。
 
 ## 从线上失败到可验收的修复
 
@@ -147,7 +147,9 @@ AI 应用的一次任务往往不止一次调用，所以关联键要分层：
 已审查的线上失败可以进入开发回归集帮助复现。同一事件不能同时用于调候选、选赢家和宣称独立验收。一个稳定的规则评分器可以复用于新的独立样本。如果打算把反馈用作监督微调或偏好训练数据，还要额外审查标签质量、用户同意、数据切分和敏感性。
 
 > [!info] 实例：OpenAI Performance Factory（2026-11-19）
-> 告警创建持久任务。Agent 查阅指标、日志和 trace 并记录诊断，另一个会话尝试找出能推翻根因解释的证据，工程师审核并决定是否采用修复。部署后，Agent 检查性能是否回到基线，部分恢复时为剩余问题新建调查。文章报告三个多月跟踪了 1,700 多次调查，为 600 多个案例定位了根因。人工复核的 100 条根因建议中，70% 被评为准确。
+> 告警最初由工程师查指标和日志，后来可以自动触发 Codex 调查并把发现发到 Slack。工程师仍要从回帖里找出待修的问题，跟进修复和部署后的复验。Performance Factory 用持久任务记录这几步进度，保留工程师审核。Agent 在不同会话里诊断、质疑根因和复验，部分恢复时为剩余问题另开调查。
+>
+> 持久流程要维护任务状态和复验规则，零星告警仍可人工跟进。文章报告三个多月里跟踪了 1,700 多次调查，为 600 多个案例定位了根因。另有 100 条根因建议经人工复核，70 条被评为准确。要估计节省的时间或准确率增益，还需要同类人工调查的对照。
 >
 > 这套流程也用故障改进调查工具本身：反复出现的工具或权限错误进入待办，Agent 提出修复、工程师审核合并，再重放原先卡住的案例，看能否越过同一阻塞点。检验调查能力时，把原始告警放进新会话，只开放当时能取得的证据，隔离事后复盘、旧记忆和已知答案。用于修工具的那次重放是回归证据；新版是否值得保留，仍要用未参与改动的案例验收。
 >
@@ -172,8 +174,8 @@ AI 应用的一次任务往往不止一次调用，所以关联键要分层：
 > - **build 73 trace、计数例子与分位数例子。** 合成教学数据；分位数例子为本章新增的演算。
 > - **trace 与 span。** OpenTelemetry, [Observability primer](https://opentelemetry.io/docs/concepts/observability-primer/)：请求的根 span、子 span 与端到端操作。
 > - **日志与 span 关联。** OpenTelemetry Logs Specification [v1.62.0](https://opentelemetry.io/docs/specs/otel/logs/)：TraceId、SpanId 关联日志与 span。
-> - **GenAI span 字段与敏感载荷。** OpenTelemetry [GenAI spans semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-spans.md)，2026-11-12 检查主分支；标为 development，输入输出消息与工具参数可能敏感、默认不记录。
+> - **GenAI span 字段与敏感载荷。** OpenTelemetry 主分支，2026-12-02 核对。约定标为 development，输入输出消息与工具参数可能敏感，应默认关闭采集。[GenAI spans semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-spans.md)
 > - **敏感数据处理。** OpenTelemetry [Handling Sensitive Data](https://opentelemetry.io/docs/security/handling-sensitive-data/)：数据最小化；过滤、删除、遮蔽、转换；低熵散列不等于匿名化。
 > - **生产 Agent 的评估做法。** Pan et al., [*Measuring Agents in Production*](https://proceedings.mlr.press/v306/pan26a.html)，ICML 2026 / PMLR 306:95649–95695，§6.2 Figure 8、Appendix G QO1；31 个回答中 23 选人工参与、16 选模型评估；只支持描述自报做法。
-> - **诊断、审批与恢复验证。** OpenAI，2026-11-19，“The first workflow: from alert to recovery”“Turn recurring failures into self-repair”“Evaluate changes to your agents”。70% 准确率的分母是人工复核的 100 条根因建议。[How OpenAI’s Performance Factory keeps ChatGPT fast](https://openai.com/index/how-openai-performance-factory-keeps-chatgpt-fast/)
+> - **诊断、审批与恢复验证。** OpenAI，2026-11-19，“The path from manual investigations to automated workflows”“The first workflow: from alert to recovery”“Turn recurring failures into self-repair”“Evaluate changes to your agents”。70% 准确率的分母是人工复核的 100 条根因建议。[How OpenAI’s Performance Factory keeps ChatGPT fast](https://openai.com/index/how-openai-performance-factory-keeps-chatgpt-fast/)
 > - **Codex 告警调查中的取证、引用与复验。** OpenAI Developers，2026-11-24，“Give it the right access”“Proposing a fix”“Reviewing and verifying recovery”。本章用 build 73 的方法复查调查助手自身的运行。[Production monitoring with Codex](https://developers.openai.com/blog/production-monitoring-with-codex)

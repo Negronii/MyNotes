@@ -12,12 +12,16 @@
 
 ## 三项核心指标各量用户的哪种感受？
 
+旧版核心指标 First Input Delay (首次输入延迟，FID)看的是访问中第一次符合条件的输入等了多久才开始处理。下文的排序样本只排队 1 毫秒，却用了 832 毫秒才到下一帧。按 FID 的口径，处理和呈现都不计入，首次输入之后的点击也不采集。这里的 1 毫秒是排序样本自身的排队时间。
+
+取代 FID 的 Interaction to Next Paint (交互到下一次绘制，INP)把处理和呈现也算进去，从整次访问的点击、触屏点按和按键中选出代表性的慢交互。要找到具体操作和耗时阶段，还要看事件计时或浏览器轨迹。
+
 Core Web Vitals (核心网页指标)是三项衡量真实用户体验的稳定指标：
 
 | 指标 | 量什么 | 良好 | 需改进 | 差 |
 |---|---|---:|---:|---:|
 | Largest Contentful Paint (最大内容绘制，LCP) | 视口里最大的合格图片、文字块或视频何时绘制，近似主要内容何时可见 | ≤ 2.5 秒 | ≤ 4 秒 | > 4 秒 |
-| Interaction to Next Paint (交互到下一次绘制，INP) | 点击、触屏或按键开始后，浏览器多久才能呈现下一帧 | ≤ 200 毫秒 | ≤ 500 毫秒 | > 500 毫秒 |
+| INP | 一次访问中代表性的慢交互，从输入到下一帧的延迟 | ≤ 200 毫秒 | ≤ 500 毫秒 | > 500 毫秒 |
 | Cumulative Layout Shift (累积布局偏移，CLS) | 页面内容意外移动有多严重 | ≤ 0.1 | ≤ 0.25 | > 0.25 |
 
 三项指标各答一个问题，互不替代。LCP 良好不说明排序点击也快。INP 截止于浏览器能呈现下一帧，不等待网络请求或业务工作完成，所以 INP 良好也不说明异步数据返回得快。也因为 INP 量到下一帧为止，想让“正在排序”的提示先出现在屏幕上，只在同一个回调里先改文字、再做同步排序并不够：浏览器要等回调结束才有机会绘制。要在同步工作前让出主线程，或把排序改成异步工作。
@@ -28,7 +32,7 @@ Core Web Vitals (核心网页指标)是三项衡量真实用户体验的稳定�
 
 - **p75，并分设备。** 看现场样本的第 75 百分位，移动端和桌面端分开检查。p75 达标表示至少四分之三的该组样本不高于目标，其余访问仍可能更慢。
 - **INP 只统计有交互的访问。** 纯阅读或只滚动的访问可能没有 INP 值，不能把缺失当成 0 毫秒。
-- **INP 取一次访问中最慢的交互。** 点击、触屏和按键都算；交互很多时，每 50 次忽略其中最慢的一次，避免个别异常值决定整次访问。
+- **INP 从整次访问中选慢交互。** 不足 50 次取最慢的那次。50 至 99 次略去最慢的一次，100 至 149 次略去最慢的两次，依此类推，再取余下最慢的一次。
 - **CLS 取分数最大的会话窗口，不是全程累加。** session window (会话窗口)内连续偏移的间隔小于 1 秒，整个窗口最长 5 秒。离散的点击、触屏或按键之后 500 毫秒内的偏移按“近期输入”排除；连续滚动不适用这条规则，较晚的异步位移仍可能计入。
 
 ## 现场数据和实验室数据各回答什么？
@@ -71,6 +75,8 @@ INP 不是某个事件处理器的耗时。一次触屏点击会产生 `pointerd
 回调、微任务和下一次渲染机会的先后，见[事件循环怎样安排任务、微任务和渲染？](../browser/event-loop-tasks-and-rendering.md)。处理器里读几何值为什么会触发同步布局、怎样把读写分批，见[DOM 改动后浏览器重做了什么，读几何值为什么会卡住脚本？](../browser/rendering-pipeline-and-forced-layout.md)。
 
 > [!info] 实例：web-vitals 库怎样把三段对到同一帧（读取主分支实现，核对于 2026-11-13）
+> 单一事件可以直接按该条目分三段。若同一次点击的 `pointerup` 和 `click` 在一帧内先后处理，只看 `pointerup`，就可能把随后运行的 `click` 处理器算进呈现延迟。
+>
 > 多个条目可能落在不同的帧。web-vitals 按估算呈现时点 `startTime + duration` 分组，相差不超过 8 毫秒的条目视为同一帧的候选；输入延迟和处理时长取这个帧组的处理边界，再按最长条目的起点和时长夹取。最长时长并列且起点相同时，库会保留这些并列条目参与归因，但不会把不同帧之间的等待并入处理时间。事件时长按约 8 毫秒的粒度量化，所以三段是定位主导阶段的估计值，不要按小数位理解成精确帧时间。
 
 ## 从症状到证据，先看哪一段？
@@ -116,7 +122,7 @@ INP 不是某个事件处理器的耗时。一次触屏点击会产生 `pointerd
 | `DOMContentLoaded`（DCL） | HTML 解析结束、defer 脚本执行完 | 图片等资源已加载，或应用的异步初始化、请求已完成 |
 | `load` | 会延迟该事件的文档资源已加载完 | 用户何时看到有用内容，或交互何时有反馈 |
 
-DCL 和 `load` 各自等待什么、模块脚本的顶层 `await` 和后续请求为什么可以在 DCL 之后继续，见[打开一个 URL 后，页面怎样变得可见又可交互？](../browser/from-url-to-interactive-page.md)。First Input Delay (首次输入延迟，FID)曾是核心指标，已由 INP 取代；FCP、TTFB、TBT 仍可在各自范围内作诊断信号。用这些里程碑回答导航阶段的问题，再回到真实 LCP 元素和资源时序，不要把 DCL 或 `load` 当成体验终点。
+DCL 和 `load` 各自等待什么、模块脚本的顶层 `await` 和后续请求为什么可以在 DCL 之后继续，见[打开一个 URL 后，页面怎样变得可见又可交互？](../browser/from-url-to-interactive-page.md)。FCP、TTFB、TBT 可在各自范围内补充导航诊断。用这些里程碑定位导航阶段，再回到真实 LCP 元素和资源时序。
 
 ## 50,000 行排序实验：慢在哪里，怎样修？
 
@@ -180,7 +186,7 @@ const oldestFirst = normalized
 > [!info]- 来源（核对于 2026-11-13）
 > - **三项核心指标、阈值、移动/桌面分组 p75：** [web.dev: Web Vitals](https://web.dev/articles/vitals)，2024-10-31 更新；阈值方法：[Defining the Core Web Vitals metrics thresholds](https://web.dev/articles/defining-core-web-vitals-thresholds)。
 > - **LCP 候选与 2.5 秒目标：** [web.dev: LCP](https://web.dev/articles/lcp)，2025-09-04 更新；**CLS 会话窗口、1 秒间隔、5 秒上限、近期输入排除：** [web.dev: CLS](https://web.dev/articles/cls)。
-> - **INP 的交互汇总、每 50 次忽略最慢一次、交互条目与三阶段：** [web.dev: INP](https://web.dev/articles/inp)，2025-09-02 更新，“What is INP?”与“What's in an interaction?”节；实验室应跟随现场数据选动作：[web.dev: Optimize INP](https://web.dev/articles/optimize-inp)，2025-09-02 更新。
+> - INP 与 FID 的口径差异、每 50 次交互忽略最慢一次以及交互的三个阶段见 [web.dev: INP](https://web.dev/articles/inp)，2025-09-02 更新，参见 “How is INP different from First Input Delay (FID)?” 与 “What's in an interaction?”。实验室应跟随现场数据选动作，见 [web.dev: Optimize INP](https://web.dev/articles/optimize-inp)，2025-09-02 更新。正文的 FID 对照用同一条排序轨迹推算。
 > - **现场与实验室数据差异、TBT 观察不到用户何时交互：** [web.dev: Why lab and field data can be different](https://web.dev/articles/lab-and-field-data-differences)，INP 与 TBT 节；**TBT 计算：** [web.dev: TBT](https://web.dev/articles/tbt)，2025-10-15 更新。
 > - **CrUX 去掉查询参数和片段：** [CrUX methodology](https://developer.chrome.com/docs/crux/methodology#page)；**CrUX API 的页面/来源、设备类型与 28 天滚动采集期：** [CrUX API](https://developer.chrome.com/docs/crux/api#collection-period)。
 > - **DevTools 的 Main、Interactions、Layout shifts 轨道：** [Performance features reference](https://developer.chrome.com/docs/devtools/performance/reference)。

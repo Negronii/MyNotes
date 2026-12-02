@@ -35,6 +35,8 @@
 
 ## 动态 import() 为什么在构建期就是一条异步边？
 
+静态导入编辑器，浏览器在启动阶段就会取得它。这适合大多数用户马上要编辑的页面，但只查看报表的用户也要下载编辑器及其依赖。按需导入保留同一份编辑器实现，把下载和执行移到首次打开时。代价是那次点击要等文件，加载失败也要由页面处理。
+
 `import("./editor.ts")` 写在点击处理器里，但构建器读源码时就看见了这个语法。它会提前找到并转换 `editor.ts`，把它放进单独的异步 chunk，再把这处调用改写成对生成文件的请求。点击处理器只决定运行时何时调用它。
 
 所以编辑器代码在构建时已经确定，在运行时按需取回。没有预加载时，浏览器要等第一次调用才请求这个 chunk；模块加载成功后，同一页面再次调用会复用已加载的模块，不再请求。两种构建器改写的方式不同：
@@ -45,6 +47,8 @@
 这条边也是发布时的风险来源：入口脚本里写死了编辑器 chunk 的文件名，旧页面第一次打开编辑抽屉时，请求的仍是旧文件名。下一章从这里接手。
 
 ## tree shaking 能删掉什么，barrel 和 sideEffects 怎样影响它？
+
+直接提供 `rows.ts` 转译得到的 ESM 时，即使列表只用到行数据，浏览器也要下载同一文件里的 `unusedChart`。把整个模块原样打进包也会带上它。生产构建可以删掉能确认无用的代码。
 
 tree shaking 是 bundler (打包器)删除未使用导出或整个模块的优化，不是 ESM 在运行时提供的保证。静态 `import`、`export` 让工具能分析依赖关系和被引用的名字；但一个模块即使导出没人用，执行它也可能有 side effect (副作用)，例如注册事件监听器、修改全局对象、注入 CSS。工具必须证明删掉它不会改变行为，才能删。
 
@@ -150,6 +154,8 @@ module: {
 构建成功不等于类型正确。Webpack 原生 TypeScript 擦除、`ts-loader` 的 `transpileOnly: true` 和 Vite 的转译都只删除类型，不做类型检查，需要另设 `tsc --noEmit` 之类的检查步骤；`ts-loader@9.6.2` 默认会做类型检查。
 
 > [!info] 实例：Webpack 5.109 原生 CSS、HTML 与 TypeScript 的 `auto`
+> 旧配置通常用 `css-loader` 解析 `@import`、`url()`，用 `HtmlWebpackPlugin` 把构建产物的引用写进 HTML。只用这些基础能力时，可以交给 Webpack 的原生处理，少维护几项依赖。若用了 Sass 或模板插件的专用钩子，迁移时仍要保留相应的处理步骤。
+>
 > Webpack 5.109.0 中，原生 CSS 和原生 HTML 的开关默认都是 `auto`。`auto` 不是逐个文件在原生处理和旧 loader 之间自由切换：配置里只要有接管这类文件的旧规则，原生处理可能在整个编译中关闭。迁移时要同时构建一个应由原生能力处理的文件和一个应走旧规则的文件，确认两者的实际行为。没有冲突配置时，原生 CSS 能处理常见 CSS、`@import`、`url()` 和 CSS Modules；原生 HTML 能按入口和模块图生成页面引用，依赖模板功能的旧页面要逐项迁移。
 >
 > 原生 TypeScript 类型擦除在 5.107.0 加入，5.109.0 默认 `experiments.typescript: "auto"`。它只删除类型标注，不处理 TSX、enum 这类需要额外代码转换的语法。它依赖 Node 的 `module.stripTypeScriptTypes` API：22 系列从 22.13.0 起提供，23 系列从 23.2.0 起提供；Node 22.6.0 加入的只是命令行选项 `--experimental-strip-types`，没有这个 API。`auto` 会检测这个 API 是否存在，以及配置里是否已有处理 TypeScript 的 loader 规则。
@@ -187,7 +193,11 @@ class BuildStatsPlugin {
 
 ## Vite 的开发服务器为什么不能代替生产构建检查？
 
-Vite 的开发和生产走两条路。按 Vite 8.3.5 文档，开发服务器按浏览器请求逐个提供转换后的原生 ESM，并用 Rolldown 预打包第三方依赖；`vite build` 则由 Rolldown 一次性生成静态的 HTML、JS、CSS 和资源文件。两条路在分块、目标浏览器、公开路径和服务器行为上都可能不同，开发环境能跑通不代表生产产物没问题。HMR (Hot Module Replacement，热模块替换)只属于开发期：服务器通知文件变化，浏览器端运行时取回更新后的模块并调用其注册的接受回调，当前模块边界处理不了时才整页刷新。它与生产发布无关。
+若开发服务器启动时先打包整张依赖图，打开报表也得等未访问的路由编译完成。Vite 8.3.5 默认等浏览器请求到来才转换应用模块，用原生 ESM 提供给浏览器。第三方依赖由 Rolldown 预打包，避免一个依赖拆成许多小请求。应用的模块图很大时，逐个请求源码也有成本，已有的增量打包可能足够快。
+
+开发时，改一点样式就整页刷新会丢掉报表里的临时输入。HMR (Hot Module Replacement，热模块替换)让浏览器取回变更的模块，由接收更新的模块或框架处理替换。更新无法被接收时，Vite 会退回到整页刷新。
+
+Vite 7 默认用 esbuild 预打包依赖，生产构建用 Rollup，两边的转换和解析可能有差异。Vite 8 统一用 Rolldown，但 `vite build` 仍预先生成静态 HTML、JS、CSS 和资源文件。分块、浏览器目标和公开路径要检查实际产物。下面的报表实测核对文件和请求关系，没有比较构建耗时。
 
 本例把页面挂在 `/reports/`，并打开 manifest、关闭小 SVG 内联：
 
@@ -252,4 +262,5 @@ source map 不是权限边界。`.map` URL 只要仍由服务器公开提供，�
 > - **Webpack 5.109 原生 CSS/HTML/TypeScript 的 `auto`：** [defaults.js](https://github.com/webpack/webpack/blob/v5.109.0/lib/config/defaults.js#L649-L686)（合成路径探测与 TypeScript 默认）；[RuleSetCompiler.js](https://github.com/webpack/webpack/blob/v5.109.0/lib/rules/RuleSetCompiler.js#L473-L578)（宽松规则探测与扩展名正则）；[implicitTypeLoaderFallback.js](https://github.com/webpack/webpack/blob/v5.109.0/lib/util/implicitTypeLoaderFallback.js#L13-L51)（逐模块退让条件）；[TypeScriptPlugin.js](https://github.com/webpack/webpack/blob/v5.109.0/lib/typescript/TypeScriptPlugin.js#L119-L134)（Node API 探测）；[experiments.typescript](https://webpack.js.org/configuration/experiments/#experimentstypescript)、[HTML 作为默认入口](https://webpack.js.org/configuration/experiments/#html-as-the-default-entry)（扩展名顺序）。Node API 版本边界：[Node.js 22.6.0 发布说明](https://nodejs.org/en/blog/release/v22.6.0)、[`module.stripTypeScriptTypes()`](https://nodejs.org/download/release/v22.13.0/docs/api/module.html#modulestriptypescripttypescode-options)、[22.13.0](https://nodejs.org/en/blog/release/v22.13.0)、[23.2.0](https://nodejs.org/en/blog/release/v23.2.0) 发布说明。
 > - **plugin、processAssets、emit 与压缩插件迁移：** [processAssets 与 additionalAssets](https://webpack.js.org/api/compilation-hooks/#processassets)；[minimizer-webpack-plugin v5.6.1 源码](https://github.com/webpack/minimizer-webpack-plugin/blob/v5.6.1/src/index.js)（`OPTIMIZE_SIZE` 订阅 `additionalAssets: true`）；[Compiler.js](https://github.com/webpack/webpack/blob/v5.109.0/lib/Compiler.js#L1081-L1106)、[Compilation.js](https://github.com/webpack/webpack/blob/v5.109.0/lib/Compilation.js#L3806-L3834)、[defaults.js backCompat](https://github.com/webpack/webpack/blob/v5.109.0/lib/config/defaults.js#L622-L623)（emit、资源封存与兼容模式）；[HtmlWebpackPlugin README](https://github.com/jantimon/html-webpack-plugin#readme)、[CompressionWebpackPlugin README 与迁移](https://github.com/webpack/compression-webpack-plugin#migrating)（弃用标记、`minimizer-webpack-plugin@5.11.0`）；[Terser minimizer 5.6.0 发布](https://github.com/webpack/minimizer-webpack-plugin/releases/tag/v5.6.0)（包名变更）。
 > - **Vite 开发与构建、base、manifest、内联、target：** Vite 8.3.5 固定版本文档 [build](https://github.com/vitejs/vite/blob/v8.3.5/docs/guide/build.md)、[assets](https://github.com/vitejs/vite/blob/v8.3.5/docs/guide/assets.md)、[features](https://github.com/vitejs/vite/blob/v8.3.5/docs/guide/features.md)（Oxc 只转译）、[HMR API](https://github.com/vitejs/vite/blob/v8.3.5/docs/guide/api-hmr.md)、[build options](https://github.com/vitejs/vite/blob/v8.3.5/docs/config/build-options.md)、[backend integration（manifest）](https://github.com/vitejs/vite/blob/v8.3.5/docs/guide/backend-integration.md)、[生产动态导入辅助逻辑](https://github.com/vitejs/vite/blob/v8.3.5/packages/vite/src/node/plugins/importAnalysisBuild.ts#L314-L344)。v41 文件名与请求为 Node.js 26.13.0 + Vite 8.3.5 fixture 实测。
+> - 整图打包与按需开发服务的取舍，以及 Vite 8 更换打包器的范围见 [Why Vite](https://vite.dev/guide/why)、[Vite 8.0 发布说明](https://vite.dev/blog/announcing-vite8)（2026-03-12）、[Migrating from v7](https://vite.dev/guide/migration)。原生 Webpack 处理器与旧工具的迁移范围见 [Native CSS](https://webpack.js.org/guides/native-css/) 和 [Native HTML](https://webpack.js.org/guides/native-html/)。
 > - **source map：** [Webpack devtool](https://webpack.js.org/configuration/devtool/)（预设表）；[Webpack 5.105 数组配置](https://webpack.js.org/blog/2026-02-03-webpack-5-105/)；[Webpack 5.112 `-scopes`](https://webpack.js.org/blog/2026-10-13-webpack-5-112/)。

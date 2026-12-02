@@ -26,7 +26,7 @@ libuv 的事件循环反复经过下面几个阶段，每个阶段处理一类�
 计时器的毫秒数是门槛，不是精确时钟。Node 把 `setTimeout(fn, 0)` 当作 1 ms 门槛处理；计时器不会切断正在运行的回调，也不保证在指定的那一毫秒运行。
 
 > [!info] 版本差异：到期计时器在哪里检查
-> 从 libuv 1.45.0 起（随 Node.js v20.3.0 引入），默认循环模式在 poll 之后检查到期计时器；为兼容旧行为，进入循环前仍有一次预检查。更早的版本在每轮 poll 之前也会检查。本章的演示在 Node.js v26.13.1 上运行。
+> 旧 libuv 在 poll 前检查计时器，`UV_RUN_ONCE` 下还可能在这一轮末尾再检查一次。1.45.0 把计时器安排到 poll 之后，使阶段顺序贴近从等待 I/O 开始的循环模型。默认模式保留进入循环前的预检查以兼容已有代码。Node.js v20.3.0 引入了这个版本。变动影响个别调度顺序，应用应依赖已保证的顺序而非一次运行记录。本章的演示在 Node.js v26.13.1 上运行。
 
 ## nextTick 和微任务在什么时候运行？
 
@@ -144,7 +144,7 @@ nextTick(() => console.log('nextTick'));
 
 直接运行 `node queues.mjs` 输出 `promise → microtask → nextTick`。原因与上面的嵌套例子相同：ESM 入口模块是在微任务处理过程中求值的，模块代码排入的微任务先于 nextTick。
 
-但扩展名并不独自决定执行上下文。在 CJS 主模块里同步加载同一个文件：
+旧 CJS 入口可以用动态 `import()` 加载 ESM，但调用者要等 Promise 才能取得导出。若现有调用链必须当场拿到导出，而整个模块依赖图也能同步求值，可以用 `require(esm)`，保留同步调用形式。依赖图中有顶层 `await` 时，继续用动态导入。在 CJS 主模块里同步加载同一个文件：
 
 ~~~javascript
 // require-esm-context.cjs，与 queues.mjs 放在同一目录
@@ -156,10 +156,9 @@ console.log('CJS require returned');
 
 ## 还该用 process.nextTick 吗？
 
-Node.js v26 把 `process.nextTick()` 标为 Legacy (历史遗留)，建议多数用户代码改用 `queueMicrotask()`。原因有两个：
+旧 Node 库用 `process.nextTick()` 把回调延到当前调用栈之后。若同一个库还要在浏览器运行，就要为这个 Node 专用 API 做适配。Node.js 在 v22.7.0（20.x 分支为 v20.18.0）将它标为 Legacy (历史遗留)，推荐改用标准的 `queueMicrotask()`。它同样推迟回调，但与 Promise 回调共用队列，依赖 nextTick 优先顺序的代码要先核对行为。
 
-- `queueMicrotask()` 在浏览器等其他 JavaScript 环境里行为一致。
-- 递归调用 `nextTick` 会让 Node 一直忙于清空 nextTick 队列，迟迟进不了 poll 阶段，I/O 回调因此无法推进。
+无论递归排 nextTick 还是不断追加微任务，循环都可能迟迟进不了 poll。需要让 I/O 有机会运行时，要安排下一轮事件循环的工作，例如把计算切成片段，在片段之间用 `setImmediate()` 让出。
 
 旧代码里仍会见到 nextTick 的两种用法：工厂函数先返回一个事件发射器，再在当前调用栈退栈后发出 `ready`，让调用方来得及注册监听器；回调式 API 用它延后交付同步发现的参数错误。下面是第一种：
 
@@ -183,7 +182,7 @@ createEmitter().on('ready', () => console.log('ready'));
 
 > [!info]- 来源
 > - 阶段职责、poll 对 I/O 与计时器的调度、CLI 主模块与 I/O 回调中 timer/immediate 的顺序、nextTick 检查点：[Node.js Learn, The Node.js Event Loop](https://nodejs.org/learn/asynchronous-work/event-loop-timers-and-nexttick)，2026-11-12 核对。
-> - libuv 1.45.0 改变计时器检查位置，并由 Node.js v20.3.0 引入：[Node.js v20.3.0 release notes](https://nodejs.org/en/blog/release/v20.3.0)；同上 Learn 文档，2026-11-12 核对。
+> - libuv 1.45.0 改变计时器检查位置：[libuv PR #3927, change execution order of timers](https://github.com/libuv/libuv/pull/3927)；引入的 Node 版本见 [Node.js v20.3.0 release notes](https://nodejs.org/en/blog/release/v20.3.0)。
 > - libuv 循环阶段，网络 I/O 回调在循环线程上运行：[libuv Design overview, The I/O loop](https://docs.libuv.org/en/v1.x/design.html#the-i-o-loop)，2026-11-12 核对。
 > - `setTimeout` 小于 1 的 delay 按 1 处理，计时器不保证准点：[Node.js v26.13.0, Timers, `setTimeout()`](https://nodejs.org/download/release/v26.13.0/docs/api/timers.html#settimeoutcallback-delay-args)，2026-11-12 核对。
 > - `process.nextTick()` 的 Legacy 状态、额外参数与递归饿死 I/O；CJS 与 ESM 的队列顺序：[Node.js v26.13.0, Process, `process.nextTick()`](https://nodejs.org/download/release/v26.13.0/docs/api/process.html#processnexttickcallback-args)、[When to use queueMicrotask vs process.nextTick](https://nodejs.org/download/release/v26.13.0/docs/api/process.html#when-to-use-queuemicrotask-vs-processnexttick)，2026-11-12 核对。

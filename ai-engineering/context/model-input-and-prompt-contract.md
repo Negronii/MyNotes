@@ -19,10 +19,7 @@
 
 模型不会自己访问日志服务、其他会话或当前的 CI 手册。一次调用里，它能用的只有应用最终组装并提交的那份输入。上一次调用里出现过的内容，这一次没有传进来，模型就看不见。
 
-所以每发起一次新调用，应用都要确认输入里确实有这一步需要的东西。对构建 42 的第二次调用来说，就是 `c1` 的观察。有两种做法：
-
-- **重新传入。** 应用把相关历史和证据作为消息放进新请求。
-- **引用服务端会话。** 有些 API 会在服务端保存会话状态，新请求只带一个引用 ID，服务端据此补回旧内容。这时补回的内容同样是本次输入的一部分，要计入上下文和预算，也要按本轮权限判断它该不该出现。
+构建 42 的第二次调用需要看到 `c1` 的观察，可以由应用直接重传，也可以通过续接 ID 由服务端补回。补回的材料同样计入上下文预算，也必须符合本轮授权，详见[服务端 thread](context-budget-and-state-layers.md#服务端%20thread%20只改变传输方式)。
 
 服务端续接也有边界。有的 API 续接会话时不会自动带上上一轮的顶层指令，新请求要重新附上应用规则（OpenAI 的例子见[角色与分隔符的语义随 API 而定](#角色与分隔符的语义随%20API%20而定)）。只在提示里写“参考之前的对话”或“按 CI 手册判断”，并不会把那些内容取回来。
 
@@ -30,7 +27,7 @@
 
 ## 提示词的四个部分：任务、证据、推断边界、输出约定
 
-一份可验收的提示词由四部分组成。每部分都对应一种常见错误：
+给开发者临时解释一段日志，一句“说明哪项测试失败”就可以起步。下游程序要读报告时，还得知道 `400` 和 `200` 哪个是预期值。让模型直接“找出根因”，它也可能把猜测写成已确认的缺陷。保留任务和日志，再明确推断边界和输出字段，应用就有了逐项验收的依据。日志接口变动时也要复核这份约定。
 
 | 部分 | 构建 42 中的约定 | 要防止的错误 |
 |---|---|---|
@@ -80,7 +77,7 @@ explanation 用中文；根因未知时简短说明证据不足。
 
 ## 角色与分隔符的语义随 API 而定
 
-聊天类 API 把输入分成不同角色的消息，例如应用指令、用户消息、工具结果。这些角色的名字、能放在哪里、谁优先，都由具体 API 规定。同一份提示换一个平台，结构和优先级未必相同，不能机械搬用。
+纯文本接口可以用标题标出任务和日志，但程序仍得自行约定这些段落的地位。对话 API 用消息角色标明应用指令、用户消息和工具结果的来源，各接口支持的角色和优先级不同。
 
 长期成立的做法是：应用自己的任务规则放进所选 API 的指令字段；用户问题和外部材料按该 API 的用户消息或工具结果格式传入。外部日志属于待分析数据，不放进具有指令权威的位置。
 
@@ -90,14 +87,14 @@ Markdown 标题、XML 标签等分隔符能帮模型区分“任务说明”和�
 >
 > - **OpenAI Responses API。** 顶层 `instructions` 只作用于本次生成。官方说它优先于 `input` 中的用户提示，但不能概括为高于 `input` 里的一切消息。用 `previous_response_id` 续接时，旧对话状态会带上，前一次的 `instructions` 不会，新请求要重新附上。
 > - **OpenAI Chat Completions。** `developer` 消息优先于 `user` 消息。reasoning models 指南说明，从 `o1-2024-12-17` 起这些推理模型使用 `developer` 消息；这只针对这些模型，不要把旧示例里的 `system` 角色原样套到所有新模型上。
-> - **Anthropic Messages API**（API 版本 `2026-10-21`）。顶层 `system` 提供起始规则，常规消息角色是 `user` 和 `assistant`。Claude Sonnet 5.5 支持在对话中途插入 `system` 消息，但官方提示它可能把紧跟在工具结果后的 `system` 内容当作不可信。因此工具结果放进 `user` 消息；本轮用户若有补充，作为同一条消息里 `tool_result` 之后的文本块；应用自己的通知另放在这条 `user` 消息之后的独立 `system` 消息里。其他模型按当前支持列表核对。
+> - **Anthropic Messages API**（API 版本 `2026-10-21`）。固定规则放在顶层 `system`。会话中途改写它会使后续前缀的缓存失效。Claude Sonnet 5.5 等模型支持在规定位置追加 `system` 消息，已有缓存的前缀可以复用。该模型可能忽略紧跟工具结果的 `system` 内容。转交用户补充时，按官方建议放在同一条 `user` 消息内、最后一个 `tool_result` 后面的文本块。应用自己的通知另放在这条消息之后的独立 `system` 消息里。
 > - **Google Gemini 3 提示指南。** 建议把关键行为、角色和输出要求放在 System Instruction 或用户提示开头。这是 Gemini 3 专节的建议，不是跨模型配方。
 
 ## 结构化输出约束形状，不约束含义
 
-报告要交给下游程序读取时，先定义字段和空值的含义，再看所选模型和 API 支持哪些结构约束。
+报告要交给下游程序读取时，可以先在提示里约定 JSON 字段和空值，由应用解析并校验。即使用了只约束 JSON 语法的 JSON mode，`{"build_id": 42}` 仍是合法 JSON，却漏了必填的取证状态和日志字段。应用只能在生成后识别这种缺项，再选择拒收、重试或转人工。
 
-Structured Outputs (结构化输出) 让 API 在生成时按一份 JSON Schema 约束响应的形状。它生效有两个前提：接口和模型支持严格结构输出；这次响应完整，不是拒答。只有接口或模型不支持时，才退回到在纯文本提示里写明完整契约、由应用解析校验的做法。启用了严格输出但响应被拒答、被截断或 API 报错时，按相应状态处理，不要靠改写提示绕过去。
+Structured Outputs (结构化输出) 沿用相同的字段约定，把形状约束放进 API 的生成过程。应用要维护一份符合接口支持范围的 JSON Schema (字段和取值规则)，还要处理截断、拒答和 API 错误，并核对完整响应里的字段含义。接口不支持严格约束时，可以沿用提示加解析校验。
 
 > [!example]- 构建报告的完整 JSON Schema
 >
@@ -170,7 +167,7 @@ schema 只能检查形状和值域。JSON 对象是无序的名称/值对，字�
 结构正确、字段正确，也不等于这次调用被允许或结论为真。工具请求里同样的分界见[模型“调用工具”时实际发生了什么，工具契约该怎样设计？](../actions/tool-calls-are-requests.md)。
 
 > [!info] 实例：OpenAI Structured Outputs 的配置（核对于 2026-11-12）
-> 在 Responses API 中，于 `text.format` 设置 `type="json_schema"`、`name="build_report"`、`strict=true`，把上面的对象作为 `schema`。它只对受支持模型和受支持的 schema 子集、在完整且非拒答的响应上保证符合 schema。JSON mode 只保证输出是合法 JSON，不保证符合指定 schema。应用仍要处理拒答、不完整响应和 API 错误。其他平台的 schema 支持、拒答表示和错误格式按各自当前文档确认。
+> 在支持严格结构化输出的 Responses API 模型上，于 `text.format` 设置 `type="json_schema"`、`name="build_report"`、`strict=true`，把上面的对象作为 `schema`。约束适用于完整且非拒答的响应。
 
 ## 取不到证据时，用户看到什么
 
@@ -180,14 +177,14 @@ schema 只能检查形状和值域。JSON 对象是无序的名称/值对，字�
 
 ## 提示词也要像代码一样版本化
 
-提示词决定了应用的行为，应当和应用代码一起管理：
+原型可以在控制台直接试改提示。到了生产环境，同样的 `c1` 有时只报告观察、有时却猜测根因，排查就需要知道两次分别用了哪版提示。提示模板与调用代码一起版本化，再记录当时的模型版本和输入，才能重建请求、回退配置。
 
 - 固定规则放在版本化的模板里，本轮证据用有类型的参数传入；
 - 不把真实姓名、密钥或历史会话硬编码进可复用提示；
 - 提示词的改动和产品行为的改动一起审查、一起发布。
 
-> [!info] 实例：OpenAI 的提示管理（核对于 2026-11-12）
-> OpenAI 当前文档建议把生产提示当作应用代码管理。该 API 的可复用提示对象自 2026-06-03 起不再建议新建，`v1/prompts` 计划于 2026-11-30 关闭。这是 OpenAI API 的迁移安排，不代表其他平台有相同机制。
+> [!info] 实例：OpenAI 的提示管理（核对于 2026-12-02）
+> 旧做法用托管的提示 ID 和版本引用模板。`/v1/prompts` 和可复用提示对象于 2026-11-30 关闭。迁移时按仍在使用的版本恢复模板、变量、消息角色与模型配置，由应用校验变量并组装 `input` 和 `instructions`。
 
 ## 用边界案例验收改动
 
@@ -211,9 +208,10 @@ schema 只能检查形状和值域。JSON 对象是无序的名称/值对，字�
 开发者继续追问时，问题变成了跨轮次的：旧的 `c1` 怎样进入新一轮输入，预算不够时删什么，哪些事实必须留在应用里而不能只留在上下文中。[每次调用的上下文预算该怎样分配，哪些状态必须留在应用里？](context-budget-and-state-layers.md)从开发者的追问接着讲。
 
 > [!info]- 来源
-> 构建 42、`c1` 和所有状态示例均为合成教学数据。以下 API 行为查阅于 2026-11-12。
+> 构建 42、`c1` 和所有状态示例均为合成教学数据。未另注的 API 行为查阅于 2026-11-12。
 >
 > - **提示管理、角色优先级、分隔符与模型快照差异**（“角色与分隔符的语义随 API 而定”“提示词也要像代码一样版本化”）：OpenAI API，[Prompting](https://developers.openai.com/api/docs/guides/prompting)，`Prompts in your application`；[Prompt engineering](https://developers.openai.com/api/docs/guides/prompt-engineering)，`Message roles and instruction following`、`Message formatting with Markdown and XML`。角色语义和弃用时间只适用于 OpenAI API。
+> - **托管提示对象的关闭日期与迁移**（“提示词也要像代码一样版本化”产品实例）。2026-12-02 核对 `/v1/prompts` 的关闭日期及应用侧替代写法。[OpenAI Deprecations](https://developers.openai.com/api/docs/deprecations#2026-06-03-reusable-prompts)、[迁移指南](https://developers.openai.com/api/docs/guides/prompting/migrate-from-prompt-object)
 > - **结构化输出与失败处理**（“结构化输出约束形状，不约束含义”及其实例）：OpenAI API，[Structured model outputs](https://developers.openai.com/api/docs/guides/structured-outputs)，核对 Responses `text.format` 的 `json_schema`、`strict`、schema 子集、JSON mode、拒答与不完整响应。
 > - **JSON 对象无序**（字段排列不代表含义）：IETF [RFC 8259 §1](https://www.rfc-editor.org/rfc/rfc8259.html#section-1)，对象定义为无序的名称/值对。
 > - **reasoning models 的消息角色**（四平台实例中的 Chat Completions 条目）：OpenAI API，[Reasoning best practices](https://developers.openai.com/api/docs/guides/reasoning-best-practices)，`How to prompt reasoning models effectively`；起始版本 `o1-2024-12-17`。

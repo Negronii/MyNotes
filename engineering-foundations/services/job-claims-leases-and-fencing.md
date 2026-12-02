@@ -10,6 +10,8 @@
 
 ## 条件领取：先占执行槽，再改状态
 
+若两个 worker 都先读到 `queued`，再各自无条件改成 `running`，它们就可能为同一份导出各占一条连接、各上传一份文件。用[库存扣减的条件写](../data/conditional-writes-and-idempotent-records.md#条件%20UPDATE%20怎样让并发请求排队？)在状态更新时一并裁决，再把执行槽放在领取之前，避免给已经忙满的进程分配新任务。
+
 worker 要领取 job，按这个顺序：
 
 1. **先在本进程取得一个物理执行槽。** execution slot (执行槽) 是进程真正能同时运行的 attempt 数，代表 CPU、数据库连接、游标、上传句柄这些实际资源。本例每个 worker 进程 8 个槽。取不到槽就不领取：不要先把 job 改成 `running` 再塞进一个无界的进程内队列，也不要确认掉唯一的唤醒消息。消费速度靠 broker 的预取上限和暂停消费来控制（见[下一章](queue-delivery-and-acknowledgement.md)）。
@@ -40,7 +42,7 @@ COMMIT;
 
 3. **看返回行数。** 返回一行，就是赢家，返回的 attempt（例如 1）就是它的代次。返回零行，说明别人已经领取、job 已取消或已终结、或者还没到 `available_at`；worker 立即归还刚占的物理槽，再读一次 job，决定怎样处理手上这条消息（见本章末的清单）。
 
-两个 worker 同时执行这条 UPDATE 时，第二个要等第一个释放行锁；在 Read Committed 下，它拿到锁后会在新版本的行上重新检查 `status = 'queued'`，于是更新零行。“条件写在写语句上、返回行数就是业务判断”这条原理在[两个请求争夺最后一件库存时怎样只预留一次](../data/conditional-writes-and-idempotent-records.md)讲完整。
+两个 worker 同时执行这条 UPDATE，若第一个领取成功并提交，第二个会按[条件 UPDATE 的重检规则](../data/conditional-writes-and-idempotent-records.md#条件%20UPDATE%20怎样让并发请求排队？)在新行版本上读到 `running`，更新零行。
 
 ![已提交的 job 经 outbox 与 broker 唤醒，worker 先取物理执行槽，再条件领取当前排队轮次](resources/system-design-execution.svg)
 
@@ -50,7 +52,7 @@ COMMIT;
 
 ## 栅栏：怎样挡住醒来的旧 worker？
 
-worker 可能卡住：进程停顿、网络分区、机器失联。为了让 job 不永远卡在 `running`，领取时写了 lease (租约)：到期时间之后，独立的恢复器可以接管。但这里有一个最容易弄错的地方。
+若领取时只写 `running`，崩溃的 worker 会把任务留在这个状态。确认旧进程已经停止时，可以手工重排。自动恢复则靠 lease (租约)，续期超时后允许恢复器竞争接管。进程暂停和网络分区也会让续期超时，旧 worker 之后仍可能回来。
 
 **租约到期不会让旧 worker 停下，也不会自动撤销它的写权。** 时钟走过 `lease_expires_at` 的那一刻，数据库里什么都没变：行仍然是 `running / attempt = 1`，旧 worker A 仍可能醒来并提交。到期只给了恢复器一个资格：它可以去**竞争**接管。
 
@@ -59,7 +61,7 @@ worker 可能卡住：进程停顿、网络分区、机器失联。为了让 job
 1. **单调递增的代次。** 每次领取都让 attempt 加一。代次只增不减，新执行者的编号一定大于旧的。
 2. **在提交处检查。** 每一次写入（成功、失败、取消、续租）都把“我是第几代”写进条件里：`WHERE status = 'running' AND attempt = :my_attempt`。不匹配，就更新零行。
 
-于是栅栏生效的时刻是**恢复器的接管事务提交的那一刻**，而不是时钟到达租约时刻。下图以 `job-demo-731` 为例，画出恢复器先提交时 A 怎样被挡住：
+恢复器的接管事务提交后，任务变为 `queued`，旧 worker 的 `status = 'running'` 条件就会失败。新 worker 领取后，attempt 又会变为 2。下图用 `job-demo-731` 展示这两步：
 
 ~~~mermaid
 sequenceDiagram
@@ -82,7 +84,7 @@ sequenceDiagram
 
 反过来，如果 A 的成功事务先于恢复器提交，job 就是 `succeeded`；恢复器随后看到终态，不会重排。两种顺序都只有一个赢家，赢家由行锁和提交顺序决定。恢复器在接管时怎样在取消、失败和重排之间选择，见[收尾一章的决策图](job-retries-cancellation-and-cleanup.md#重试与恢复按什么顺序决定？)。
 
-栅栏挡住的是**写入**，不是**进程**。A 在被栅栏之后仍可能继续读数据、上传对象、占着它的物理执行槽，直到它自己停下。所以对象键要按 attempt 区分，物理槽要等 A 真正释放资源后才归还；这两件事在收尾一章展开。
+若租约只用来减少重复计算，且重复执行无害，可以省掉写入栅栏。本例要发布一份对用户可见的结果，需要在目标数据库校验代次。A 失去写权后仍可能读数据、上传对象、占着物理执行槽。对象键因此按 attempt 区分，物理槽要等 A 释放资源后才归还。这两件事在收尾一章展开。
 
 同一个原理在全领域反复出现，各处只是换了“代次”的名字：
 
@@ -175,11 +177,11 @@ worker 每次处理完一条消息，都要回答“这条消息还需要保留�
 
 ## 变体：直接把 SQL 表当队列
 
-既然业务状态本来就以数据库为准，也可以完全不用 broker，让 worker 轮询 job 表。PostgreSQL 的 `FOR UPDATE SKIP LOCKED` 让并发的领取者跳过已被别的事务锁住的候选行，避免同一行同时交给两个 worker。它有意给出不完整的视图，所以只适合这种竞争领取，不适合普通的一致性读取。
+既然业务状态本来就以数据库为准，也可以让 worker 定期查 job 表，由数据库承担唤醒和领取。普通 `FOR UPDATE` 能锁住队首；若 A 正锁着第一条，B 也挑中它，就可能在后面等，哪怕第二条可以领取。PostgreSQL 的 `FOR UPDATE SKIP LOCKED` 同样用行锁裁决，但允许 B 跳到第二条。代价是暂时跳过队首、失去严格领取顺序；单消费者或必须严格按序时可以继续等待，用于普通一致性查询时也应保留完整的结果集。
 
 做法是：领取事务选中一行，提交 `running`、attempt 加一和新租约后立即释放行锁；耗时的工作在事务之外做，事务越短，锁等待越少。代价是轮询、候选扫描和行锁的压力都落在数据库上。要观察空轮询次数、领取延迟和锁等待，负载上来后再决定是否引入独立的 broker。
 
-这个变体常和另一种租约约定一起出现，必须先说清楚。本主线的案例采用**宽松约定**：租约到期只给恢复器竞争资格，旧 worker 在接管提交之前仍可能先完成。另一种是**严格租期**：每次写入都额外要求 `lease_expires_at > clock_timestamp()`，租约一到期就拒绝旧 worker，即使恢复器还没接管。两种都成立，但**同一种 job 只能选一种**，不能有的写入检查租期、有的不检查。
+本主线采用**宽松约定**，租约到期只给恢复器竞争资格，旧 worker 在接管提交之前仍可能先完成。若要拒绝尚未被接管的过期 worker 发起的新写入，可以采用**严格租期**。拿到行锁后，在 attempt 检查之外再比较 `lease_expires_at > clock_timestamp()`。通过检查的事务仍可能在到期之后才提交。这个做法会丢弃因短暂停顿而错过续期的结果，允许接管前提交结果时，原约定更合适。SQL 表队列可以选任一约定，同一种 job 的写入规则要一致。
 
 下面用一个与 `job-demo-731` 无关的独立任务 `pg-job-demo-42` 展示严格租期变体（30 秒租约是演示值）。和上一张栅栏图对照，区别在于 A 在租约到期、B 还没接管时就已被拒绝：
 
@@ -447,6 +449,8 @@ sequenceDiagram
 ## 实例：BullMQ 的锁续期失效为什么会重复执行？
 
 > [!info] BullMQ 6.7.5（2026-11-11 发布，核对于 2026-11-12）
+> 自建 SQL 队列需要自己实现定时扫描、续租和错误重排。如果已经部署 Redis，又需要队列提供延迟执行和停滞恢复，可以用 BullMQ 接手队列这一层；业务提交仍要由目标系统确认，并多了一套 Redis 的持久化和可用性要求。低量任务若已靠数据库轮询满足延迟和负载要求，继续用 SQL 可以少维护一套系统。
+>
 > BullMQ 把 job 状态存在 Redis 里。worker 领取 job 时取得一把有时限的 Redis lock，处理期间要不断续期。进程异常退出、Redis 连接故障，或 CPU 密集工作把 Node.js 事件循环占满，都可能让续期没按时完成；随后 stalled checker 把 job 放回 waiting，让 worker 重新执行。停滞次数超过 `maxStalledCount`（该版本默认 1）后转入 failed。处理器抛出普通异常走 attempts/backoff 重试，锁丢失走 stalled 恢复，两者分开计数。
 >
 > 所以要监控 stalled 事件，并让 CPU 密集工作定期把控制权交还事件循环（见[Node.js 的工作实际在哪个线程上执行](../runtime/node-threads-processes-and-workers.md)）。调大 lock duration 只会推迟发现真正的崩溃，挡不住业务副作用重复。
@@ -459,6 +463,7 @@ sequenceDiagram
 
 > [!info]- 来源
 > - `FOR UPDATE SKIP LOCKED` 跳过不能立即加锁的行、刻意提供不一致视图、适合类队列的多消费者领取：[PostgreSQL 18, SELECT — The Locking Clause](https://www.postgresql.org/docs/18/sql-select.html)，核对于 2026-11-12；行锁的持有到事务结束：[Explicit Locking](https://www.postgresql.org/docs/18/explicit-locking.html)。
+> - **锁用于减少重复工作、在写入目标校验单调代次**（“栅栏：怎样挡住醒来的旧 worker？”）：[Martin Kleppmann, How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html)，2016-02-08，`Making the lock safe with fencing`。本例的接管生效点由应用事务定义。
 > - `now()`/`transaction_timestamp()` 返回事务开始时间、`clock_timestamp()` 返回调用时刻：[PostgreSQL 18, Date/Time Functions §9.9.5 Current Date/Time](https://www.postgresql.org/docs/18/functions-datetime.html)，核对于 2026-11-12；另在 PostgreSQL 14.25 本地以“事务内 `pg_sleep(1)` 后比较两者”复核。
 > - Read Committed 下并发 `UPDATE` 等锁后在新版本上重检条件；Repeatable Read 与 Serializable 需处理序列化失败：[PostgreSQL 18, Transaction Isolation §13.2](https://www.postgresql.org/docs/18/transaction-iso.html)。
 > - 数据修改 CTE 把 `UPDATE ... RETURNING` 的实际行交给后续 `INSERT`；`ON CONFLICT` 与 `RETURNING` 只报告实际插入的行：[Data-Modifying Statements in WITH](https://www.postgresql.org/docs/18/queries-with.html)、[INSERT](https://www.postgresql.org/docs/18/sql-insert.html)。本章的领取 SQL、成功提交 SQL 与折叠块中的严格租期 SQL 均在 PostgreSQL 14.25 本地实跑。attempt、租约、栅栏与确认清单是应用合同，不由 PostgreSQL 定义。

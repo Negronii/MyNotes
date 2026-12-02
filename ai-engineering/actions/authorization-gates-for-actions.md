@@ -16,7 +16,7 @@ create_issue(
 )
 ~~~
 
-应用要把这条请求变成一次真实写入，必须依次通过五道关。每一关回答不同的问题，过了前一关不代表后一关自动成立：
+普通工单表单把用户选定的仓库和正文随提交一起送交后端做[逐次授权](../../engineering-foundations/services/per-request-authorization.md#逐次授权的五步)。这里是模型生成草稿，应用等用户确认后再发送。即使 `user-17` 有权写两个仓库，用户这次也只批准向 `build-service` 建单。应用要记住用户批准的是哪一份草稿，并在发送前按下图核实权限和执行条件。
 
 ~~~mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
@@ -62,7 +62,7 @@ grant 记录只保存描述和引用：`grantRef`、用户与租户、第三方�
 
 应用按任务决定本轮给模型开放哪些工具。用户只要求诊断时，不该开放任何写工具；这次用户明确要建单，应用才开放 `create_issue`。模型请求一个本轮没有开放的工具时，应用在解析工具名时就拒绝它，什么也不执行。
 
-开放的工具应当是窄封装：`create_issue` 只能在用户允许的仓库里建单，不提供“任意 HTTP 请求”这类通用能力。工具越窄，后面几关要防的情况越少，这就是 least privilege (最小权限) 落在工具设计上的样子。
+通用 HTTP 工具还得判断每个目标和方法是否属于建单任务。应用只提供 `create_issue` 这条受限路径，再按用户核验目标仓库。这是 least privilege (最小权限) 在[工具契约](tool-calls-are-requests.md#按任务边界设计工具契约)上的应用。
 
 工具可见只说明模型可以提出这类请求，不说明每次请求都会被允许。Skill 能教模型“先查证再建单”的流程，但不注册工具、也不授予权限，这条边界见[什么时候该让模型决定下一步](when-the-model-decides.md)。
 
@@ -80,7 +80,7 @@ grant 记录只保存描述和引用：`grantRef`、用户与租户、第三方�
 
 ### 两条令牌链不能互换，也不能透传
 
-本例有两条独立的授权链。读日志时，应用作为 MCP client 访问日志 MCP server，用的是向日志服务的授权服务器换来的 `T_mcp`。建单时，应用代表用户访问工单 API，用的是 grant `g-31` 下的 `T_issue`。两条链的 authorization server (授权服务器)、资源标识和 scope 都可能不同：
+同一资源可复用仍有效且 scope 足够的令牌。切换到工单 API 时，面向日志资源的令牌过不了工单 API 的受众校验。本例为此分别维护两条授权链，authorization server (授权服务器)、资源标识和 scope 都可能不同。
 
 | 调用 | 请求去向 | 随请求发送的令牌 | 资源服务器核验 | 应用核验 |
 |---|---|---|---|---|
@@ -99,7 +99,7 @@ grant 记录只保存描述和引用：`grantRef`、用户与租户、第三方�
 
 ### grant 怎样取得并绑定到本地用户？
 
-`g-31` 来自 OAuth 授权码流程，并用 PKCE (Proof Key for Code Exchange) 保护：应用在浏览器跳转之前就建立一笔一次性授权交易，授权码只在回调验证通过后兑换一次。
+授权码若泄露，PKCE (Proof Key for Code Exchange) 仍要求兑换方出示发起授权时保留的随机原值，详见[授权码登录：每一步防什么](../../engineering-foundations/services/sessions-and-browser-boundaries.md#授权码登录：每一步防什么)。RFC 9700 要求 public client (公开客户端)使用 PKCE，也建议 confidential client (机密客户端)使用。下图跟踪应用怎样验证回调、兑换授权码，再把 `g-31` 绑定到本地用户。
 
 **图 1：PKCE 交易、授权码兑换与 grant 绑定**
 
@@ -117,13 +117,13 @@ provider 发放了 refresh token (刷新令牌) 时才保存它，而且只交�
 
 ### 凭据只出现在哪里？
 
-access token 和 refresh token 不进入提示词、模型消息、事件流、普通日志、工具结果或检查点。`T_issue` 只出现在一处：经 TLS 保护的 HTTPS 请求里，HTTP `Authorization: Bearer <T_issue>` 请求头上，发往它所属的工单 API。
+access token 和 refresh token 不进入提示词、模型消息、事件流、普通日志、工具结果或检查点。发送业务请求时，应用只把 `T_issue` 放到发往工单 API 的 HTTPS `Authorization: Bearer <T_issue>` 请求头。
 
 日志可以记录用户与租户、资源、scope、草稿摘要、运行标识、审批编号、操作键和结果状态，但不能记录令牌字符串、refresh token，或能还原它们的 URL。
 
 ## 第四关：用户批准的是不是这一份草稿？
 
-高影响的写操作需要用户确认。确认的对象必须是这一份精确的动作草稿，而不是“允许这个模型操作工单”。这是审批绑定的核心规则：**批准只对它看过的那一份内容有效；内容、目标、证据或资格任一变化，原批准即失效。**
+若只保存“用户同意了”，用户就可能看见原标题，实际却发出了重生成的标题。应用保存待审版本，并把确认绑定到这份草稿。发送时凭绑定记录核对实际内容。
 
 ### 审批要让用户看到什么
 
@@ -151,13 +151,13 @@ access token 和 refresh token 不进入提示词、模型消息、事件流、�
 两条容易混淆的边界：用户授予写 scope 不等于批准了这张单；批准了这张单也不会给 grant 增加 scope。迟迟没有回复也不是同意，等待和超时怎样处理见[用户断线、取消或要回答一个问题时，同一次运行怎样继续](../runs/disconnect-cancel-and-user-input.md)。
 
 > [!info] 实例：Agents SDK 的审批暂停
-> OpenAI Agents SDK 的文档（2026-11-12 核对）展示了一种实现：运行在需要人工审批的工具调用处暂停，保存状态，获批后从同一运行继续。这只解决“暂停与继续”；审批绑定哪份内容、审批人有没有资格、当前权限是否仍有效，仍要由应用自己定义和检查。
+> 固定的建单流程可凭待审草稿接续。若工具循环在多处都可能等审批，还要记下停在哪次调用。OpenAI Agents SDK 在待审批的工具处暂停，应用把运行结果转成可序列化的 `RunState`，收到决定后从该状态续跑（文档核对于 2026-11-12）。应用仍负责核对获批内容、审批人和当前权限。
 
 ## 发送前为什么还要刷新凭据并复核？
 
 从用户批准到真正发送，中间可能隔了很久。access token 可能已经过期，用户的权限、草稿或取消状态也可能变了。所以第二到第四关在发送前要再过一遍，而且要针对即将发出的那一份内容。
 
-**按需刷新。** 应用在发送前根据 provider 给的到期信息决定是否刷新。RFC 9700 要求 public client (公共客户端) 的 refresh token 采用 sender constraint (发送方约束) 或 rotation (轮换)；采用轮换时，每次刷新都会签发新的 refresh token，旧的随之作废。因此刷新要以 grant 为单位串行进行，并在同一事务或可靠更新中替换秘密引用和版本号，否则两个并发刷新可能让新令牌被旧值覆盖；刷新锁与条件写回的通用做法见[调用、刷新与三种撤销](../../engineering-foundations/services/sessions-and-browser-boundaries.md#调用、刷新与三种撤销)。
+**按需刷新。** 应用在发送前根据 provider 给的到期信息决定是否刷新。RFC 9700 要求 public client 的 refresh token 采用 sender constraint (发送方约束) 或 rotation (轮换)。采用轮换时，每次刷新都会签发新的 refresh token，旧的随之作废。因此本例按 grant 串行刷新，并可靠地更新秘密引用与版本号，以防并发刷新让新令牌被旧值覆盖。通用做法见[调用、刷新与三种撤销](../../engineering-foundations/services/sessions-and-browser-boundaries.md#调用、刷新与三种撤销)。
 
 **刷新后复核。** 刷新成功只说明拿到了新令牌。应用仍要重新核对用户资格、grant、目标仓库、精确草稿的摘要、审批状态和是否取消，全部成立才进入发送。
 
@@ -198,10 +198,11 @@ scope 的名字只说明授予了哪类访问，具体含义要看 provider 的�
 > 授权原则于 2026-11-12 对照 RFC 与 provider 官方文档复核。令牌期限和撤销传播随 provider 而异；Google 的 OAuth 与 Calendar scope 只作 provider 特定的例子。
 >
 > - **授权码与 PKCE、多授权服务器的 mix-up 防护、令牌受众限制、refresh token 的发送方约束或轮换**（第三关“grant 怎样取得并绑定到本地用户”、“发送前为什么还要刷新凭据并复核”）。IETF，[RFC 9700: Best Current Practice for OAuth 2.0 Security](https://www.rfc-editor.org/rfc/rfc9700.html)，2025-01，§§2.1.1、4.4.2、4.10.2、4.14。受众限制是对当前服务的建议，不保证所有 provider 用相同的令牌格式实现。
+> - **PKCE 对授权码交易增加的校验、Bearer 令牌的请求位置**（“grant 怎样取得并绑定到本地用户？”“凭据只出现在哪里？”）。IETF，[RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.html)（2015-09）§§1、4，[RFC 6750](https://www.rfc-editor.org/rfc/rfc6750.html)（2012-10）§2.1。
 > - **授权响应中的 `iss` 参数及其校验**（第三关第 3 步）。IETF，[RFC 9207: OAuth 2.0 Authorization Server Issuer Identification](https://www.rfc-editor.org/rfc/rfc9207.html)，2022-03。
 > - **面向特定资源请求令牌的 `resource` 参数**（第三关“两条令牌链不能互换”）。IETF，[RFC 8707: Resource Indicators for OAuth 2.0](https://www.rfc-editor.org/rfc/rfc8707.html)，2020-02，§§2–3；是否支持由授权服务器决定。
 > - **MCP 资源的令牌受众与 `resource` 参数**（第三关的 `T_mcp` 一侧）。Model Context Protocol，[Authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)，2026-07-28 版，“Resource Parameter Implementation”。
 > - **Google 的 refresh token 获取、`invalid_grant` 与撤销**（“发送前为什么还要刷新凭据并复核”）。Google for Developers，[Using OAuth 2.0 for Web Server Applications](https://developers.google.com/identity/protocols/oauth2/web-server)，“Offline access”“Refreshing an access token”“Token revocation”。Google 特定行为，不外推到其他授权服务器。
 > - **Calendar scope 的读写范围**（“实例：scope 名字能说明什么”）。Google for Developers，[Choose Google Calendar API scopes](https://developers.google.com/workspace/calendar/api/auth)，确认 `calendar.events.readonly` 只读事件、`calendar.events` 可查看和编辑。
 > - **高影响动作的独立策略检查与人工批准、最小工具与最小权限**（第一关、第四关）。OWASP GenAI Security Project，[LLM03:2026 Excessive Agency](https://github.com/GenAI-Security-Project/GenAI-LLM-Top10/blob/main/2026/final/LLM03_ExcessiveAgency.md)，2026 final，“Prevention and Mitigation Strategies” §§1–9。
-> - **运行暂停等待审批、获批后从同一运行继续**（第四关的 Agents SDK 实例）。OpenAI，[Guardrails and human review](https://developers.openai.com/api/docs/guides/agents/guardrails-approvals)，Agents SDK 文档，“Pause for human review”“Approval lifecycle”，2026-11-12 核对。审批内容绑定、审批人资格和当前权限仍是应用契约。
+> - **运行暂停、可序列化的审批状态与续跑**（第四关的 Agents SDK 实例）。OpenAI，[Guardrails and human review](https://developers.openai.com/api/docs/guides/agents/guardrails-approvals)，2026-11-12 核对；[Agents SDK for Python: Human-in-the-loop](https://openai.github.io/openai-agents-python/human_in_the_loop/)，`needs_approval`、`RunState` 与恢复流程。

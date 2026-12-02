@@ -16,6 +16,8 @@ URL 的三段在这里分工明确：
 
 ## 路由器怎样匹配、加载和提交
 
+主线一在数据已经到手时，调用 `pushState()` 就能改地址，再重排列表。应用服务器若能直接按任一地址输出整页，也可以沿用普通链接。这里若先把地址改成 oldest，再让页面的 Effect 取数，等响应时地址与旧的 recent 行会暂时对不上。很快再切一次，还得手写请求取舍。数据路由把取数接到导航里，让一次请求和目标地址一起进入提交。页面仍要定义参数、接口与等待提示。
+
 一次客户端导航从“用户点了一个指向新 URL 的控件”开始，到“新 URL 和新数据一起成为当前页面”结束。中间是三步：
 
 1. **匹配**：路由器拿目标 URL 的 pathname 对照路由表，`/reports/42` 命中 `/reports/:reportId`，得到参数 `{ reportId: "42" }`。
@@ -66,13 +68,15 @@ URL 的三段在这里分工明确：
 
 ## 首次加载：HydrateFallback
 
-直接打开 `/reports/42?sort=recent#summary` 时，还没有任何已提交的 loader 数据，`useNavigation()` 也不描述这次初始读取。Data Mode 用路由对象上的 `HydrateFallback` 填这段空白。本例的 fallback 与正式页面渲染同样的 `<main>` 和 `<h1 id="summary">`，于是首次 URL 里的 `#summary` 在 loader 等待期间就有定位目标；之后的导航由 `useNavigation()` 提示，旧列表留在屏幕上。
+直接打开 `/reports/42?sort=recent#summary` 时，还没有已提交的 loader 数据，正式组件内的等待提示也还没有机会运行。可以在路由外放一个全站等待页，尤其是各页都显示同一份外壳时。若希望一开始就能定位到报表标题，通用等待页离实际路由太远。Data Mode 用该路由上的 `HydrateFallback` 提供初始外壳：要维护与正式页面一致的标题锚点，其他内容仍等 loader。之后的导航已有旧界面，可以继续用 `useNavigation()` 提示。
 
 ## 片段导航与滚动恢复
 
 fragment 不进 loader，但片段变化会不会重新运行 loader，有专门的规则。在 v8.5.1 中，如果 pathname 和 query 都不变，导航只是从无片段变为有片段，或把一个非空片段换成另一个非空片段，并且没有显式要求重验证（revalidation，重新运行 loader），路由器直接提交新位置，不运行 loader。**移除**已有片段（如从 `#rows` 回到无片段）不走这条快速路径，按默认规则重验证，本例会再读一次同一排序。query 变化默认会让相关 loader 重验证。
 
-`Link` 或 `navigate` 的 `defaultShouldRevalidate` 可以改变这个默认值；路由若定义了 `shouldRevalidate`，它收到默认值后作最终决定。调整这些规则时，要确认不会跳过真正影响结果的 `sort`。嵌套路由时，每个匹配路由各有自己的默认判定，不能从“只改了排序”推断其他 loader 都不会运行。
+默认重读在数据依赖 URL 时最稳妥。如果已确认某个上层 loader 只读报表标题，切换行排序时重取标题就是多余请求。可以通过 `Link` 或 `navigate` 的 `defaultShouldRevalidate` 传入不同的默认值，路由若定义了 `shouldRevalidate`，收到默认值后作最终决定。每个匹配路由各有自己的判定，跳过重读前要确认这些 loader 的真实依赖。
+
+浏览器能在历史遍历时恢复原文档上的位置。客户端导航复用一个文档，如果列表内容还在等就照旧坐标滚动，后来内容到齐时可能停错位置。可以在数据就绪后由路由器按历史项恢复窗口位置。
 
 根组件挂载 `<ScrollRestoration />` 后，它管理普通 GET 导航的窗口滚动：有保存位置就恢复；没有就尝试滚到目标 fragment 指向的元素；再没有就回到顶部。位置按每次 location 的 `key` 存在 `sessionStorage` 里，所以按 Back 能恢复之前在 recent 页面的滚动位置；若尚无保存位置，`#summary` 提供定位目标。它只管理窗口滚动，自定义滚动容器由应用自己负责。`preventScrollReset` 只阻止“无法恢复时回到顶部”，不关闭 Back/Forward 的位置恢复。
 
@@ -86,6 +90,8 @@ fragment 不进 loader，但片段变化会不会重新运行 loader，有专门
 第二层是“按身份认领结果”的一个实例：结果属于发起它的那次导航，导航已不是当前导航，结果就作废。这种模式在前端各层的共同原理见[异步结果按身份归属](server-state-and-optimistic-updates.md#异步结果按身份归属)。第一层只停得住客户端：请求若已抵达服务器，服务器可能继续处理，取消客户端读取也不能代替服务端写操作的幂等、权限或事务约束，见[取消与超时停得住什么](../javascript/cancellation-timeouts-and-concurrency.md)。
 
 ## loader 失败：路由错误边界与重验证
+
+组件内的请求可以就地捕获错误，用旧行和提示继续显示。loader 可能在页面组件挂载前就失败，此时组件里的提示用不上。将错误界面挂到路由段，路由提交失败状态时能保留上层页面，并在该段显示合适的说明。
 
 loader 抛出的状态数据或异常，交给最近匹配路由的 `ErrorBoundary`。它也接住该路由组件树里的渲染错误；按钮事件处理器或计时器里随后产生的 Promise 拒绝不归它管，要在触发处处理。各类错误该由哪一层接住，见 [React 错误边界](react-error-boundaries.md)。
 

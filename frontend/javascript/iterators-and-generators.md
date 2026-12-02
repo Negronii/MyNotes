@@ -1,10 +1,10 @@
 # 迭代器和生成器怎样按需产出值，提前退出时怎样清理？
 
-本章讲 JavaScript 的迭代协议怎样让消费者一项一项地取值，生成器怎样把取值进度保存在暂停的函数里，以及消费者提前退出时迭代器怎样得到清理机会。读者手上有[上一章的 `loadReport`](./promises-and-async-functions.md#三项请求一起等：loadReport) 交出的已校验权限 `canReadRows === true`，以及[取消一章](./cancellation-timeouts-and-concurrency.md)里 `AbortSignal` 能停住什么的结论。本章沿用主线一的报表页，用一个按游标分页的异步生成器读取报表 42 的行。
+报表页拿到[上一章的 `loadReport`](./promises-and-async-functions.md#三项请求一起等：loadReport) 交出的权限 `canReadRows === true` 后，可以读取报表 42 的明细。接下来的问题是怎样边读边追加，找到目标行或用户取消时就停止。[取消一章](./cancellation-timeouts-and-concurrency.md)已经说明 `AbortSignal` 能停住哪些工作。
 
 ## 报表行要按游标逐页读取
 
-行接口是分页的：每页返回若干行和下一页的 cursor (游标)，下一页的地址要等当前响应给出游标后才知道。页面希望逐行追加到列表 `ol#reports`，找到目标行或用户取消时就停止。
+行接口每页返回若干行和下一页的 cursor (游标)。如果报表不大、导出又要用完整结果，可以写循环取完各页，合成一个数组。搜索 April 行时，如果它已在第一页，先取完整报表就会白等下一页 `c2`，也会暂存额外的行。页面可以在分页循环里边取边追加到 `ol#reports`，找到 April 就退出。多个消费者复用同一个取数逻辑时，改用异步生成器把游标和页内进度留在生产者手里，消费者自行决定何时停。
 
 这里有两层“按需”。Fetch 和 `response.json()` 先取得并解析**一整页**；异步生成器再把这一页的行逐个交给消费者。消费循环追加完当前行才要下一项，当前页交付完毕生成器才请求下一页。所以它是按行、按页按需，不是逐字节读取响应体。因为下一页 URL 依赖上一页的游标，页与页只能顺序请求；如果接口事先给出独立页码，才可以改用[有界并发池](./cancellation-timeouts-and-concurrency.md#有界并发池：五页明细，同时最多两页)。
 
@@ -70,7 +70,7 @@ oneShot[Symbol.iterator]() === oneShot; // true
 
 ## 生成器把进度保存在暂停的函数体里
 
-手写迭代器要自己保存进度，像 `range` 里的 `current`。生成器把进度保存在暂停的函数体里，写起来更直接。
+像 `range` 这样只要记一个 `current`，手写 `next()` 就够了。如果每项输出后还要接收不同的输入，手写实现还得记住该走哪一个分支。生成器照样通过 `next()` 逐项交付，改由暂停的函数体保存当前位置和局部变量。得到的是一次性迭代器，需要重读时就创建新的实例。
 
 `function*` 声明 generator function (生成器函数)。调用它会创建生成器对象：参数绑定和默认参数表达式在调用时就处理，函数体要到第一次 `next()` 才开始执行。每次 `yield` 暂停函数体并产出一个值；之后调用 `next(value)` 恢复执行，暂停处的 `yield` 表达式求值为传入的 `value`。第一次 `next(value)` 时还没有暂停的 `yield` 接收，参数被忽略：
 
@@ -110,7 +110,7 @@ events; // ["参数初始化"]；函数体没进入过 try/finally
 
 ## yield* 委托与无限序列
 
-`yield*` 把一段迭代委托给另一个可迭代对象。委托期间，外部的 `next()` 转交给子迭代器的 `next()`；`throw()` 和 `return()` 能否转交，取决于子迭代器有没有实现这两个可选方法。子迭代器自然结束时，它最后结果里的 `value` 成为 `yield*` 表达式的值，外层从这里继续：
+只想把子序列里的值再产出一遍，写 `for...of` 再逐项 `yield` 即可。若还要把消费者传入的值传给子迭代器，或取得子生成器的返回值，就得另外实现转发。`yield*` 把一段迭代委托给另一个可迭代对象。委托期间，外部的 `next()` 转交给子迭代器的 `next()`。`throw()` 和 `return()` 能否转交，取决于子迭代器有没有实现这两个可选方法。子迭代器自然结束时，它最后结果里的 `value` 成为 `yield*` 表达式的值，外层从这里继续：
 
 ~~~javascript
 function* flatten(items) {
@@ -249,7 +249,7 @@ cleanup; // ["开始清理", "完成清理"]；必须显式再恢复才完成
 
 ## for await...of 怎样取值
 
-消费分页生成器要用 `for await...of`。它优先调用 `Symbol.asyncIterator`，等待 `next()` 返回的 Promise，再把结果里的 `value` 原样交给循环体。对象没有异步迭代方法时，它把同步迭代器包装成异步迭代器，包装器还会等待每项 `value` 中的 Promise 或 thenable。异步生成器在 `yield` 时也会先等待被产出的值。所以 `value` 本身是 Promise 时，三种来源表现不同：
+只取异步生成器的第一项，可以手动等待一次 `next()` 并在用完后关闭它。逐项处理时，手写循环要每次等待结果、检查 `done`，还得在提前退出时安排关闭。`for await...of` 把这些步骤接进循环。它优先调用 `Symbol.asyncIterator`，等待 `next()` 返回的 Promise，再把结果里的 `value` 原样交给循环体。对象只有同步迭代方法时，它会经异步包装器等待每项 `value`。纯同步值无需承担这层等待，可以继续用 `for...of`。异步生成器在 `yield` 时也会先等待被产出的值。所以 `value` 本身是 Promise 时，三种来源表现不同：
 
 ~~~javascript
 async function compareForAwaitValues() {
@@ -428,7 +428,7 @@ collected.then(values => console.log(JSON.stringify(values)));
 
 ## 历史：co 用生成器写异步流程
 
-在 async/await 标准化之前，`co` 等库用生成器表达异步流程：runner (执行器) 读到 `yield promise` 后等待它，成功时用 `next(value)` 把结果送回生成器，失败时用 `throw(error)` 在暂停处抛出。这正是前面 `next(value)` 和 `throw(e)` 两条规则的组合。了解这个模式有助于维护旧代码；现代 `async function` 有自己的 Promise 语义，不暴露生成器对象。
+在 async/await 标准化之前，可以用 `then` 串接请求，但多个步骤共享中间结果时，常要在回调之间传值。`co` 让中间值留在生成器函数体中，由额外的 runner (执行器)处理等待：它读到 `yield promise` 后等待，成功时用 `next(value)` 把结果送回生成器，失败时用 `throw(error)` 在暂停处抛出。维护旧代码时仍会见到这层运行库。支持原生 `async function` 的项目可直接用语言里的等待语义。
 
 ## appendReportRows 交给页面的契约
 
@@ -439,4 +439,5 @@ collected.then(values => console.log(JSON.stringify(values)));
 > - **“已启动的 Promise 数组”中组合器按输入位置收集。** [ECMAScript 2026 §27.2.4](https://tc39.es/ecma262/2026/#sec-properties-of-the-promise-constructor)，§27.2.4.1 `Promise.all`、§27.2.4.2 `Promise.allSettled`。
 > - **“游标分页的异步生成器”中的 HTTP 响应、正文读取与取消。** [Fetch Standard：Response](https://fetch.spec.whatwg.org/#response-class)、[Body mixin](https://fetch.spec.whatwg.org/#body-mixin)、[Main fetch](https://fetch.spec.whatwg.org/#main-fetch)、[Abort fetch](https://fetch.spec.whatwg.org/#abort-fetch)，Living Standard（最近更新 2026-10-19），核对日期 2026-11-12。HTTP 非成功状态仍是 Response；取消 Fetch 不撤回服务端已执行的副作用。
 > - **未处理拒绝的宿主报告。** [WHATWG HTML 8.1.4.7 Unhandled promise rejections](https://html.spec.whatwg.org/multipage/webappapis.html#unhandled-promise-rejections)，Living Standard（最近更新 2026-11-11），核对日期 2026-11-12。Node.js 等宿主有各自的报告机制。
+> - **异步控制流的历史用法。** [co v4 文档](https://github.com/tj/co#co-v4)。
 > - **运行核对。** 原稿在 Node.js v26.13.0 检查生成器启动/关闭、`yield*` 缺方法分支、异步关闭等待、异步生成器排队、原生异步迭代器与同步包装器的 Promise 值差异、拒绝处理和同步包装器关闭，并用 loopback 服务覆盖两页固定游标、坏结构、重复游标、目标行提前停止、Fetch 等待期中止和正文读取期中止（不代表真实网络时延）。本次在 Node.js v26.13.1 重跑 `conversation`、`sample`、`withCleanupYield`、`rowsWithCleanupYield`、`parent/child`、`yield*` 缺 `throw` 时先调用子 `return` 再抛 `TypeError`、`compareForAwaitValues`、`collectInInputOrder`、同步包装器拒绝时进入 `finally`、循环体错误优先于 `return()` 错误，结果与正文一致。

@@ -35,7 +35,7 @@
 
 ## 状态提升：放在共同使用者之上的最近一层
 
-排序 `sort` 同时决定两块界面：工具栏要标出选中的按钮，列表要按它排序。两个组件都需要同一份值，就把 state 放到它们最近的共同父组件 `ReportsPage`，由它持有并向下传：
+只有工具栏用到排序选中态时，局部 state 足够。这里列表也要根据同一个 `sort` 排行。如果各自保存一次，工具栏可以先切成 oldest，列表仍显示 May 在前。把 state 提到最近的共同父组件 `ReportsPage`，让两处用同一轮的值。代价是父级需要往下传值与更新入口：
 
 ~~~mermaid
 flowchart TD
@@ -201,7 +201,7 @@ flowchart TD
 
 ## 自定义 Hook 复用行为，不共享状态
 
-Context 让多个组件读**同一份**值。另一类需求是多个组件重复**同一种行为**，结果各自持有，例如都要监听窗口尺寸。这时写自定义 Hook：
+如果只有一个组件要监听窗口尺寸，直接写 Effect 就够了。筛选区和列表都要监听时，复制两份 setup 和 cleanup，改掉一处容易漏掉另一处。把这段行为抽成自定义 Hook，每个调用者仍各自获得状态和监听器：
 
 ~~~jsx
 import { useEffect, useState } from "react";
@@ -226,7 +226,7 @@ export function useWindowSize() {
 
 首次 render 返回 0×0，是因为 Effect 要等首次 commit 后才运行。服务端不运行 Effect，所以服务端渲染和客户端首轮 hydration 都看到同一个占位值，不会产生不匹配。
 
-如果确实想让很多组件订阅**同一个**外部数据源，就明确订阅它，而不是指望同一个自定义 Hook 自动共享。React 为此提供 `useSyncExternalStore`：传入订阅函数和读取快照的函数，React 保证所有订阅者在同一次 render 里读到一致的值。
+值由 React 自己管理时，提升 state 或用 Context 就能共享。若值来自 React 外的同一个数据源，像上例那样在各组件的 Effect 里维护副本，数据在 render 与订阅之间变化时，副本可能暂时落后。`useSyncExternalStore` 保留外部来源的所有权，让 React 在渲染时读取快照，并在提交非阻塞更新前确认它没变。接线要提供订阅和稳定的快照。是否复用底层监听器仍由 `subscribe` 决定。
 
 ~~~jsx
 import { useSyncExternalStore } from "react";
@@ -250,7 +250,7 @@ export function useWindowWidth() {
 
 两个较新的 API 有自己的规则：
 
-- **`use`** 可以在条件和循环里调用，用来读 Promise 或 Context；但它仍必须在组件或 Hook 里调用，不能放进 `try/catch`。读 Promise 时的等待与复用要求见[昂贵更新时，怎样让输入保持即时？](./urgent-and-deferred-updates.md)。`useContext` 等普通 Hook 仍遵守固定顺序。
+- **`use`**。每一轮都要读同一个 Context，顶层的 `useContext` 就足够。只有某个分支才读时，通常要先无条件读，或拆成独立子组件。React 19 的 `use` 允许在条件和循环里读 Context 或 Promise。调用位置仍须在组件或 Hook 里，并且不能放进 `try/catch`。读 Promise 时的等待与复用要求见[昂贵更新时，怎样让输入保持即时？](./urgent-and-deferred-updates.md)。
 - **`useEffectEvent`** 是普通 Hook，在顶层创建；返回的 Effect Event 只能由同一组件或 Hook 里的 Effect（或另一个 Effect Event）调用，不能传给子组件或当点击回调。自定义 Hook 可以接收调用方传入的普通回调，用 `useEffectEvent(callback)` 包装后交给自己的 Effect 调用，这样回调变化不会让 Effect 重建。它解决什么问题见[React 怎样把一次用户操作变成界面更新？](./react-update-model.md#长期回调怎样读到最新值)。
 
 > [!info] 版本：`use` 与 `useEffectEvent`
@@ -258,7 +258,7 @@ export function useWindowWidth() {
 
 ## ref 与窄命令式接口
 
-界面要随值变化时用 state。ref 持有不驱动界面的可变值，或者指向已提交的 DOM 节点。父组件偶尔需要让子组件做一个命令式动作（聚焦、滚动、播放），这时只暴露这个动作，不把内部节点整个交出去：
+界面要随值变化时用 state。ref 持有不驱动界面的可变值，也能指向已提交的 DOM 节点。父组件只为聚焦搜索框时，可以把 ref 转发给真实 input。可一旦改成复合搜索框，外部若依赖这个节点的类型和内部结构就得跟着改。若长期只需要聚焦，便只暴露 `focus()`，把 DOM 查询和处理留给搜索组件：
 
 ~~~tsx
 import { useImperativeHandle, useRef, type Ref } from "react";
@@ -289,7 +289,7 @@ export function ReportFocusControl() {
 输入节点始终由 `ReportSearchInput` 自己持有，父组件只能调用 `focus()`。调用者依赖的是子组件承诺的行为，子组件以后改内部结构也不影响它。
 
 > [!info] 版本差异：把 ref 传给函数组件
-> React 19 的函数组件可以把 `ref` 当普通 prop 接收；React 18 及更早要用 `forwardRef` 包装组件才能接收 ref。
+> React 18 及更早用 `forwardRef` 包装函数组件，才能接收调用方的 ref。需兼容这些版本的库仍可保留这层包装。React 19 让函数组件直接以 prop 接收 `ref`，少一层包装，原来的命令接口与节点归属照旧。
 
 ## children、render prop 与 HOC
 

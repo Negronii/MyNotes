@@ -256,7 +256,7 @@ DOM 查询返回的 `NodeList`、`HTMLCollection` 常用 `Array.from` 转成快�
 [undefined, 3, , 1].sort();               // [1, 3, undefined, <1 empty item>]
 ~~~
 
-自 ES2019 起规范要求排序稳定：比较结果相等的元素保持原有相对顺序，上一节的 `uniqueSorted` 就依赖这一点。ES2023 的 `toSorted` 用同样的规则，但返回副本、不改原数组。主线一的 `renderReports` 先写 `[...records]` 再 `sort`，正是为了不改 `records`；`toSorted` 一步做到：
+自 ES2019 起规范要求排序稳定：比较结果相等的元素保持原有相对顺序，前面的 `uniqueSorted` 就依赖这一点。数组只归当前调用者持有时，可以直接 `sort`。若排序后还要让其他调用者读原顺序，主线一的写法是先 `[...records]` 再 `sort`。漏掉复制时，其他调用者也会看见 April 被移到前面。ES2023 的 `toSorted` 把这两步合成一个返回新数组的操作，比较规则相同，行对象仍共享。旧运行时可保留显式复制。
 
 ~~~javascript
 const oldest = records.toSorted((a, b) => a.date.localeCompare(b.date));
@@ -269,9 +269,7 @@ oldest[0] === records[1];            // true：只是新顺序，行对象仍共
 
 ## 展平：flat 与旧写法的空位差异
 
-`flat(depth)` 返回展平后的新数组，默认展开一层；`flat(Infinity)` 不限层数，但不检测循环，只用于无环的嵌套数组，极深嵌套仍可能耗尽资源。它跳过被访问层级中的空位，也不展开 `Set` 等非数组可迭代对象。
-
-`flat` 出现之前，常用 `[].concat(...items)` 展平一层。它的空位结果分两步产生：外层展开走迭代器，把外层空位变成 `undefined`；`concat` 复制嵌套数组时又保留了里面的空位。
+只有一层、且输入很小的稠密数组，用 `[].concat(...items)` 就能拼接。输入像下例那样有空位或多层时，外层展开会把空位变成 `undefined`，`concat` 又会保留里面的空位，而且一次只展一层。`flat(depth)` 返回展平后的新数组，由调用者选层数，默认一层。它跳过被访问层级中的空位。它只展平数组，不处理 `Set`。`flat(Infinity)` 不检测循环，深度仍要受控。
 
 ~~~javascript
 const sparseNested = [, [, 1]];
@@ -394,7 +392,7 @@ new Set([first, retry]).size;               // 2：按对象身份
 
 常用操作是 `add`、`has`、`delete`、`clear` 和 `size`。`keys()` 与 `values()` 产出相同成员；`entries()` 为了和 `Map` 兼容，产出 `[value, value]`；`forEach` 的参数是 `(value, value, set)`。
 
-ECMAScript 2025 给 `Set` 加了集合运算：`union` (并)、`intersection` (交)、`difference` (差)、`symmetricDifference` (对称差)、`isSubsetOf`、`isSupersetOf`、`isDisjointFrom`。调用方法的对象（接收者）必须是真正的 `Set`；参数可以是 set-like object (类 Set 对象)，但必须提供三个成员：
+找出启用功能里当前可用的项，可以遍历启用集合，再用另一个集合的 `has` 过滤。单处求交很容易写，也能明确按哪一侧排序。交、差、包含关系遍布代码时，每处都要维护自己的循环、空集与提前返回规则。ECMAScript 2025 给 `Set` 加了集合运算：`union` (并)、`intersection` (交)、`difference` (差)、`symmetricDifference` (对称差)、`isSubsetOf`、`isSupersetOf`、`isDisjointFrom`。它们延续集合的成员语义。需要固定遍历顺序或兼容缺少 API 的运行时时，仍可手动写。接收者必须是真正的 `Set`。参数可以是 set-like object (类 Set 对象)，但必须提供三个成员：
 
 - `size`：转成数值后为 `NaN` 抛 `TypeError`，为负数抛 `RangeError`；
 - `has(value)`：判断成员，不可调用抛 `TypeError`；
@@ -460,7 +458,7 @@ Object.keys(orderedObject); // ["2", "10", "z"]
 > [!info] 版本
 > 本节以 Lodash 4.18.1（2026-04-01 发布）为准，示例在 npm 安装的 4.18.1 上复跑于 2026-11-26。
 
-前面的原生规则讲清后，Lodash 的数组方法可以按同样两个问题检查：返回新数组还是原数组，判等和空位按什么规则。
+只按日期排序，原生 `toSorted` 和一个比较函数就够了。若已有 Lodash，且表格要按多个字段分别指定升降序，`_.orderBy` 能让调用方直接给出字段和方向，省去逐个比较与处理平局的代码。使用前仍要核对返回值、判等、空位和构建依赖，尤其是从原生写法迁移时。
 
 `_.orderBy` 按指定字段和方向返回新数组，不改输入；`_.sortBy` 同样返回新数组，只按升序。和 `toSorted` 一样，新数组只是行引用的新顺序：
 

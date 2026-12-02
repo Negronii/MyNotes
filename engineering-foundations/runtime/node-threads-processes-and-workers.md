@@ -23,7 +23,7 @@ Node.js 进程里每个 JavaScript isolate (隔离环境) 都有自己的 JavaSc
 | `child_process.fork()` | 新的 Node.js 进程 | 父进程通过 IPC 消息收到结果 | 启动、内存和序列化成本；地址空间独立，但不是权限沙箱 |
 | `node:cluster` | 多个 Node.js 进程共同对外提供服务 | 各进程各自的事件循环 | 每个进程有自己的堆、缓存和连接池；按连接分配，不按请求 |
 
-libuv threadpool 和应用创建的 `worker_threads` 不是同一个池。Node.js v26.13.0 自带 libuv 1.52.1，这个线程池由同一进程内的所有事件循环共享，只执行特定 Node API 和 native addon 提交的工作，不执行任意 JavaScript。DNS 是常见的分界：`dns.lookup()` 用这个池，`dns.resolve()` 直接发异步 DNS 网络请求，不占池。反过来，`worker_threads` 也不是处理网络等待的捷径，网络等待用内置的异步 API 更合适。
+libuv threadpool 和应用创建的 `worker_threads` 不是同一个池。Node.js v26.13.0 自带 libuv 1.52.1，这个线程池由同一进程内的所有事件循环共享，只执行特定 Node API 和 native addon 提交的工作，不执行任意 JavaScript。`dns.lookup()` 沿用操作系统名字解析，占用同一池，多个慢查询可能推迟文件和压缩工作。只需要直接查询 DNS 记录时，`dns.resolve()` 用异步 DNS 网络请求，省下池线程，但不会使用系统的 `/etc/hosts` 映射。需要按系统规则连接本地服务时，保留 `lookup()`。
 
 按这张表，`job-demo-731` 的默认方案是：等数据库返回在主线程的事件循环上；收到的字节在主 isolate 里由驱动解析成报表行；内置 gzip 压缩和临时文件写入都在 libuv threadpool 里执行，完成回调回到主事件循环。
 
@@ -39,11 +39,11 @@ libuv threadpool 和应用创建的 `worker_threads` 不是同一个池。Node.j
 
 对照方案换掉了内置 gzip：自建的同步增量压缩器每处理一页都要占用超过主线程响应预算的 CPU 时间，所以放进 `worker_threads`。如果改回内置的异步 zlib，计算就回到 libuv threadpool，占用的是另一种共享资源。
 
-多个导出任务同时到达时，不能每来一个就新建一个 worker。应使用大小固定的 worker pool (工作线程池) 加有界等待队列；队列满时，由服务明确选择拒绝、等待，还是向上游施加背压。有界等待队列可以用环形缓冲区或头下标实现，避免 `shift()` 逐个搬移元素的成本，见[待处理的工作该用队列还是栈，各怎样实现？](../computation/queues-stacks-and-empty-states.md)；整条异步管线各段的容量怎样估算，见[一条异步管线能接多少工作，超出时在哪里拒绝？](../services/capacity-admission-and-backpressure.md)。
+偶尔运行一次计算时，按需新建 worker 管理简单。若多个导出同时到达，每个任务都新建线程和 isolate，启动开销会重复，资源数量也随入站任务增长。固定大小的 worker pool (工作线程池) 让完成的线程接续处理其他任务，代价是要调度、回收状态并限制等待队列；队列满时再拒绝或让上游减速。可用头下标或环形缓冲区避免队首删除搬动其余任务，见[队列的实现](../computation/queues-stacks-and-empty-states.md)。
 
 ## 主线程和 worker 之间怎样传数据？
 
-worker 有自己的 isolate 和普通堆，主线程里的普通对象不会因为同处一个地址空间就对它可见；但两者仍属同一个操作系统进程，共享进程的生命周期和身份。双方用 `postMessage()` 传数据，有三种方式：
+worker 有自己的 isolate 和普通堆，但仍与主线程共享进程的生命周期和身份。传一页小对象时，通过 `postMessage()` 复制让双方各自处理自己的数据，比较省事。每页换成大块独占字节时，复制会重复占用内存；若发送方用完就可放弃这块内存，则可以转移。确需两边反复访问同一字节区时，还可以显式共享，但要约定读写顺序。
 
 - 普通可克隆值经 structured clone (结构化克隆) 复制一份。发送 `Buffer` 时，接收方得到的是 `Uint8Array`，需要 Buffer API 时在接收侧再转换。
 - 把可转移的 `ArrayBuffer` 放进 transfer list (转移列表)，就把这块内存的所有权交给对方，发送方原来的视图随即不可用。转移的内存必须由本次任务独占，例如单独分配的 `new ArrayBuffer(n)`；不要转移池化 `Buffer`（Node 从共享内存池中切出的小 Buffer）的 `.buffer`，它通常不能转移，克隆时还可能把整个池一起复制。
@@ -152,7 +152,7 @@ worker 的故障边界也有限：worker 抛出未捕获的 JavaScript 错误时
 
 ## cluster 怎样分配连接，容量怎样按进程相乘？
 
-前面两种方式是把一段计算交出去；`cluster` 解决另一个问题：让多个 Node 进程一起对外提供服务。cluster 的 worker 是子进程，不是 `worker_threads`。
+一个 Node 进程就能处理很多等待 I/O 的连接。若 JavaScript 解析和响应组装已把该进程的一条主线程吃满，只加连接也不会增加 CPU 执行能力。cluster 保留同一个监听入口，把连接分给多个子进程，成本是多份堆、缓存和连接池。部署平台已经能按副本分流时，也可以让每个容器只运行一个 Node 进程，由外部路由负责分配。
 
 除 Windows 外，cluster 默认采用 round-robin (轮询)：primary (主进程) 在监听端口上接收新的 TCP 连接，再依次交给一个 worker；Windows 默认由各 worker 自行接受连接。分配单位是连接，不是 HTTP 请求：同一条持久连接上的多个请求都落到同一个进程。登录会话和缓存不会在 worker 之间共享，需要共享时用进程外存储或明确的通信协议。
 

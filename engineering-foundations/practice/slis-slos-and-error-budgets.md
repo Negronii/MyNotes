@@ -62,7 +62,7 @@
 两个确认分别采集，实际提交到采集之间的延迟可以不同。设实际提交间隔为 121 秒，受理确认晚了 10 秒，成功确认晚了 1 秒，观测到的间隔就是 `121 + 1 − 10 = 112` 秒。延迟关系反过来时，观测也可能高估。受理确认甚至可能比成功确认采集得更晚，本口径仍计为好事件。任务协议保证先提交受理，再提交成功。若要考核数据库两次提交的实际间隔，需要经过验证的权威提交时刻。
 
 > [!info] 实例：PostgreSQL 里哪个时间是提交时刻（PostgreSQL 18，核对于 2026-11-12）
-> 事务内写入的 `accepted_at`、`succeeded_at` 不能直接当提交时刻：`now()`（以及 `current_timestamp`）返回的是事务开始时间，`clock_timestamp()` 才随墙钟变化。开启 `track_commit_timestamp` 后可以用 `pg_xact_commit_timestamp` 查询事务的提交时间，但只对开启之后的事务有效，且这些信息会被 vacuum 清理；不能假设它已开启，也不能假设历史一直保留。
+> 事务内还可能在记下 `accepted_at` 或 `succeeded_at` 后等锁。`now()` 记的是事务开始时间，`clock_timestamp()` 记的是取值那一刻。若要按库内记录计量，可开启 `track_commit_timestamp`，按事务 ID 用 `pg_xact_commit_timestamp` 查询提交记录的时间。这个时间在 WAL 刷盘前取得。设置默认关闭，启用后的历史也会被清理，因此需要及时采集并关联事务 ID。若目标衡量调用方何时收到确认，就继续用确认口径。
 
 ## 成熟窗口：只数已经到期的 job
 
@@ -74,7 +74,7 @@
 - 期限未到的任务暂不进分母，但要同时观察其中最老任务已经等了多久。
 - 图中的“坏”只针对确认口径的 SLI：用时 121 秒推不出物理提交也晚了 1 秒；即使第二个任务事务内的 `succeeded_at` 写的是 11:59:59，也不改变本口径。
 
-窗口结果什么时候能发布：只有当 watermark (事件时间完整水位) 越过 `T`，即 `T` 之前的事件都已收齐，且到期的 job 已逐一与数据库核对后，才发布。任务是否存在仍以数据库中的 job 行为准。缺少受理确认、算不出期限时，把窗口标为“测量不完整”，发布门禁保持不放行；期限已确定、水位越过后仍没有成功确认，就计为坏。不能悄悄删掉缺遥测的任务，也不能用“它现在已经成功了”改写它当时是否按期完成。这套观测期限不改变任务本身的业务期限或租约约定。
+时钟到达 `T` 时，发生在 `T` 之前的成功确认还可能卡在采集链路上。等 watermark (事件时间完整水位) 能证明已收齐截至 `T` 的确认，再逐一与数据库核对到期任务。结论会晚于窗口结束。若确认与任务都在同一份权威记录里，窗口关闭后可以直接用一致查询结算。缺少受理确认、算不出期限时，标为“测量不完整”，门禁保持不放行。到期且已确认收齐数据时，仍找不到按时成功的记录就计为坏。
 
 ## 下载与通知各需要自己的 SLI
 
@@ -93,7 +93,9 @@ SLO 再进一步，就能算出 error budget (错误预算)。本例读取 SLO �
 - 允许的坏请求数是 `(1 − 0.995) × 10,000 = 50`。
 - 实际坏请求 60 个，超预算 10 个，即用掉了 `60 ÷ 50 = 120%` 的预算。
 
-错误预算用窗口里的坏事件数表示。burn rate (错误预算消耗率) 是实际坏事件率与 SLO 允许的坏事件率之比。本例为 `0.6% ÷ 0.5% = 1.2`，表示消耗比 SLO 允许的快。若请求量平稳、坏事件率维持在 0.6%，预计 30 天的预算会在第 `30 ÷ 1.2 = 25` 天用完。长期 SLO 告警可以按 burn rate 组合一长一短两个窗口。长窗口判断累计消耗是否达到告警线，短窗口确认消耗率当前仍高，让告警在缓解后尽快复位。窗口和门槛按服务的实际流量与恢复目标配置。
+直接对坏事件率设阈值，适合只看一条固定口径的路径。跨目标比较时，同样的 0.6% 对 99% 的 SLO 尚在预算内，对本例 99.5% 的 SLO 却会超支。burn rate (错误预算消耗率) 用各自容许的坏事件率做分母。这里 `0.6% ÷ 0.5% = 1.2`。若请求量平稳且坏事件率维持在 0.6%，预计 30 天的预算会在第 `30 ÷ 1.2 = 25` 天用完。
+
+短窗口里，一小阵错误就能抬高比率，累计损失却可能很少。长窗口里，故障已修复，旧错误还可能继续触发告警。Google SRE Workbook 把两者组合起来，例如一小时和五分钟的消耗率都超过同一阈值才告警。长窗判断累计消耗，短窗恢复后就能复位。代价是维护两组窗口和样本条件。若单窗的触发与复位已经满足值班需要，可以继续用单窗。
 
 ## 金丝雀门禁用分钟级窗口
 
@@ -127,5 +129,5 @@ SLO 再进一步，就能算出 error budget (错误预算)。本例读取 SLO �
 > [!info]- 来源
 > - **用户结果型 SLI、错误预算与 burn rate 告警**（“SLI、SLO、SLA 各是什么”“错误预算：长期目标允许多少坏事件”“金丝雀门禁用分钟级窗口”）：Google SRE Workbook，[Implementing SLOs](https://sre.google/workbook/implementing-slos/)、[Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/)（burn rate 定义与多窗口告警），核对于 2026-11-12。本章的 30 天、400 ms、99.5%、2 分钟与 10 分钟/100 个/99%/5 分钟是合成教学数字，不是该书的统一建议。
 > - **`202 Accepted` 的通用语义**（“受理 SLI：请求与 job 分开数”）：IETF，[RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.3) §15.3.3，核对于 2026-11-12；通用语义不承诺操作最终成功，“提交后才回 202”是本例更强的应用合同。
-> - **事务时间与提交时间**（PostgreSQL 实例 callout）：PostgreSQL 18，[Current Date/Time](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT)（`now()` 为事务开始时间，`clock_timestamp()` 随墙钟变化）、[System Information Functions](https://www.postgresql.org/docs/18/functions-info.html)（`pg_xact_commit_timestamp` 依赖 `track_commit_timestamp`，信息会被清理），核对于 2026-11-12。
+> - **事务时间与提交时间**（PostgreSQL 实例）：[Current Date/Time](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT)、[System Information Functions](https://www.postgresql.org/docs/18/functions-info.html)。PostgreSQL 18 的 `RecordTransactionCommit` 先取时间、生成提交 WAL，再按配置决定何时刷盘，见 [xact.c](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/access/transam/xact.c)。
 > - **job、outbox 与等待槽的受理合同、成功提交的原子性**（受理与完成 SLI 的计数依据）：本领域主线四的持久受理、条件领取与队列确认三章；数据库是任务状态的权威。

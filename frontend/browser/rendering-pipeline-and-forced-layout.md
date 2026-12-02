@@ -84,6 +84,8 @@ button svg { display: block; width: 16px; height: 16px; flex: none; }
 
 ### Chromium RenderingNG 实例
 
+如果每次滚动都从头生成整个视口的像素，简单静止页尚可承受。报表滚动一小段时，这会反复栅格化大部分没变的内容。Chromium 的这条管线把绘制项和影响它们的变换、裁剪、滚动等属性交给合成器，再按图块生成和复用像素。每个图块要维护失效与资源占用。下图用于说明这种复用的粒度，章节中的测量只核对几何和布局次数。
+
 按 Chromium RenderingNG 架构文档（核对于 2026-11-11）：
 
 1. **Pre-paint** 计算 transform、clip、effect、scroll 四类 property trees (属性树)，并标记失效的显示项或图块。

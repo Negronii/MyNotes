@@ -1,8 +1,10 @@
 # HNSW 怎样逐层找近邻，怎样知道搜索得够不够？
 
-[RAG 一章](rag-indexing-and-retrieval.md)的稠密检索要从大量向量里快速找出离查询最近的一批，精确比较每一个向量太慢，所以常用近似最近邻（Approximate Nearest Neighbor，ANN）索引。HNSW (Hierarchical Navigable Small World，分层可导航小世界)是其中最常见的一种。本章回答两个问题：HNSW 怎样建图、怎样沿图逐层找到近邻；它返回的结果离真正的最近邻差多少，怎样量出来。
+[RAG 一章](rag-indexing-and-retrieval.md#词法、稠密和混合检索各找得到什么)的稠密检索要在可见数据中找出离查询最近的 $k$ 个向量。逐一比较最直接，但每查一次一百万个 768 维向量，就要算 7.68 亿个坐标差。可见数据量小或必须取到精确结果时，仍可逐个比较。
 
-“搜得够不够”要分清两件事。一是搜索何时停：HNSW 的停止条件只说明当前候选里已经没有值得继续扩展的节点，它证明不了图里没有没探索到的捷径。二是结果有多完整：要在同一份数据、同一批查询上跑一次精确搜索作参照，量出 IndexRecall@k。
+要减少实际访问的向量数，可以用 approximate nearest neighbor (近似最近邻，ANN) 索引。HNSW (Hierarchical Navigable Small World，分层可导航小世界)保持同一距离度量，预先把向量连成分层图，让查询只探索部分节点。新增开销落在建图、维护和存储上，查询也可能漏掉真正的近邻。本章讲怎样建图、怎样搜索，以及怎样量出漏召回。
+
+“搜得够不够”有两个口径。单次查询按候选队列的状态决定何时停。要知道实际漏了多少，用同一批查询跑精确搜索，比较返回结果和精确前 $k$ 名的重合比例，这就是 IndexRecall@k。
 
 本章先按原论文的算法，在一个二维六点小图上手算插入和查询。这张图是为展示中间状态构造的，真实数据不会连出同样的边。之后再集中对照 PostgreSQL 向量扩展 pgvector 0.8.7 的实现，它和论文在选邻上限和剪枝选项上不完全相同。
 
@@ -27,7 +29,9 @@
 
 ## 节点怎样选层、怎样插入
 
-上面的图是直接给定的；真实索引里，图是一个个插入节点长出来的。每个新向量插入时，先随机抽一个最高层：
+单层近邻图也能沿边找近点，但从远处出发时，走一步就要检查沿途的邻居。HNSW 保留含全部节点的底层图，再用较少的点建高层，先定位大致区域，再回到底层细找。代价是多建多存几层边。原论文与单层对照观察到的加速幅度随维度和数据分布变化。
+
+上面的六点图是直接给定的，真实索引逐个插入向量。每次插入先随机抽一个最高层：
 
 $$
 \ell=\lfloor -\ln(U)\cdot m_L\rfloor,\qquad U\sim\text{Uniform}(0,1).
@@ -50,7 +54,7 @@ $m_L$ 是层级衰减参数。单个节点进入第 h 层及以上的概率是 $
 
 **收集候选。** L2 以 `ef=1` 搜索，`W={A}`，A 作为 L1 入口。L1 的宽搜索沿 `A—B—C` 找到 `W={B,C,A}`。这组 W 整个作为 L0 的入口，L0 搜索又发现 F，最终 `W={B,C,A,F}`。各点到 X 的距离是 B 0.4、C 2.4、A 2.6、F 约 3.437；D 约 3.945，比 F 更远，W 满 4 个后没有留下。
 
-**选邻。** 论文 Algorithm 4 的多样化规则不是简单取最近的 M 个：
+**选邻。** 直接取最近的 M 个点时，多个邻居可能都在一个方向。这里 B 和 C 都在 X 左边，若两条边都往左，就没有从 X 直接向右走到 A 的边。论文 Algorithm 4 仍按距离挑近点，但多算候选与已选邻居之间的距离，给其他方向留出边：
 
 > [!info] 多样化选邻规则
 > 按到新节点 X 的距离从近到远检查每个候选 c。只有当 c 到每个已选邻居 e 都满足 `d(c,e) > d(X,c)`（严格大于）时才接受 c；否则跳过。选满 M 个就停。
@@ -90,13 +94,13 @@ B 在 L1 的重筛以 B 为中心，候选按到 B 的距离排为 X 0.4、C 2�
 
 插入后 X 指向 A、B；A 指向 B、X；B 指向 X、C；C 仍指向 B。`A→B` 还在，`B→A` 已经没有了：图的结构由每个节点的出邻居列表决定，不要假设边永远双向。
 
-多样化选邻试图让边指向不同方向，保留跨区域导航的机会。它是构图策略，不是正确性证明；连边稀疏、数据分布变化或过滤条件很严时，查询仍可能错过近邻。
+原论文图 7 中，只连最近邻在聚簇数据上难以达到高召回，作者解释为搜索容易卡在簇边界。多样化选邻加上候选扩展改善了这组结果。直接取最近邻已能达到目标召回时，可以省去建图时的额外比较。
 
 ## 查询怎样在图上扩展候选
 
 查询从最高层的入口点开始。高层的贪心搜索只记住当前最近的一个节点：邻居比当前点更靠近查询就移过去，直到没有更近的邻居，再下沉一层。上层的目的只是迅速找到一个好的底层起点。
 
-到第 0 层后，搜索维护两个集合：
+假如一个距离为 2 的点要经过距离为 3 的邻居才能到达距离为 1 的点，贪心搜索就会停在距离为 2 的点。底层搜索会保留多个已发现的近点，有机会找到这样的绕行路径。保留得越多，通常就要算更多距离、检查更多边。搜索维护两个集合：
 
 - **候选队列 C**：按到查询的距离从近到远，取下一个要扩展的节点。
 - **结果集合 W**：最多放 `efSearch` 个已发现的最好节点。`efSearch` 是 W 的容量，不是 C 的容量。请求 top-k 时需要 `efSearch ≥ k`。
@@ -182,7 +186,7 @@ IndexRecall@k 只衡量近似结果和精确向量近邻有多一致，不衡量
 
 ### 实例：pgvector 0.8.7 与论文算法的差异
 
-以下按 pgvector 0.8.7 的 README 和源码整理，其他向量库和 pgvector 其他版本可能不同。
+同一批向量的底层选邻上限不同，建出的图就可能不同。下表按 pgvector 0.8.7 的 README 和源码对照论文参数。
 
 | 方面 | 论文算法（本章手算） | pgvector 0.8.7 |
 |---|---|---|
@@ -195,9 +199,11 @@ IndexRecall@k 只衡量近似结果和精确向量近邻有多一致，不衡量
 
 所以本章 `M=2`、不回填的手算用来解释论文机制，不能照搬成 pgvector 的逐步执行结果。
 
-**过滤。** README 举例：条件约命中 10% 的行、`ef_search=40` 时，平均只剩约 4 条符合条件的行（40 × 10%）。缓解办法有几种：过滤值只有少数几个离散值时，可以为每个值建部分索引；类别很多时，可以按过滤字段分区。pgvector 0.8.0 起支持 iterative scans (迭代扫描)，初次近似扫描后继续扫描，直到得到足够的行或达到扫描上限；`strict_order` 保持距离顺序，`relaxed_order` 允许结果略微乱序，换取更好的召回。SQL 条件筛选结果，但单独提供不了强租户隔离。
+**过滤。** 固定扫一批候选，条数和召回都达标就可以沿用。按 README 的示例估算，若候选的过滤命中比例也约为 10%，`ef_search=40` 平均只剩约 4 行（40 × 10%），要取十条就可能凑不满。pgvector 0.8.0 起支持 iterative scans (迭代扫描)，过滤条件保持不变，候选不足就继续搜，直到行数够用或达到上限。多扫会增加时延和工作量。`strict_order` 保持返回项的距离顺序，`relaxed_order` 允许略微乱序以争取召回。
 
-**删除。** README 提到先 `REINDEX INDEX CONCURRENTLY` 再 `VACUUM` 可以加快这类维护。迭代扫描有时能补足可见结果，但替代不了正确的删除维护。VACUUM 和重建描述的是 pgvector 的实现行为，不是所有 HNSW 服务的删除或擦除保证。
+若过滤后本来只剩少量行，可用过滤列索引挑出这些行，再精确算距离。过滤值少时也可为常用值建部分索引，类别多时可按过滤字段分区，代价是维护多份结构。
+
+**删除。** 平时用 `VACUUM` 清理死元组的索引项并修图。pgvector 的 README 建议，可先用 `REINDEX INDEX CONCURRENTLY` 缩短随后的 `VACUUM`。并发重建期间可继续写入，但有额外表扫描和资源开销，两步总耗时需实测。
 
 ## 怎样做一次可信的质量检查
 
@@ -213,8 +219,9 @@ IndexRecall@k 只衡量近似结果和精确向量近邻有多一致，不衡量
 HNSW 解决的是“从向量图里较快找到一批候选”，并附带一个可测量的近似程度 IndexRecall@k。文档版本是否当前、调用者是否有权查看、段落能否支持答案、引用是否准确，都不归它管。这些检查回到 RAG 流水线：索引召回之前确定权威版本和可见范围，重排和生成之前再核验权限（见[怎样从授权文档里找到回答依据？](rag-indexing-and-retrieval.md)），并把 IndexRecall@k、证据召回和主张支持率分开评估（见[回答写好后，怎样逐条核对证据，答错时又怎样找到坏掉的一环？](claim-verification-and-failure-localization.md)）。生成查询向量的请求还受[怎样让一次模型 API 调用在限额、失败和截止时间内有界？](../runs/bounded-model-api-calls.md)里的配额和截止时间约束。
 
 > [!info]- 来源
-> - **分层图、选层、插入、选邻、查询（“节点怎样选层、怎样插入”至“查询怎样在图上扩展候选”）。** Malkov & Yashunin, [“Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs,” arXiv v4](https://arxiv.org/pdf/1603.09320v4)，2018-08-14：§3、§4.1 与 Algorithms 1–5。Algorithm 1 是插入时跨层搜索并把上一层候选带往下层；Algorithm 2 是候选队列、结果集合和停止条件；Algorithm 4 是多样化选邻；Algorithm 5 是分层查询；§4.1 的 `mL=1/ln(M)` 与 `Mmax0=2M` 是论文评测中的参数建议，不是所有实现的保证。M=16、一百万节点的层级数字由本章按该公式计算。
+> - **逐个比较、分层图、选层、插入、选邻、查询（“节点怎样选层、怎样插入”至“查询怎样在图上扩展候选”）。** Malkov & Yashunin, [“Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs,” arXiv v4](https://arxiv.org/pdf/1603.09320v4)，2018-08-14：§1 的线性扫描、§3 Algorithms 1–5 及图 2、§4.1 图 3–5 的层级对照和图 7 的聚簇选邻对照。Algorithm 1 是插入时跨层搜索并把上一层候选带往下层；Algorithm 2 是候选队列、结果集合和停止条件；Algorithm 4 是多样化选邻；Algorithm 5 是分层查询。坐标比较量、M=16 时一百万节点的层级均为本章演算。
 > - **pgvector 参数、过滤与迭代扫描、删除维护（“实例：pgvector 0.8.7 与论文算法的差异”）。** pgvector [0.8.7 README：HNSW](https://github.com/pgvector/pgvector/blob/v0.8.7/README.md#hnsw) 与 [Filtering](https://github.com/pgvector/pgvector/blob/v0.8.7/README.md#filtering)，检查于 2026-11-12：默认值、10% / `ef_search=40` 约剩 4 行的示例、部分索引与分区、iterative scans 及其排序选项、`REINDEX INDEX CONCURRENTLY` 后 `VACUUM`。
 > - **pgvector 参数范围与连接容量（同上表）。** [hnsw.h 参数范围](https://github.com/pgvector/pgvector/blob/v0.8.7/src/hnsw.h#L53-L62)、[底层与上层连接容量](https://github.com/pgvector/pgvector/blob/v0.8.7/src/hnsw.h#L126-L130)、[建图候选数的组合约束](https://github.com/pgvector/pgvector/blob/v0.8.7/src/hnswbuild.c#L716-L719)。
 > - **pgvector 新节点选邻与回填（同上表）。** [新点按层容量选择邻居](https://github.com/pgvector/pgvector/blob/v0.8.7/src/hnswutils.c#L1322-L1357)、[回填被剪候选](https://github.com/pgvector/pgvector/blob/v0.8.7/src/hnswutils.c#L1154-L1156)。
 > - **pgvector 删除时的图修复（同上表）。** [hnswvacuum.c 删除维护](https://github.com/pgvector/pgvector/blob/v0.8.7/src/hnswvacuum.c#L779-L794)。
+> - **并发重建时的写入与额外资源成本（“删除”段）。** 2026-12-02 核对 Rebuilding Indexes Concurrently 小节。[PostgreSQL REINDEX](https://www.postgresql.org/docs/current/sql-reindex.html)

@@ -74,6 +74,8 @@ dictionary["[object Object]"]; // "retry object"：两条记录撞在同一个�
 
 继承不是拷贝：对象只保存自己的属性，继承来的成员每次读取都要重新查找。
 
+检查 `kind` 是否能沿链读到时，`in` 就够了。只认自有属性时，直接调 `record.hasOwnProperty(key)` 要求该方法可用，遇到同名数据键或无原型字典就会失败。兼容旧环境可以写 `Object.prototype.hasOwnProperty.call(record, key)`。支持 `Object.hasOwn(record, key)` 的运行时可以直接表达同一个检查。
+
 ~~~javascript
 const base = { kind: "report" };
 const record = Object.create(base); // record.[[Prototype]] 是 base
@@ -94,7 +96,7 @@ Object.getPrototypeOf(record) === base;  // true
 
 ## 访问器以最初的接收者为 this
 
-getter 定义在原型上时，调用它的 `this` 仍是最初被读取的那个对象（接收者），而不是原型。setter (设置器)同理。所以原型上的访问器能读写每个实例自己的状态：
+`name` 有独立的值时，直接存成数据属性即可。若它只用于公开 `_name`，在每个对象存两份名字就得保证每次改动同步。访问器让调用方照常读写 `name`，把实际存储留给 `_name`。getter 定义在原型上时，调用它的 `this` 仍是最初被读取的那个对象（接收者），setter (设置器)同理。所以原型上的访问器能读写每个实例自己的状态：
 
 ~~~javascript
 const profile = { _name: "John" };
@@ -125,7 +127,7 @@ setter 里那次 `this._name = value` 为什么新建了属性而没有改 `prof
 
 ## 实例状态放实例，共享方法放原型
 
-有了查找规则，就能回到报表服务。每个实例的前缀和处理器放在实例上；格式化函数只有一份，放在 `ReportService.prototype` 上。工厂函数 `makeReportHandler` 用 closure (闭包)给每个处理器保存标签和调用次数：
+报表服务各有前缀和计数，放在实例上合适。如果格式化规则在各实例间也不同，可以给各实例不同的方法。这里每次创建的 `format` 若做的是同一套拼接，就会为相同逻辑重复创建函数。把一份 `format` 放进 `ReportService.prototype`，仍从每次调用的 `this` 读取前缀。工厂函数 `makeReportHandler` 则用 closure (闭包)给每个处理器保存各自的标签和调用次数：
 
 ~~~javascript
 function makeReportHandler(tag) {
@@ -217,7 +219,7 @@ Object.hasOwn(User, "category");                            // true：静态属�
 
 ## 描述符的字段、默认值与切换
 
-查找只决定找到哪个属性；找到后直接取值还是执行代码，由描述符决定。
+查找只决定找到哪个属性。只要存一个可改的普通字段，字面量或赋值就够了。缓存中的标识符若需要禁止覆盖，普通赋值建出的字段仍可写。用 `Object.defineProperty` 可指定哪些操作被允许，同时要留意新建和修改已有属性时默认标记不同。
 
 | 字段 | 属于 | 作用 |
 |---|---|---|
@@ -297,7 +299,7 @@ Example.value();   // 1：构造函数体改写了函数对象自己的静态属
 
 ## 列举与复制属性：keys、entries、assign 与展开
 
-上面都是按单个键读写。批量处理属性时，先看 API 选中哪些属性：
+已知要读哪几个键时，逐个读取即可。要遍历一条记录的字段，直接用 `for...in` 还可能读到原型上可枚举的 `kind`，每次都要筛自有键。常用对象 API 把筛选规则放在方法里，可按是否需要值、Symbol 或不可枚举字段来选。
 
 - `Object.keys`、`Object.values`、`Object.entries` 选同一批属性：自有、可枚举、字符串键，不含 Symbol 键。`keys` 只列键；`values`、`entries` 要读值，可能触发 getter。
 - `for...in` 还会遍历继承来的可枚举字符串键，不适合遍历对象数据或数组。
@@ -321,7 +323,7 @@ Object.keys(keyOrder);
 
 `"2"` 和 `"10"` 是数组索引，按数值排在最前；其余三个键按创建顺序排列，`"4294967296"` 和 `"4294967295"` 虽然像数字，却超出了数组索引范围。
 
-复制属性有两种常用写法，都只复制一层：
+如果要把新设置写回现有对象，并让持有该对象的代码看到变化，可以赋值或用 `Object.assign`。需要保留原配置供其他调用方使用时，直接写目标就会改到它们持有的那份。对象展开把同一批键写进新对象，两种写法都只复制一层：
 
 - `Object.assign(target, ...sources)` 把各来源的自有可枚举属性（字符串键和 Symbol 键）赋值到已有的 `target` 上，修改并返回 `target`；后面的来源覆盖前面的。读取来源可能触发 getter，写入 `target` 走普通赋值，可能触发 setter。
 - 对象展开 `{ ...source }` 选同样的属性，但在新对象上直接定义数据属性，不写已有对象，也不触发 setter。
@@ -340,7 +342,7 @@ const spread = { ...{ retries: 2 }, ...{ retries: 4 } };
 
 ## 缺失属性：可选链、空值合并与解构默认值
 
-回到案例的零金额和空位。optional chaining (可选链)`?.` 只在左侧为 `null` 或 `undefined` 时短路，返回 `undefined`；`0`、`false`、空字符串不算缺失。它有两个边界：根变量未声明仍抛 `ReferenceError`；用括号截断链后，括号外的普通访问不受保护。
+回到案例的零金额和空位。直接读 `report.profile.name` 会因 `profile` 是 `null` 而抛错。只有一层缺失、或不同层要显示不同提示时，可以明写 `if`。多层都允许空值且用同一个回退时，每层都要重复检查。optional chaining (可选链)`?.` 把检查放到读取处，左侧为 `null` 或 `undefined` 时返回 `undefined`，其余值照常读取。根变量未声明仍抛 `ReferenceError`，括号截断链后也要重新检查括号外的访问。
 
 ~~~javascript
 report.profile?.name;   // undefined
@@ -360,7 +362,7 @@ user?.profile?.name;    // undefined
 // undeclaredUser?.name // ReferenceError：根标识符不存在
 ~~~
 
-只在值缺失时取默认值，用 nullish coalescing (空值合并)`??`；`||` 会把所有假值都换掉。`??` 与 `||` 或 `&&` 混用时必须加括号，否则是语法错误。
+若业务把所有假值都当成缺省，`||` 可以直接选默认值。报表金额 `0` 有意义，`|| 100` 却会把它读成 100。nullish coalescing (空值合并)`??` 只在 `null` 或 `undefined` 时回退。它与 `||` 或 `&&` 混用时必须加括号。
 
 ~~~javascript
 report.rows[0].amount ?? 100;  // 0：保留零金额
@@ -389,7 +391,7 @@ Object.hasOwn(rows, 1);      // false：索引 1 没有自有属性
 要区分“空位”和“存了 `undefined` 的元素”，不能只看读取结果：`Object.hasOwn` 只看自有索引，`in` 还会查原型链。空位在各数组方法里的表现，见[数组、Map、Set 和普通对象怎样选，空位和去重有哪些坑？](arrays-maps-and-sets.md#空位：没有元素、存了%20undefined%20与读出%20undefined)。
 
 > [!info] Lodash 实例：`_.get` 的默认值只对 `undefined` 生效（Lodash 4.18.1，2026-11-26 复跑）
-> `_.get(object, path, defaultValue)` 按路径读取深层属性，路径结果为 `undefined` 时才用默认值；接口明确返回的 `null` 会原样保留。这和解构默认值的规则一致，而与 `??` 不同：
+> 路径固定时用可选链即可。表格列配置若把路径写成字符串 `"owner.name"`，就需要逐段查找，`row[path]` 只会找名为 `"owner.name"` 的单个键。已有 Lodash 时可用 `_.get(object, path, defaultValue)`，仍须确认默认值何时生效：只有读到 `undefined` 才回退，明确返回的 `null` 原样保留。
 >
 > ~~~javascript
 > const missingOwner = { owner: {} };
@@ -404,7 +406,7 @@ Object.hasOwn(rows, 1);      // false：索引 1 没有自有属性
 
 ## 没有原型的字典与对象形状
 
-`Object.create(null)` 创建没有原型的对象，不继承 `Object.prototype` 上的 `toString`、`hasOwnProperty` 等属性，适合确实不想要继承键的字典：
+键是固定字段时，普通对象即可。若把未知字符串当字典键，直接查 `"toString" in bag` 会在普通空对象上返回真，调用方得每次用自有键检查。`Object.create(null)` 创建无原型的字典，查找只看自己的键。
 
 ~~~javascript
 const bag = Object.create(null);
@@ -415,11 +417,11 @@ bag.toString;        // undefined
 代价是不能直接调用这些常用方法，需要时用 `Object.hasOwn` 这类静态函数。去掉原型不改变键转换规则：`bag[123]` 和 `bag["123"]` 仍是同一个属性。
 
 > [!info] V8 实例：hidden class
-> V8 用 hidden class (隐藏类)记录对象的属性布局，并沿属性添加顺序做布局转换，以加快属性访问。这是引擎的实现选择，不是 ECMAScript 语义。只有性能测量确认瓶颈在属性访问时，才值得为了保持对象形状稳定而调整代码。
+> 如果每次读 `row.amount` 都在字典里查键，大量字段布局相同的行也会反复查找。V8 的快速属性用 hidden class (隐藏类)记录可复用的布局，使访问点能用已知位置取属性。属性频繁增删时，V8 也可转用适合动态修改的字典。JavaScript 的属性语义照旧，是否值得为形状稳定改代码，要以当前场景的测量为依据。
 
 ## 属性值拼进文本：带标签模板不会净化
 
-行数据最后常被拼进文本。template literal (模板字面量)把表达式的值插进字符串；tagged template (带标签模板)调用一个标签函数，把固定文本片段和各个表达式的值分开传给它：
+普通 template literal (模板字面量)足以把行数据拼成展示字符串。但拼好之后，格式化函数已经分不出哪些是固定文案，哪些是表达式产生的值。tagged template (带标签模板)改为调用标签函数，把文本片段和各个值分开传入。调用方仍可把值写在原来的位置，结果由标签函数决定。
 
 ~~~javascript
 function capture(strings, ...values) {
@@ -446,6 +448,7 @@ capture`label: ${untrusted}`;
 > - 描述符字段、`Object.defineProperty` 的默认值与切换规则（“描述符的字段、默认值与切换”）：[ECMAScript 2026 §20.1.2.4 Object.defineProperty](https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-object.defineproperty)、[§10.1.6.3 ValidateAndApplyPropertyDescriptor](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-validateandapplypropertydescriptor)。
 > - 赋值沿链判断 setter、可写数据属性或拒绝（“赋值的三种结局”）：[ECMAScript 2026 §10.1.9.1 OrdinarySet](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinaryset)、[§10.1.9.2 OrdinarySetWithOwnDescriptor](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinarysetwithowndescriptor)。
 > - `Object.keys`/`values`/`entries`、`Object.assign`、`Object.hasOwn` 的属性范围与普通对象键顺序（“列举与复制属性”）：[ECMAScript 2026 §20.1.2 Properties of the Object Constructor](https://tc39.es/ecma262/2026/multipage/fundamental-objects.html)（含 §20.1.2.14 Object.hasOwn、§20.1.2.19 Object.keys）、[§10.1.11.1 OrdinaryOwnPropertyKeys](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinaryownpropertykeys)。
+> - 自有属性检查的旧写法与引入静态函数的动机见 [TC39 Accessible `Object.prototype.hasOwnProperty` 提案](https://github.com/tc39/proposal-accessible-object-hasownproperty#motivation)。
 > - 可选链与空值合并的短路条件和优先级（“缺失属性”）：[ECMAScript 2026 §13.3.9 Optional Chains](https://tc39.es/ecma262/2026/multipage/ecmascript-language-expressions.html#sec-optional-chains)、[§13.13 Binary Logical Operators](https://tc39.es/ecma262/2026/multipage/ecmascript-language-expressions.html#sec-binary-logical-operators)；解构默认值、剩余项与迭代读取：[§14.3.3 Destructuring Binding Patterns](https://tc39.es/ecma262/2026/multipage/ecmascript-language-statements-and-declarations.html#sec-destructuring-binding-patterns)、[§23.1.3.38 Array.prototype.values](https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-array.prototype.values)，访问于 2026-11-12。
 > - Lodash `_.get` 只在结果为 `undefined` 时采用默认值（Lodash 实例 callout）：[Lodash 4.18.1 API 文档 `_.get`](https://github.com/lodash/lodash/blob/4.18.1/doc/README.md)，原稿核验 2026-11-12；本轮用 npm 上的 lodash 4.18.1 复跑，2026-11-26。
 > - V8 hidden class 与属性访问优化（V8 实例 callout）：[V8 blog — Fast properties in V8](https://v8.dev/blog/fast-properties)。

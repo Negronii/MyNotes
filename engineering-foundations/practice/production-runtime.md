@@ -25,8 +25,10 @@ API 与 worker 用同一个 `d-new` 摘要、不同的启动命令运行，不�
 
 报表服务的选择是：API 要持续接收读请求，worker 常驻等待队列并在停止时完成当前 attempt 或安全交还投递，所以 API、relay 和 worker 作为三个可独立扩缩容的托管容器服务运行，各自配置并发、容量、网络和身份。relay 单独控制，避免把它错误地包进 API 的健康状态或 worker 的暂停开关。只有导出能拆成明确有界的事件步骤，且平台的触发、重试、最长时长和连接约束都合适时，才把计算阶段拆成函数。
 
-> [!info]- 实例：AWS Lambda 的三种模式时长不同（核对于 2026-11-12）
-> AWS Lambda 文档区分默认函数调用、Lambda Managed Instances 和 durable functions (持久函数)：默认单次调用最长 15 分钟；Managed Instances 的异步或事件源映射调用可到 90 分钟；持久函数用检查点跨多次调用，异步执行最长可到一年。三者的状态、并发和恢复语义不同，不能用“函数最长多久”一句话概括。默认执行环境可能复用全局对象和 `/tmp`，可以做可丢弃的缓存或连接复用；但环境会被回收，不能当跨调用的持久数据，未完成的后台回调也不能指望以后继续执行。重复事件要求处理幂等。
+> [!info]- 实例：AWS Lambda 的单次调用与持久执行时限（核对于 2026-12-02）
+> 连续运行 20 分钟的导出，在原来 15 分钟的上限下要拆成多次调用，或换运行时。AWS 于 2026 年 11 月 19 日把按需 Lambda Event Functions 的单次上限提高到 30 分钟。同步、异步和受支持的事件源映射可一次跑完这样的任务，仍要配置函数超时，并确认入口和调用方的等待期限。Amazon MQ、DocumentDB 和此前创建且未用预置模式的 Kafka 事件源映射仍限 14 分钟。
+>
+> Lambda Managed Instances 的同步调用也可到 30 分钟，异步和受支持的事件源映射可到 90 分钟。若工作中间要等很久，延长调用仍会占着执行环境，重启也可能丢进度。durable functions (持久函数) 用检查点跨多次调用推进，异步执行总时长可达一年，各次调用仍受原有上限约束。应用要定义可恢复步骤和幂等副作用。普通函数即使复用了全局对象和 `/tmp`，跨调用的进度也应写入持久状态。
 
 ## 托管平台管什么，应用仍负责什么
 
@@ -43,7 +45,7 @@ API 与 worker 用同一个 `d-new` 摘要、不同的启动命令运行，不�
 
 ## 平台怎样判断进程可以接流量
 
-平台对一个进程要回答三个不同的问题，各用一种探针：
+只看进程是否存在，可以发现进程退出，发现不了端口无响应。若再只用一个 HTTP 探针控制重启和摘流，慢启动和依赖瞬时故障都会被当成进程卡死。平台把启动、重启和流量决策拆开，应用要为不同失败选择正确的信号。启动很快的简单服务可以省去额外的 startup probe。
 
 - **启动完成了吗？** startup probe (启动探针)。慢启动的进程在它成功之前不该被当成“卡死”。
 - **还活着吗？** liveness probe (存活探针)。进程卡死、无法自愈时，重启它。
@@ -90,7 +92,7 @@ liveness 不要依赖每个短暂的下游故障。数据库抖动一下，所�
 平台给的宽限期必须覆盖停止领取、排空、提交或归还、清理全部步骤。反过来说，进程自己的内部 deadline 加上实测的清理余量，必须落在平台的强杀时刻之前。主线二的关停回放用 1 秒内部 deadline 演示分支，在 Fargate 默认 30 秒的宽限期里有足够余量；换到下面 PM2 的默认值，就要重新核对。外部的强杀只是让进程消失，不能替代持久任务的恢复和未知副作用的对账。
 
 > [!info] 实例：PM2 的停止信号与截止时间（核对于 2026-11-12）
-> PM2 是 Node.js 常用的进程管理器，可以显式指定实例数（如 `pm2 start app.js --name api -i 2`），用 `pm2 list` 或 `pm2 monit` 查看，用 `pm2 reload api` 发起集群重载；reload 超时后会退回普通 restart。在支持 POSIX 信号的平台上，PM2 在 stop、restart 和 reload 时默认先发 `SIGINT`（可用 `PM2_KILL_SIGNAL` 改成别的信号），`kill_timeout` 默认 1600 ms，到期后发 `SIGKILL`。应用要处理部署环境实际发来的那个信号，并让自己的排空 deadline 加清理余量小于 `kill_timeout`，或者相应调大它。
+> 在终端直接运行 `node app.js` 便于本地调试。主机上若要维护多个实例和逐个重载，手工停止和拉起容易中断服务。PM2 可以指定实例数（如 `pm2 start app.js --name api -i 2`），用 `pm2 list` 或 `pm2 monit` 查看，用 `pm2 reload api` 发起集群重载。reload 超时后会退回普通 restart。PM2 多了一层进程管理，应用要接住实际的停止信号。在支持 POSIX 信号的平台上，PM2 默认先发 `SIGINT`（可用 `PM2_KILL_SIGNAL` 修改），`kill_timeout` 默认 1600 ms，到期发 `SIGKILL`。排空 deadline 加清理余量要小于该值。
 
 ## 网络可达、工作负载身份、用户授权三层不可互替
 
@@ -149,7 +151,7 @@ worker 的一条规则值得单独说：队列消息只带 job ID，worker 读�
 
 ## 预签名下载 URL 是持有者凭据
 
-导出结果的下载走另一条路径。只有任务结果和对象引用已持久、API 已按当前用户授权，API 才签发一个短期 URL；浏览器随后直接向对象存储请求，不经过 API 的数据路径。
+API 可以在每次下载时重新授权，从存储读取文件再流给浏览器。文件大或下载时间长时，API 要为每个下载保留连接并转发全部字节。预签名 URL 保留首次授权，把文件传输交给对象存储。只有任务结果和对象引用已持久、API 已按当前用户授权，才签发短期 URL。这样省掉 API 转发，但同一 URL 有效期间可被重复使用。若要求每次下载都实时检查用户权限，继续通过应用代理即可。
 
 ![应用请求经可选 CDN 与负载均衡器到达私有 API；签名下载是另一条 HTTPS 路径，浏览器直达对象存储端点，端点可达与对象策略放行都要成立。](resources/runtime-network-and-identities.svg)
 
@@ -184,7 +186,7 @@ worker 的一条规则值得单独说：队列消息只带 job ID，worker 读�
 到这里，`d-new` 的每个角色都有了明确的运行形态、探针、停止顺序、网络身份和凭据，平台能启动、探测和替换它们。但平台说“就绪”、组件信号全绿，都还没有回答用户关心的事：`user-17` 能否在 400 ms 内读到报表，导出能否按时完成。下一章先把这些用户结果定义成可计数的 SLI，再决定还能不能放量：见 [SLI、SLO 与错误预算](slis-slos-and-error-budgets.md)。
 
 > [!info]- 来源
-> - **函数服务的时长、重试与环境复用**（Lambda 实例 callout）：AWS Lambda，[Designing Lambda applications](https://docs.aws.amazon.com/lambda/latest/dg/concepts-application-design.html) §“Build for on-demand data instead of batches”、[Lambda execution environment lifecycle](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html) §“Invoke phase”，核对于 2026-11-12；只适用于所列 Lambda 模式。
+> - **Lambda 的单次调用与持久执行时限**：[AWS Compute Blog, Announcing 30-minute timeout for on-demand AWS Lambda Event Functions](https://aws.amazon.com/blogs/compute/announcing-30-minute-timeout-for-on-demand-aws-lambda-event-functions/)，2026-11-19，Table 1 和 Kafka 映射例外；[Configure Lambda Event Function timeout](https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html) 说明调用方等待期限及其他映射限制；环境复用见 [Lambda execution environment lifecycle](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html) 的 “Invoke phase”。核对于 2026-12-02。
 > - **探针语义与 EndpointSlice 条件**（“平台怎样判断进程可以接流量”）：Kubernetes v1.37 文档，[Liveness, Readiness, and Startup Probes](https://kubernetes.io/docs/concepts/workloads/pods/probes/)、[EndpointSlice conditions](https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/#conditions)、[Deployment API](https://kubernetes.io/docs/reference/kubernetes-api/apps/deployment-v1/)，核对于 2026-11-12。探针文档正文说 EndpointSlice 控制器“移除”Pod IP；v1.37.1 控制器的 [`podToEndpoint`](https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/endpointslice/utils.go#L33-L53) 实际保留地址并写入 `ready: false`，本章按 API 对象行为描述。
 > - **Pod 终止与摘流并发**（Kubernetes 停止顺序实例）：Kubernetes v1.37，[Pod Lifecycle](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/)、[EndpointSlice conditions](https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/#conditions)，核对于 2026-11-12；删除 Pod 时 EndpointSlice 更新与 kubelet 本地终止同时开始，全部端点终止时可路由到 `serving && terminating` 端点。
 > - **ECS 停止顺序与超时**（ECS 停止顺序实例）：AWS，[ECS task lifecycle](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-lifecycle-explanation.html)（配置目标组时 DEACTIVATING 先注销）、[ContainerDefinition API](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ContainerDefinition.html)（`stopTimeout`；Fargate 默认 30 秒、最大 120 秒；EC2 上 agent 默认），核对于 2026-11-12。

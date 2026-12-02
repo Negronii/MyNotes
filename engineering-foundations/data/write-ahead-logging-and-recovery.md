@@ -15,7 +15,9 @@
 3. 提交所需的 WAL 持久化之后，服务端才确认提交成功。
 4. 数据页可以在提交之前或之后写回，唯一的要求是：写回某页之前，与它相关的 WAL 已经持久。
 
-日志是顺序追加的，持久化一段连续日志比写回散落的数据页便宜；并发的小事务还可以共用一次 WAL 刷盘，即 group commit (组提交)。
+WAL 顺序追加，一次写入可以覆盖一段连续日志。如果三笔并发事务还是各自刷盘，就要等三次刷盘。group commit (组提交) 让它们共用一次刷盘。只要这次刷盘覆盖三笔的提交记录，每笔就都能确认成功。
+
+PostgreSQL 默认不为凑批主动等待，前一次刷盘期间也可能积累下一批提交。启用 `fsync` 且其他会话的活动事务数达到 `commit_siblings` 门槛时，`commit_delay` 可以让发起刷盘的进程先等一会儿，给其他事务加入这一批的机会。提交稀疏或对延迟敏感时，可以保留默认的 `commit_delay = 0`。
 
 ![同步提交先持久化所需 WAL，数据页可在提交前后独立写回](resources/d4-postgresql-wal-commit.svg)
 
@@ -51,7 +53,7 @@
 
 ## 恢复到过去某个时点还需要什么？
 
-WAL 不是 point-in-time recovery (时间点恢复，PITR) 的全部材料。要把库恢复到过去某一时刻，需要：
+定时做完整备份，能直接恢复到备份时刻。若每天零点备份，下午两点误删数据，只有这份备份就要连同当天正确的写入一起放弃。需要恢复到误删前时，point-in-time recovery (时间点恢复，PITR) 保留基础备份，再用连续日志补上目标时点之前的提交。只要求恢复到备份点时，定期备份便少了持续归档和回放的负担。PITR 需要：
 
 1. 一份适用的 base backup (基础备份)；
 2. 从这份备份的起点到目标时刻**连续、完整**的 WAL 归档。
@@ -59,10 +61,10 @@ WAL 不是 point-in-time recovery (时间点恢复，PITR) 的全部材料。要
 中间缺了一段 WAL，就不能从这份备份跨过缺口恢复到之后的时刻。缺口之后若另有一份适用的基础备份，就从那份备份开始一个新的可恢复范围。
 
 > [!info] 实例：其他引擎各有自己的日志
-> SQLite 有自己的回滚日志和 WAL 模式及其配置，不能把 PostgreSQL 的文件布局和恢复步骤直接套用。MySQL InnoDB 用 redo、undo 和 binlog 三种日志协作，崩溃时按 binlog 里的事务标识决定提交或回滚，见[InnoDB 怎样用索引记录、旧版本和日志处理同一笔库存事务？](mysql-innodb-locks-and-logs.md)。
+> SQLite 默认的回滚日志保存修改前的页面，写方更新数据库文件时要等读方让出读锁。SQLite 的 WAL 模式改为追加新内容，让已有的读事务继续读取自己的快照；它还要管理 WAL 的检查点，参与进程也必须在同一台主机上。轻量的单进程访问可继续用回滚日志。MySQL InnoDB 用 redo、undo 和 binlog 三种日志协作，崩溃时按 binlog 里的事务标识决定提交或回滚，见[InnoDB 怎样用索引记录、旧版本和日志处理同一笔库存事务？](mysql-innodb-locks-and-logs.md)。
 
 > [!info]- 课程背景：ARIES 怎样确定重做和撤销的范围
-> ARIES 是经典的 WAL 恢复算法，分三个阶段：
+> 若只在提交时同步写页，并保证未提交的脏页不被其他操作写回，恢复时要处理的未落盘修改更少，运行时却要等分散的页面写回，并为未提交修改腾出内存。ARIES 允许未提交的脏页提前写回，也允许提交后再写页，因此恢复时既要补回已提交却未写盘的修改，也要撤销未完成的事务。它用 WAL 和检查点来界定范围，分三个阶段：
 > - **analysis (分析)**：建立 dirty page table (脏页表)，记录崩溃时可能未写回的脏页。每页的 recLSN 是该页自上次干净以来可能需要 REDO (重做) 的最早日志位置；所有页中最小的 recLSN 就是 REDO 的起点。注意它是重做的起点，不是分析阶段要扫描的最早日志位置。
 > - **redo**：从起点开始 repeat history (重演历史)，把所有记录过的修改重做一遍，包括未提交事务的修改。
 > - **undo**：撤销崩溃时未完成的 loser 事务。
@@ -82,3 +84,4 @@ WAL 不是 point-in-time recovery (时间点恢复，PITR) 的全部材料。要
 > - **行版本可见性取决于事务提交状态**（“崩溃后……”）：[PostgreSQL 18, Introduction to MVCC](https://www.postgresql.org/docs/18/mvcc-intro.html)，§13.1，核对于 2026-11-12。
 > - **SQLite 的独立事务与 WAL 机制**（实例）：[SQLite Transactions](https://www.sqlite.org/lang_transaction.html)；[Write-Ahead Logging](https://www.sqlite.org/wal.html)，核对于 2026-11-12。
 > - **ARIES 的分析、重做、撤销与 recLSN**（课程背景）：[Mohan et al., ARIES: A Transaction Recovery Method Supporting Fine-Granularity Locking and Partial Rollbacks Using Write-Ahead Logging](https://research.ibm.com/publications/aries-a-transaction-recovery-method-supporting-fine-granularity-locking-and-partial-rollbacks-using-write-ahead-logging)，ACM TODS 1992。
+> - **提交刷页与禁止提前写回的代价**（ARIES 的缓冲策略背景）：[UC Berkeley CS186, Recovery](https://cs186berkeley.net/notes/note14/)，Force/No Force 与 Steal/No-Steal。

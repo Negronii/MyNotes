@@ -1,6 +1,6 @@
 # Claude Code、Codex、Devin 和 Cursor 怎样恢复同一条任务事实？
 
-编码 agent 的会话很长，迟早要压缩上下文，或者在中断后恢复。四个常见产品都提供了压缩、恢复会话和记忆文件的入口，但公开程度和做法各不相同。本章拿同一条任务事实去对照它们：压缩或恢复之后，这条事实还在哪里，怎样才能可靠地找回来。结论是：会话历史、摘要和记忆只能当作线索，任务事实仍要按本轮授权和当前版本，从权威记录重建。
+短会话中断后，恢复时可以直接带回相关历史。长会话压缩后，原始记录虽然还在，模型却可能只看到“测试失败”，找不到断言里的实际状态码。本章用同一条记录对照 Claude Code、Codex、Devin 和 Cursor，看看各自怎样恢复会话、缩减输入和找回遗漏。
 
 本章是[每次调用的上下文预算该怎样分配，哪些状态必须留在应用里？](context-budget-and-state-layers.md)的支线，沿用那一章的规则：摘要有损、服务端会话只改变传输方式、权威状态留在应用里。产品内容依据公开文档，核对于 2026-11-25，Claude Code 会话入口于 2026-11-26 复核；产品会更新，使用前按当前版本再查。
 
@@ -19,7 +19,7 @@
 
 ## 四个产品的比较维度
 
-先把可比较的维度列出来。“公开算法”指公开资料是否说明了摘要保留什么、怎样重建上下文：
+公开文档和源码能核对各入口保存和读取什么。四家缺少同任务、同模型、同预算的恢复质量对照。
 
 | 维度 | Claude Code / Claude API | Codex CLI / Responses API | Devin CLI / Cloud | Cursor Agent CLI / Cloud |
 |---|---|---|---|---|
@@ -30,37 +30,35 @@
 | 服务端状态 | API：context editing、beta compaction、beta Message Threads | Conversations API、`POST /responses/compact` | 托管云会话 | Cloud Agent |
 | 公开算法 | 部分：说明了两种改写方式和重新注入，未给摘要保留规则 | 开源，可在固定源码 tag 中读到实现 | 未说明 `/compact` 算法与云会话重建方式 | 未说明摘要保留、历史搜索排序与云端重建细节 |
 
-表里没有一行能回答“恢复后 `400 → 200` 一定还在、而且仍然有效”。下面逐个产品说明这些入口做了什么。
-
 ## Claude Code 与 Claude API
 
-Claude Code 把会话持续保存到本地 transcript 文件，可以用 `claude --continue` 打开当前目录最近的会话，用 `claude --resume` 按名称、会话 ID 或 transcript 路径恢复，在会话内用 `/resume` 切换。
+Claude Code 把会话保存到本地 transcript (会话记录)。用 `claude --continue` 打开当前目录最近的会话，用 `claude --resume` 按名称、会话 ID 或记录路径恢复，或在会话内用 `/resume` 切换。
 
-上下文改写有两种：清理较早的工具结果，和 compaction (压缩)。运行 `/compact` 时，较早的对话被压成摘要；项目根目录的 `CLAUDE.md` 会在压缩后由 Claude Code 从磁盘重新读取并注入。启用 auto memory 后，会话开始时载入 `MEMORY.md` 的索引部分，之后按需用标准文件工具读取相关主题文件。
+如果主要是旧工具输出占窗口，先清理较早的工具结果就能保留其他对话。若对话也太长，`/compact` 会把较早的对话压成摘要，并重新读入项目根目录的 `CLAUDE.md`。两类改写都可能触发前缀缓存重建。稳定命令可直接写进项目指引。需要复用会话中积累的经验时，auto memory (自动记忆) 启用后会在会话开始时载入 `MEMORY.md` 的索引部分，再按需读主题文件。
 
 在 API 一侧：
 
-- Messages API 的 context editing 在请求进入模型前清理较早的工具结果。被清掉的 `c1` 结果要靠应用保留的原记录，按当前权限重新取回。
-- 保留近期轮次的 beta compaction 把旧轮次压成摘要块，再接上选定的近期轮次。
+- Messages API 的 context editing 在请求进入模型前把选中的旧工具结果替换为占位文字。被清掉的 `c1` 结果要靠应用保留的原记录，按当前权限重新取回。
+- 要留住近期的工具往返，应用可用 beta compaction 只压缩切点前的完整轮次，再把保留的轮次原样接在摘要之后。切点怎样选，见[给下一次工具往返和模型输出留空间](context-budget-and-state-layers.md#给下一次工具往返和模型输出留空间)。
 - beta Message Threads 在服务端短期保存对话；它的期限和续接规则见上下文预算一章的[服务端 thread 实例](context-budget-and-state-layers.md#服务端%20thread%20只改变传输方式)。
 
 对 `c1` 来说，`CLAUDE.md` 能稳定带回的是项目指引，不是这次运行的观察；摘要是否保留了 `400 → 200`，公开资料没有保证。
 
 ## Codex CLI 与 Responses API
 
-Codex CLI 用 `/compact` 触发摘要，用 `/resume` 或 `codex resume` 载入保存的聊天。`AGENTS.md` 等项目文件承载稳定指引。本地 Memories 默认关闭；启用后，符合条件的旧聊天可以在后台生成记忆，`/memories` 控制当前聊天能否读取已有记忆、能否贡献新记忆。
+Codex CLI 用 `/resume` 或 `codex resume` 恢复会话，窗口不足时可用 `/compact` 缩短输入。`AGENTS.md` 等项目文件承载稳定指引。本地 Memories 默认关闭，启用后可从符合条件的旧会话中[提取供以后复用的经验](agent-memory-design-and-evaluation.md#写入什么，常驻还是按需读取)。`/memories` 控制当前会话是否读取或贡献记忆。
 
 Codex 是开源的，可以直接看实现。在源码 tag `rust-v0.172.0` 中有两条压缩路径：
 
 - **常规 `Responses` 路径：** 先由模型生成摘要，再由 CLI 按预算保留较新的用户消息，并插入摘要。
-- **`ResponsesCompactionV2` 路径：** 向 Responses 提交 compaction trigger，安装返回的压缩项。
+- **`ResponsesCompactionV2` 路径：** 向 Responses 提交压缩触发项，把服务返回的压缩项放入上下文。其中的摘要是供模型继续工作的不透明数据，应用另留可核对的原件。
 
 这是该源码版本的实现，其他版本可能不同。
 
 > [!info] 实例：Codex 的 `new_context`（PR #42385，2026-09-02，commit `cff76fa`）
-> 此版本在符合条件且使用 Codex 后端的 ChatGPT 会话中，可通过 `features.context_management.experimental_mode` 启用。模型能看到预算信息，可以先用 `notes` 记下等会儿要查的测试，再用 `new_context` 请求从初始上下文重新组装输入。切换后，模型从笔记找回下一步，可用只读的 `history` 按旧窗口和条目 ID 查回原来的消息或工具结果，再按下文流程核对 `c1`。压缩触发和续跑验收见[何时压缩正在进行的任务，谁决定保留什么？](context-budget-and-state-layers.md#何时压缩正在进行的任务，谁决定保留什么？)。
+> 要是普通摘要只说“测试失败”，继续核对断言时还得回查 `c1`。该提交为符合条件且使用 Codex 后端的 ChatGPT 会话提供实验入口 `features.context_management.experimental_mode`。模型可用 `notes` 记下待查的测试，再用 `new_context` 请求切换窗口。之后它从笔记接续，通过只读的 `history` 按旧窗口和条目 ID 查找原始消息。这个做法需要主动记笔记、发起回查，新记录也可能要等几秒才读得到。公开 PR 未提供与常规压缩的同题对照。
 
-在 API 一侧，Conversations API 用持久 ID 保存消息、工具调用和工具结果，可以跨会话、设备和任务继续。独立的 `POST /responses/compact` 返回压缩后的历史输入项；下一次 `POST /responses` 把这些项按原顺序放进 `input`，再附加新的用户消息。
+在 API 一侧，Conversations API 给消息、工具调用和结果提供可跨设备引用的会话 ID，减少客户端重复传输历史。历史太长时，可用独立的 `POST /responses/compact` 缩短输入，下一次 `POST /responses` 在 `input` 中原样带回整组返回项，再附加新消息。
 
 对 `c1` 来说，常规路径保留的是较新的用户消息和一段模型摘要；工具结果里的精确字段是否进入摘要，取决于模型这一次怎样写。
 
@@ -68,7 +66,7 @@ Codex 是开源的，可以直接看实现。在源码 tag `rust-v0.172.0` 中�
 
 Devin CLI 保存会话历史，可以用 `devin -r <session-id>`、`/resume` 或 `/continue` 恢复，`devin --cloud -r <URL>` 恢复托管的云会话；`/compact` 触发会话压缩。
 
-Devin Memory 是一个持久的、用 Git 管理的 Markdown 仓库。每个会话都载入 `MEMORY.md`，其他笔记在需要时由 Devin 搜索和读取。公开文档说明记忆用来保存偏好、纠正、决策和环境经验，并明确**不保存**会话摘要，以及 PR 编号、状态这类任务状态。
+偶尔接着查一个构建，可以恢复对应会话。反复要用的偏好、纠正、决策和环境经验可以写进 Devin Memory 的 Git 仓库。启用后，会话载入 `MEMORY.md`，其他笔记按需搜索和读取。应用团队还要维护笔记的适用范围。PR 编号、状态和会话摘要则按任务保存。
 
 本章依据的文档没有说明 `/compact` 的内部算法，也没有说明云会话恢复时怎样重建上下文。对 `c1` 来说，按文档的定位，它本来就不该进记忆；能找回它的是会话历史，或者应用自己的运行记录。
 
@@ -76,12 +74,12 @@ Devin Memory 是一个持久的、用 Git 管理的 Markdown 仓库。每个会�
 
 Cursor CLI 用 `/summarize` 压缩上下文，`/compress` 是别名；`--resume <thread-id>`、`agent resume` 或 `/resume` 继续历史线程。CLI 对话可以交给 Cloud Agent，在网页或移动端继续。
 
-Cursor 的公开文章描述了两种按需读取：
+短工具结果可以直接附进对话。截断的长输出或有损摘要可能刚好丢掉断言。Cursor 的公开文章描述了两种按需取回原文的做法：
 
 - 摘要后，agent 会收到一份历史文件的引用；需要补回遗漏的消息时，可以搜索这份文件。
 - 较长的 shell 或 MCP 输出会写入文件，agent 可以先用 `tail` 看末尾，再读取需要的部分。
 
-Project 的持久文件跨 agent 和上下文重置保存偏好、待办和工作流程。公开资料没有交代摘要保留算法、历史搜索的排序方式，以及 Cloud Agent 的底层会话存储与重建细节。
+这样省下了预先载入完整日志的空间，也多出搜索和读文件的步骤。要跨 agent 或上下文重置保留偏好、待办和工作流程，可用 Project 的持久文件。
 
 对 `c1` 来说，历史文件让精确字段有机会被搜回来；但搜到的是当时的文本，它现在是否仍有效、调用者是否仍有权看，文件本身不回答。
 

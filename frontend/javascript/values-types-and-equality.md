@@ -42,6 +42,8 @@ JavaScript 有七种 primitive type (原始类型)，其余的值都是 object (
 
 转成数字是另一套规则：空字符串和 `null` 变成 `0`，`undefined` 变成 `NaN`，带尾随字符的字符串整体变成 `NaN`。
 
+全局 `isNaN` 会先把输入转为数字，所以 `isNaN("x")` 得到 `true`。只想判断传入的值是不是 `NaN` 时，用 `Number.isNaN`。处理表单文本时，可以先显式转换，再检查转换结果。
+
 ~~~javascript
 Boolean("false");  // true
 Boolean([]);       // true
@@ -126,7 +128,7 @@ Math.abs((0.1 + 0.2) - 0.3) < 1e-12; // true：对这个量级的数成立
 
 容差要按领域定：数值量级、业务能接受的误差和舍入规则共同决定它，没有对所有场景都成立的固定 epsilon (误差容限)。`Number.EPSILON`（约 `2.22e-16`）只是 `1` 附近相邻两个浮点数的间距，数值变大后间距随之变大，它不是通用容差。
 
-金额这类需要精确相等的量，可在币种规则允许时换成最小单位的整数：`0.10 + 0.20` 元改记为 `10 + 20` 分，得到精确的 `30`。整数在 `Number.MAX_SAFE_INTEGER`（2⁵³ − 1 = 9007199254740991）以内才能精确表示，超出时用 `BigInt` 或明确舍入规则的十进制库。
+容差适合近似数值。对账金额需要按最小单位精确比较，用容差可能把业务上不同的值判成相同。币种规则允许时，把 `0.10 + 0.20` 元改记为 `10 + 20` 分，得到精确的 `30`。要保证相邻整数都可区分，数值和中间结果都应在 `Number.MAX_SAFE_INTEGER`（2⁵³ − 1 = 9007199254740991）的安全范围内，超出时用 `BigInt` 或明确舍入规则的十进制库。
 
 ## 变量保存引用：赋值顺序与传参
 
@@ -172,8 +174,8 @@ profile.name; // "Grace"
 几种常见检查各自只回答一个窄问题：
 
 - `typeof` 适合区分原始值和函数：`typeof 1n` 为 `"bigint"`，`typeof (() => {})` 为 `"function"`；但 `typeof null` 是 `"object"`，数组也是 `"object"`。
-- `Array.isArray(value)` 检查是不是数组，也能认出来自另一个 realm (执行环境，例如 iframe 或另一个窗口各有一套全局对象)的数组。
-- `value instanceof C` 检查 `C.prototype` 是否在 `value` 的原型链上。不同 realm 的 `Array` 各有自己的 `prototype`，所以 iframe 里创建的数组 `instanceof Array` 为 `false`；`Symbol.hasInstance` 还能改写这项检查。
+- `value instanceof C` 检查 `C.prototype` 是否在 `value` 的原型链上，适用于想确认对象继承自哪个构造器时。`Symbol.hasInstance` 可以改写这项检查。
+- 只问“这个值是否为数组”时，`value instanceof Array` 会漏掉 iframe 中创建的数组，因为另一个 realm (执行环境)使用自己的 `Array.prototype`。`Array.isArray(value)` 检查数组身份，跨 realm 也能识别。
 - `Object.prototype.toString.call(value)` 给出 `"[object Array]"` 这类内建标签，但 `Symbol.toStringTag` 可以伪造它：
 
 ~~~javascript
@@ -186,6 +188,16 @@ Object.prototype.toString.call(misleading); // "[object Array]"，但它不是�
 ## 结构相等：先写契约再比较
 
 `===` 对对象只看身份，可业务常要问另一件事：两份数据的内容是否一样。比如判断用户改过的筛选条件和初始值是否相同。语言没有内建的统一答案，因为“内容一样”要先回答很多问题：键的顺序算不算、`{ amount: undefined }` 和 `{}` 算不算相同、`NaN` 等不等于自身、`Date` 怎么比。所以先写比较契约，再写代码。
+
+字段少且固定时逐个比较即可。比较 `JSON.stringify` 的结果会把插入顺序不同的同内容对象判为不同，也会把金额字段是 `undefined` 的对象和没有金额字段的对象判成一样。它还会把 `-0` 写成 `0`，把 `NaN` 写成 `null`。
+
+~~~javascript
+JSON.stringify({ a: 1, b: 2 }) === JSON.stringify({ b: 2, a: 1 }); // false
+JSON.stringify({ amount: undefined }) === JSON.stringify({});    // true
+JSON.stringify({ amount: -0 }) === JSON.stringify({ amount: 0 }); // true
+~~~
+
+若业务关心这些差异，可以递归比较键和值。与逐字段写条件相比，它能统一处理嵌套结构，代价是遍历时要限定输入类型、深度和循环关系。
 
 下面的教学实现针对接口返回值、筛选条件这类纯数据，契约是：
 
@@ -280,14 +292,6 @@ first.id === retry.id;               // true：按业务规则是同一行
 
 这份契约依赖调用方提供可信的纯数据，例如刚由 `JSON.parse` 得到的值。原型检查证明不了对象是纯数据：把一个 `Date` 的原型改成 `Object.prototype`，它就能混过检查。递归深度还受调用栈限制，过深的对象图会栈溢出。
 
-有人用 `JSON.stringify` 的结果字符串代替结构比较，但两者不等价：键的插入顺序会改变输出，值为 `undefined` 的属性被省略，`-0` 写成 `0`，`NaN` 写成 `null`。
-
-~~~javascript
-JSON.stringify({ a: 1, b: 2 }) === JSON.stringify({ b: 2, a: 1 }); // false
-JSON.stringify({ amount: undefined }) === JSON.stringify({});    // true
-JSON.stringify({ amount: -0 }) === JSON.stringify({ amount: 0 }); // true
-~~~
-
 ## 从值到属性
 
 本章给案例定下了几条判断：金额 `0` 是合法值，判断缺失要比较 `undefined` 或用 `??`；`first` 和 `retry` 是两个对象，“同一行”由 `id` 这条业务规则决定；`Object.is`、`===`、SameValueZero 只在 `NaN` 和 `±0` 上有分歧，对象一律比身份；内容是否相同需要一份写明范围的比较契约。
@@ -303,5 +307,5 @@ JSON.stringify({ amount: -0 }) === JSON.stringify({ amount: 0 }); // true
 > - 赋值先求左侧引用、再求右侧值并写回（“变量保存引用”）：[ECMAScript 2026 §13.15.2 Assignment Operators — Runtime Semantics](https://tc39.es/ecma262/2026/multipage/ecmascript-language-expressions.html#sec-assignment-operators-runtime-semantics-evaluation)，访问于 2026-11-12。
 > - `instanceof` 与 `Object.prototype.toString` 的检查行为（“类型检查各回答什么”）：[ECMAScript 2026 §13.10.2 InstanceofOperator](https://tc39.es/ecma262/2026/multipage/ecmascript-language-expressions.html#sec-instanceofoperator)、[§20.1.3.6 Object.prototype.toString](https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-object.prototype.tostring)；`Array.isArray`：[§23.1.2.3](https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-array.isarray)。
 > - 教学 `deepEqual` 用到的属性描述符、数组 `length` 与自有性检查（“结构相等”）：[ECMAScript 2026 OrdinaryGetOwnProperty](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinarygetownproperty)、[Array Exotic Objects](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-array-exotic-objects)、[Object.hasOwn](https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-object.hasown)、[数组实例的 length](https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-properties-of-array-instances-length)，访问于 2026-11-12。比较契约、不支持的类型和“输入必须无环”由本章示例定义。
-> - `JSON.stringify` 对 `undefined` 属性、`-0`、`NaN` 与键顺序的处理（“结构相等”末段）：[ECMAScript 2026 §25.5.4.2 SerializeJSONProperty、§25.5.4.5 SerializeJSONObject](https://tc39.es/ecma262/2026/multipage/structured-data.html#sec-json.stringify)、[§10.1.11.1 OrdinaryOwnPropertyKeys](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinaryownpropertykeys)，访问于 2026-11-12。
+> - `JSON.stringify` 对 `undefined` 属性、`-0`、`NaN` 与键顺序的处理（“结构相等”）：[ECMAScript 2026 §25.5.4.2 SerializeJSONProperty、§25.5.4.5 SerializeJSONObject](https://tc39.es/ecma262/2026/multipage/structured-data.html#sec-json.stringify)、[§10.1.11.1 OrdinaryOwnPropertyKeys](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinaryownpropertykeys)，访问于 2026-11-12。
 > - 本章示例在 Node.js v26.13.1 / V8 14.6.202.34-node.40 复跑，2026-11-26；原稿在 Node.js v26.13.0 下执行于 2026-11-12，`deepEqual` 边界用例原始复演日期 2026-11-09。

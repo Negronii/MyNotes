@@ -6,6 +6,8 @@
 
 ## 一份 Compose 配置
 
+只有一个容器时，用一条 `docker run` 指定端口和命令就够了。API、worker 和数据库一起运行时，分别启动容易少挂一个卷、漏配一个网络，或者让 worker 在数据库就绪前启动。Compose 把这些选择放进一份可重复运行的配置，仍复用普通镜像和 Docker 网络。团队要维护这份配置及引导步骤。
+
 下面的 Compose Specification (Compose 规范) 片段让 API 与 worker 共用同一个镜像引用，只替换 worker 的启动命令（覆盖规则见镜像章的[启动命令由谁决定](container-images-and-builds.md#启动命令由谁决定)）。`REPORT_IMAGE` 由外部传入，应是 CI `--push` 后核验过的完整 `registry.example.com/team/report-api@sha256:…`，而不是本地 `--load` 的摘要。`${REPORT_IMAGE:?…}` 只拒绝空值，不检查它是不是摘要引用。
 
 只做本机开发时，也可以把 `image` 设成本地已载入的 `report-api:c4f2a91` 并加 `pull_policy: never`，或改用 `build: .` 从当前目录重建。这两种配置都不能当作 registry 发布的证据。
@@ -93,7 +95,7 @@ Compose 为项目自动创建一个 default bridge network (默认桥接网络)�
 
 ## 健康检查、启动依赖与引导迁移
 
-`depends_on: condition: service_healthy` 让 Compose 在启动 API 和 worker 之前，等数据库的健康检查通过。它的作用到此为止：
+仅用 `depends_on` 指定顺序，数据库容器启动后就能继续启动应用，但 PostgreSQL 可能还在初始化。若应用自己会有界重试建连，可以保留这种简单配置。本例用 `condition: service_healthy` 让 Compose 等数据库通过健康检查，另需安排探测方式与时间预算。它的作用到此为止：
 
 - 它只在 Compose 启动依赖方的那一刻等待，之后数据库出故障，它不接管恢复。
 - 它不等待任何独立的引导任务。
@@ -133,7 +135,7 @@ Compose 的 `secrets` 把凭据文件显式挂给获准的服务，容器内出�
 卷只解决“容器换了文件还在”。它不提供异机备份、时间点恢复、加密、访问控制，也不保证数据正确；这些要靠独立的备份与恢复演练。`docker compose down` 移除容器和网络、保留命名卷；`docker compose down -v` 会删除 Compose 文件声明的项目命名卷及附着的匿名卷，连同其中的数据。
 
 > [!info] 实例：PostgreSQL 18 官方镜像改了数据路径（核对于 2026-11-12）
-> 上面的卷挂在 `/var/lib/postgresql`，而不是常见的 `/var/lib/postgresql/data`。官方镜像从主版本 18 起改用按版本区分的路径：默认 `PGDATA` 是 `/var/lib/postgresql/18/docker`，卷应挂在父目录 `/var/lib/postgresql`；以后的主版本把路径中的 `18` 换成各自的版本号。PostgreSQL 19 已于 2026-11-19 发布；本例仍固定在 18 主版本，换主版本是一次需要迁移的升级，见下段。17 及更早版本的数据路径是 `/var/lib/postgresql/data`，应直接挂这个目录；只改挂父目录，可能无法持久化旧数据。
+> 17 及更早版本的官方镜像默认把数据放在 `/var/lib/postgresql/data`，应直接挂载这个目录。使用 `pg_upgrade --link` 升级主版本时，新旧目录须位于同一文件系统以创建硬链接。从 18 起，可以把卷挂在父目录 `/var/lib/postgresql`，各主版本使用各自的子目录。18 的默认 `PGDATA` 是 `/var/lib/postgresql/18/docker`。迁移旧卷时要核对原目录布局。
 >
 > 升级主版本不能靠改 image tag 自动迁移数据：18 的目录布局变化要求先检查并调整旧卷结构，主版本升级本身要先备份，再走官方支持的升级流程。`postgres:18` 这样的主版本 tag 仍会随 18.x 补丁移动；生产环境要记录并固定实际摘要，同时及时更新补丁。
 
@@ -156,5 +158,5 @@ Compose 的 `secrets` 把凭据文件显式挂给获准的服务，容器内出�
 > - **服务网络与端口发布**（“服务网络、端口发布与监听地址”及 Engine 28 callout）：Docker Docs，[Networking in Compose](https://docs.docker.com/compose/how-tos/networking/)、[Port publishing and mapping](https://docs.docker.com/engine/network/port-publishing/)，核对于 2026-11-12。
 > - **启动顺序与健康检查**（“健康检查、启动依赖与引导迁移”）：Docker Docs，[Control startup order](https://docs.docker.com/compose/how-tos/startup-order/)；PostgreSQL 18，[`pg_isready`](https://www.postgresql.org/docs/18/app-pg-isready.html)（检查服务器是否接受连接，不验证认证）；官方 Postgres 镜像 [Initialization scripts](https://github.com/docker-library/docs/blob/master/postgres/README.md#initialization-scripts) 与 [docker-entrypoint.sh](https://github.com/docker-library/postgres/blob/master/docker-entrypoint.sh)（初始化期间的临时本地服务器），核对于 2026-11-12。
 > - **本地 secret 与初始化凭据**（“本地 secret 与数据库初始化凭据”）：Docker Docs，[Use secrets in Compose](https://docs.docker.com/compose/how-tos/use-secrets/)；官方 Postgres 镜像 [Environment variables](https://hub.docker.com/_/postgres#environment-variables)，核对于 2026-11-12；初始化变量不修改非空数据目录中已有的账号。
-> - **卷与数据路径**（“卷类型决定数据能活多久”及 PostgreSQL 18 callout）：Docker Docs，[Volumes](https://docs.docker.com/engine/storage/volumes/)、[Bind mounts](https://docs.docker.com/engine/storage/bind-mounts/)、[`docker compose down`](https://docs.docker.com/reference/cli/docker/compose/down/)；官方 Postgres 镜像 [PGDATA](https://github.com/docker-library/docs/blob/master/postgres/README.md#pgdata)；[PostgreSQL versioning policy](https://www.postgresql.org/support/versioning/)，核对于 2026-11-12。
+> - **卷与数据路径**（“卷类型决定数据能活多久”及 PostgreSQL 18 实例）。Docker Docs，[Volumes](https://docs.docker.com/engine/storage/volumes/)、[Bind mounts](https://docs.docker.com/engine/storage/bind-mounts/)、[`docker compose down`](https://docs.docker.com/reference/cli/docker/compose/down/)。镜像默认路径和链接升级见[官方 Postgres 镜像的 PGDATA](https://github.com/docker-library/docs/blob/master/postgres/README.md#pgdata)及 [PostgreSQL 18 的 pg_upgrade](https://www.postgresql.org/docs/18/pgupgrade.html)。
 > - **观察命令**（“观察与收尾命令各能证明什么”）：Docker CLI reference，[docker compose ps](https://docs.docker.com/reference/cli/docker/compose/ps/)、[docker compose logs](https://docs.docker.com/reference/cli/docker/compose/logs/)、[docker compose exec](https://docs.docker.com/reference/cli/docker/compose/exec/)，核对于 2026-11-12。

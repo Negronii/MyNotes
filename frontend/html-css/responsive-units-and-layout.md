@@ -22,7 +22,7 @@
 
 页面用 `px` 把根字号写死（如 `html { font-size: 16px; }`），会覆盖用户在浏览器里设置的基础字号偏好。用百分比写根字号，如 `html { font-size: 125%; }`，结果按用户的初始字号缩放，保留了这份偏好。
 
-移动端浏览器的地址栏和工具栏会展开、收起，可见视口高度随之变化。`100svh` 按工具栏展开时的小视口算，`100lvh` 按收起时的大视口算，`100dvh` 跟随当前视口。要让关键内容在工具栏展开时也完整可见，用小视口单位；要让元素跟着可见区域伸缩，用动态单位，并接受伸缩时布局随之变化。
+假设移动浏览器收起工具栏时视口高 760px，展开时只露出 700px。按大视口计算的 `100vh` 或 `100lvh` 仍是 760px，面板底部 60px 会落在可见区域之外。关键内容在工具栏展开时也要可见，可以用小视口单位 `100svh`，工具栏收起后会空出这 60px。要面板随工具栏展开和收起改变高度，就用 `100dvh`，同时接受布局随高度变化。
 
 ## 同一个 em 和 rem 在查询条件里参照不同
 
@@ -75,7 +75,7 @@
 
 ### @container：按组件自身宽度切换
 
-媒体查询只知道视口。筛选表单可能放在宽主栏里，也可能放在窄面板里，应该按面板自身宽度换列。做法是把面板设为 inline-size query container (行内尺寸查询容器)，再用 `@container` 规则调整它的后代：
+如果筛选表单只出现在报表主栏，按视口宽度写媒体查询可以工作。同一个宽屏里，放在 600px 主栏的表单能横排，放在 360px 面板的却需要竖排。此时调视口断点会让两处一起切，或者得为每处维护一份专用样式。把面板设为 inline-size query container (行内尺寸查询容器)，再用 `@container` 按它的宽度切换后代的同一组 Grid 轨道：
 
 - 查询条件只能用来设置查询容器的后代，不能设置容器自己。
 - 未命名的 `@container` 从被设样式的元素向外找最近的合格祖先容器；要查询更外层的特定容器，用 `container-name` 命名。
@@ -178,7 +178,7 @@
 
 ### 多行摘要按行数裁切
 
-多行摘要按行数裁切，要用目标浏览器支持的写法。CSS Overflow Level 4 草案定义了未加前缀的 `line-clamp`，但在本机 Chromium 157 中，`CSS.supports("line-clamp", "3")` 返回 `false`，`CSS.supports("-webkit-line-clamp", "3")` 返回 `true`。下面带前缀的写法在该浏览器中有效，其他目标浏览器仍需验证：
+固定 `max-height` 加 `overflow: hidden` 能裁切摘要，但行高改变后要重算，第三行末尾也没有省略号。要按实际行数截断，可以用 `line-clamp`。CSS Overflow Level 4 定义了无前缀语法。本机 Chromium 157 的 `CSS.supports("line-clamp", "3")` 返回 `false`，而 `CSS.supports("-webkit-line-clamp", "3")` 返回 `true`，所以下例用带前缀的写法。
 
 ~~~css
 .report-summary {
@@ -207,6 +207,7 @@
 
 > [!info]- 来源
 > - **绝对、相对与视口单位，`clamp()`**（“长度单位各参照什么”“用 clamp 让字号连续变化”）：W3C CSS Values and Units Module Level 4，Working Draft 2024-03-12，§§6.1–6.2，<https://www.w3.org/TR/css-values-4/>；并核对 CSSWG 编辑草案 2026-08-24，<https://drafts.csswg.org/css-values-4/>。包括 `px`、`em`、`rem`、`vw`/`vh`、`svh`/`lvh`/`dvh`、`vmin`/`vmax`、根元素 `font-size` 上的 `rem`。
+> - 移动端工具栏对 `100vh` 的影响、小视口与动态视口单位的取舍见 [web.dev — The large, small, and dynamic viewport units](https://web.dev/blog/viewport-units)。
 > - **媒体查询中的相对单位按初始字号求值**（“同一个 em 和 rem 在查询条件里参照不同”“@media”）：W3C Media Queries Level 5，Working Draft 2026-02-19，§1.3，<https://www.w3.org/TR/mediaqueries-5/>。核对日期 2026-11-12。
 > - **查询容器、`container-type: inline-size` 的包含效果、容器条件中的 `em`/`rem`**（“同一个 em 和 rem 在查询条件里参照不同”“@container”）：W3C CSS Conditional Rules Level 5，Working Draft 2025-10-30，§§5、6.1，<https://www.w3.org/TR/css-conditional-5/>。核对日期 2026-11-12。
 > - **根元素 `scrollbar-gutter` 作用于视口；文本溢出；`line-clamp` 与 `-webkit-line-clamp`**（“100vw 和 100% 为什么不同”“文字放不下时怎样省略和裁切”）：W3C CSS Overflow Level 3，Working Draft 2025-10-07，§§3.1、5.1，<https://www.w3.org/TR/css-overflow-3/>；CSS Overflow Level 4，Working Draft 2023-03-21，§5.1，<https://www.w3.org/TR/css-overflow-4/>；并核对 CSSWG 编辑草案 2026-10-16，§§5.1、5.1.1，<https://drafts.csswg.org/css-overflow-4/>。

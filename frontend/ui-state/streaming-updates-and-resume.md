@@ -1,8 +1,10 @@
 # 服务端持续推送时，界面怎样合并更新并从断线恢复？
 
-本章回答：服务端不断推送更新时，页面怎样把每条更新合并进已有画面，连接断开后又怎样从正确的位置接着读，既不漏也不重。读者手上已有[上一章](browser-storage-and-cross-context-messaging.md)的规则：任何通知都要向权威核实、只单调推进。这里的权威是“快照 + 游标”：快照给出某一时刻的完整状态，游标指出从事件日志的哪里接着读。传输方式怎样选、快照与订阅的衔接、SSE 线格式和游标过期的协议规则，以[服务端要持续推送更新时，怎样选通道，断线后又怎样接上？](../../engineering-foundations/services/real-time-channels-and-resume.md)为准；本章只讲页面侧的责任。
+本章回答：服务端不断推送更新时，页面怎样把每条更新合并进已有画面，连接断开后又怎样从正确的位置接着读，既不漏也不重。读者手上已有[上一章](browser-storage-and-cross-context-messaging.md)的规则：任何通知都要向权威核实、只单调推进。这里的权威是“快照 + 游标”：快照给出某一时刻的完整状态，游标指出从事件日志的哪里接着读。选通道、衔接快照与订阅，以及游标过期的协议规则，见[服务端要持续推送更新时，怎样选通道，断线后又怎样接上？](../../engineering-foundations/services/real-time-channels-and-resume.md)。
 
-**案例。** 沿用主线一的报表页和上一章的报表 42 快照，所有 ID 和响应都是教学用合成数据。页面先取得快照 `id=42, version=9, status=running, progress=0, event_cursor="103"`，然后用 Server-Sent Events (服务器发送事件，SSE) 订阅进度。连接在收到事件 104 之后中断，浏览器自动重连，服务端接着发送事件 105，报表变为 `ready`。页面要做到三件事：断线期间保留最后一份有效状态；正确合并后续更新；把“连接是否正常”和“报表运行到哪一步”分开显示。本章最后换用一个独立的 NDJSON 作业例子，讲页面自己读字节流时多出来的责任。
+**案例。** 报表 42 还在生成。只需要最终结果、且容忍几秒延迟时，定时 GET 最新快照就够了。假设每 5 秒发一次请求，状态刚好在一次读取后变化，光是等到下次发起 GET 就可能要近 5 秒。没有变化时也照常请求。这里需要持续显示进度，所以保留首次 GET，再用 Server-Sent Events (服务器发送事件，SSE) 让服务端沿一条连接推送变化。连接会断，服务器要提供续读，页面也要决定何时回到快照。
+
+下文沿用上一章的报表，所有 ID 和响应都是合成数据。页面拿到 `id=42, version=9, status=running, progress=0, event_cursor="103"` 后开始订阅。连接在收到 104 之后中断，浏览器自动重连，服务端接着发送 105，报表变为 `ready`。页面要在断线期间保留有效状态，正确合并后续更新，并且将连接的状态与报表进度分开显示。章末换用一个独立的按行分隔的 JSON 作业例子，讲自己读字节流时多出的责任。
 
 ## 三种编号各回答什么问题？
 
@@ -18,7 +20,7 @@
 
 ## 快照和游标必须来自同一个一致性点
 
-页面先读快照，再从快照里的游标之后订阅事件。这一步成立的前提是：**服务端在同一个一致性点读出快照和游标**，快照恰好包含日志里直到 103 为止的所有事件；服务端怎样保证这一点、订阅怎样从回放切到尾读，见[快照和订阅怎样衔接在同一日志位置](../../engineering-foundations/services/real-time-channels-and-resume.md#快照和订阅怎样衔接在同一日志位置)。这是应用 API 的约定，浏览器不提供任何保证；页面的责任是只用同一份响应里的快照和游标，不自己拼凑。
+如果先读快照，再只订阅连接建立后的新事件，104 可能恰好在两次请求之间发生，页面就永远看不到它。订阅带上快照游标后，服务端可以回放这段更新再接实时尾部。前提是**在同一个一致性点读出快照和游标**：本例的快照恰好包含日志里直到 103 为止的所有事件。两者要取自同一份响应。服务端怎样做到，见[快照和订阅怎样衔接在同一日志位置](../../engineering-foundations/services/real-time-channels-and-resume.md#快照和订阅怎样衔接在同一日志位置)。
 
 ```http
 GET /api/reports/42 HTTP/1.1
@@ -299,6 +301,8 @@ URL 里仍是 `after=103`，请求头却是 `Last-Event-ID: 104`。本例服务�
 | 本例用途 | 订阅报表状态变化 | 提交带授权字段或正文的作业，读取自定义响应协议 |
 
 ## 自己读字节流：NDJSON 解析器的边界
+
+只显示作业最终结果，可以等整个 JSON 响应完成，再调用 `response.json()`。生成过程很长时，屏幕在响应结束前一直没有新文本。改成每行一条独立 JSON 记录，页面可以先应用已完成的行，仍按应用的作业和事件身份识别结果。代价是要按字节流解码、找出行边界，并处理提前断开和半条记录。
 
 下面切换到一个独立的合成案例，因为报表 42 的 SSE 接口用不到自定义字节流。它是一个 newline-delimited JSON (按行分隔的 JSON，NDJSON) 作业协议：客户端用幂等键提交作业，得到稳定的 `runId`（本例 `run-7`）；`seq` 是该作业私有日志里的应用游标，它既不是 SSE 的 `id`，也不是报表 `version`。续读时带上已接受的最后一个 `seq`，服务端重放的旧序号直接丢弃，跳号则拒绝。作业的最终状态以状态查询接口为准。
 
@@ -806,6 +810,7 @@ Content-Type: application/x-ndjson
 
 > [!info]- 来源
 > - SSE 字段解析与空行分发、显式空 `data:` 也会派发、命名事件、`readyState` 三值、204 停止重连、last-event-ID 先于事件派发更新、`Last-Event-ID` 请求头与 `retry:`（“连接状态和报表状态分开显示”“一次完整的续读”“续读接不上时”）：[WHATWG HTML Living Standard，Server-sent events §§9.2.2–9.2.6](https://html.spec.whatwg.org/multipage/server-sent-events.html)，2026-11-12 更新并核对。`after` 参数、优先采用 `Last-Event-ID`、`reset` 事件与报表 42 的快照/事件是本例应用约定，沿用[实时通道章](../../engineering-foundations/services/real-time-channels-and-resume.md)的协议案例。
+> - 轮询的请求周期与事件可见延迟取舍见 [RFC 6202 §1–2.2](https://www.rfc-editor.org/rfc/rfc6202.html#section-1)，2011-04。`response.json()` 完整读取正文后解析的行为见 [WHATWG Fetch — Body mixin](https://fetch.spec.whatwg.org/#body-mixin)。
 > - Fetch 请求缓存模式 `cache: "no-store"` 不使用 HTTP 缓存（“快照和游标必须来自同一个一致性点”）：[WHATWG Fetch Standard §5.4 Request](https://fetch.spec.whatwg.org/#request-class)，2026-10-19 版本；2026-11-12 核对。
 > - Fetch 响应状态与 `Response.body` 流（“Fetch 流和 SSE 有什么不同？”）：[WHATWG Fetch Standard §5.3 Response](https://fetch.spec.whatwg.org/#response-class)；`getReader()`、读取、取消与释放 reader、内部队列与背压（“NDJSON 解析器的边界”“背压”）：[WHATWG Streams Standard §§4.2、4.3.3、4.4、4.9.3](https://streams.spec.whatwg.org/)，2026-11-12 核对。
 > - NDJSON 的 UTF-8、LF/CRLF 分隔与建议媒体类型（“从字节到记录要过三道关”）：[NDJSON Specification 1.0.0 §§3.1–3.3](https://github.com/ndjson/ndjson-spec)，2014-10-19。8,192 帧上限、64 Ki 输出上限、`seq`、`runId` 与终帧是本例教学协议扩展，不由 NDJSON 定义。

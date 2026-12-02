@@ -4,9 +4,11 @@
 
 [一次失败该由哪一层处理？](../javascript/error-handling-across-layers.md)给出了三个问题：哪个操作失败、哪一层还有足够的上下文、这一层选择恢复还是继续传播。错误边界是其中 UI 层的一个答案：它知道“这块界面坏了，换成什么给用户看”，但不知道请求为什么失败、数据该怎样修。
 
-**案例。** 沿用主线一的报表页。用户已选“最早优先”，父组件把排好序的 April、May 交给列表组件 `ReportsList`。本章新增一个错误边界 `ReportBoundary` 包住列表，排序工具栏留在边界外。行为按 React 19.3 核对。
+**案例。** 沿用主线一的报表页。用户已选“最早优先”，父组件把排好序的 April、May 交给列表组件 `ReportsList`。列表显示失败时，用户还需要操作排序工具栏。行为按 React 19.3 核对。
 
 ## 错误边界是什么
+
+对已知的报表读取失败，组件可以用请求状态显示提示和重试。若报表列表在 render 时抛错，外围的请求处理器已经结束，父组件用 `try/catch` 包住 JSX 也接不住。这里用 `ReportBoundary` 把恢复范围定在列表，保留工具栏。代价是失败子树被替换，与它一起卸载的局部状态也要重新建立。
 
 Error Boundary (错误边界)是一个包住子树的组件：子树出错时，它改为显示 fallback (备用界面)。React 内置的边界只能写成类组件，靠两个方法：
 
@@ -130,9 +132,9 @@ fallback 里的“重新渲染列表”只是把边界的 `hasError` 设回 `fal
 
 ## 查询错误怎样交给边界（TanStack Query v5 实例）
 
-报表数据常由 TanStack Query 读取，它的失败默认**不走**错误边界。v5 的普通 `useQuery` 把失败作为结果状态交给组件，组件读 `isError`、`error`、`data` 自己决定怎样报错和重试。这条路径下不必再套一层错误边界。
+v5 的普通 `useQuery` 把失败作为结果状态交给组件。需要在旧行旁边提示“刷新失败”时，读 `isError`、`error`、`data` 就能决定提示和重试。如果连首次数据都没拿到，且同一区域的多个组件应当一起切换到一份错误界面，逐个处理就得重复维护谁还可显示。此时把查询错误交给区域边界，查询键和缓存归属照旧，应用需协调边界与查询的重试。
 
-要让查询错误进边界，有三种方式：配置 `throwOnError`；改用 `useSuspenseQuery`；或在 render 里自己抛出查询错误。`useSuspenseQuery` 也不是“任何失败都丢弃数据”：没有缓存数据时，错误交给边界；已有缓存而后台刷新失败时，默认继续显示缓存。
+可以配置 `throwOnError`、改用 `useSuspenseQuery`，或在 render 里自己抛出查询错误。`useSuspenseQuery` 没有缓存数据时会把错误交给边界。已有缓存而后台刷新失败时，默认继续显示缓存。
 
 用边界承接查询错误、并在 fallback 里提供重试时，要用 TanStack 的 `QueryErrorResetBoundary`（或 `useQueryErrorResetBoundary`）把查询的错误重置和边界的重置连起来。只把 React 边界的 `hasError` 清掉，查询仍处于错误状态，子树一 render 又会抛同一个错误。
 

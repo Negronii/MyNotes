@@ -25,6 +25,8 @@
 
 ## 每一轮怎样判定：加流、保持、止损
 
+版本通过预发布和生产冒烟后，可以一次切换所有实例。若实际流量才暴露连接池问题，所有用户都会同时碰到它。金丝雀保留稳定版，让一小部分真实请求先经过新版本，例如本例的 10%，再按同一口径对照。两版要暂时共存、保留足够的稳定版容量，并把结果归到实际处理它的摘要。可立即安全切回、影响有限的小改动，且测试已覆盖目标环境时，可以选择更短的发布路径。
+
 每一轮都要有完整、可归因到本轮目标摘要的证据：先用冒烟检查对目标摘要重测两个身份，并从追踪确认版本与摘要；再只统计属于该版本的合格请求、错误与延迟、依赖容量，以及 worker 的最老消息年龄、未确认消息数和代表性任务结果。版本标签缺失、聚合数据分不清新旧版本，或两个身份没有命中新摘要，都不拿稳定版的结果替新版本背书。
 
 然后按三分规则判定：
@@ -63,7 +65,7 @@
 
 ## 数据库结构怎样迁移才能回退：expand/contract
 
-代码可以切回旧摘要，数据库结构却不会跟着回去。所以结构迁移采用 expand/contract (扩展/收缩)：先让新旧版本能共存，确认旧版本不会再回来之后再收缩。设要把旧列 `report_name_old` 换成新列 `report_name`，下图逐阶段画出两列由谁写、读写权威在哪一列、同步朝哪个方向，以及此时还能不能回退到只读旧列的旧版本：
+能安排停机时，可以让所有进程停止读写，一次改完表结构再换代码。若滚动发布时直接把 `report_name_old` 改名为 `report_name`，仍在运行的旧版会立即读不到原来的列，切回旧镜像也恢复不了列。expand/contract (扩展/收缩) 先让新旧结构共存，保留回退所需的数据，再移除旧结构。代价是一段双结构、同步与核验窗口。下图逐阶段画出两列由谁写、读写权威在哪一列、同步朝哪个方向，以及何时还能退回旧版。
 
 ![expand/contract 五个阶段：扩展时旧列是权威；先启用旧到新捕获再回填；新版同事务写两列，异步捕获时按暂停旧侧新写、排空、记水位、追平核对的顺序把权威切到新列；可回退窗口内新列的写入同步回旧列；所有进程和获准恢复的旧版本都不再用旧列后才删除旧列。](resources/schema-expand-contract.svg)
 
@@ -77,10 +79,10 @@
 
 ## 平台自动回退与外部副作用
 
-有些平台提供自动回退，但范围有限，而且不验证业务契约。
+值班人可以看到新任务连续失败后手动停下部署。若这种失败经常表现为同样的启动或健康检查问题，平台可以按部署状态自动止损，减少等待人工确认的时间。自动动作的代价是预先确定可回退目标，并接受探针只覆盖平台可见的故障。风险主要在业务行为、或上次完成的版本已不能安全使用时，仍按本章前面的证据人工判定。
 
 > [!info] 实例：Amazon ECS 部署断路器（核对于 2026-11-12）
-> ECS rolling deployment (滚动部署) 开启断路器后，任务无法进入 steady state (稳定状态) 时判定部署失败；同时配置了 rollback，就恢复到最近一个 `COMPLETED` 部署。它只适用于 rolling update 部署类型，并要求之前有已完成的部署；不是 canary、蓝绿部署或其他平台的通用保证。任务健康也不验证账户授权和 worker 业务契约，切回后仍要做前面的入口与任务复验。
+> 在 ECS rolling deployment (滚动部署) 中，开启断路器后，任务持续无法进入 steady state (稳定状态) 并达到失败阈值时，平台判定部署失败、停止启动新任务。配置 rollback 且存在最近一个 `COMPLETED` 部署时，可以自动回到它。这里采用的是 ECS 滚动更新的接口约定；业务授权和 worker 结果仍用前面的入口与任务复验。
 
 无论应用是否回退，都不会自动撤销已经提交的 job、已被引用的对象、已发出的邮件或已完成的支付。要恢复的外部效果必须有对应的补偿、幂等和审计边界；从数据库备份恢复可能丢掉备份之后的写入，是一个单独的数据恢复决策。发布版本、安全状态、数据兼容和外部效果要一起复核，才能确认止损完成。回退只撤回平台管理的那部分。AI 系统的发布单元是模型、提示词、工具等组成的版本组合，同一套判定在那里的应用见[AI 部署、放量与回滚](../../ai-engineering/evaluation-and-release/deployment-rollout-and-rollback.md)。
 
@@ -128,7 +130,8 @@ micro-frontend (微前端) 把前端的一部分按业务或团队边界独立�
 
 > [!info]- 来源
 > - **放量信号的窗口与门槛**（“每一轮怎样判定”）：本领域 [SLI 章](slis-slos-and-error-budgets.md)的门禁定义；10 分钟、100 个与 99% 是合成教学值。
-> - **ECS 滚动部署断路器**（ECS 实例 callout）：AWS，[Deployment failure detection](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-failure-detection.html)、[DeploymentCircuitBreaker API](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_DeploymentCircuitBreaker.html)，核对于 2026-11-12；仅支持 rolling update，回滚目标需为先前的 `COMPLETED` 部署。
+> - **全量切换与小流量金丝雀的影响面和评估代价**（“每一轮怎样判定”）：Google SRE Workbook，[Canarying Releases](https://sre.google/workbook/canarying-releases/)，Canarying、Release Engineering Principles。
+> - **ECS 滚动部署断路器**（ECS 实例 callout）：AWS，[How the deployment circuit breaker detects failures](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html)、[DeploymentCircuitBreaker API](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_DeploymentCircuitBreaker.html)，失败阈值、停止启动任务和回退到 `COMPLETED` 部署。
 > - **结构变更与代码变更解耦**（“数据库结构怎样迁移才能回退”）：AWS Whitepaper，[Blue/Green Deployments on AWS](https://docs.aws.amazon.com/pdfs/whitepapers/latest/blue-green-deployments/blue-green-deployments.pdf) §“Decoupling schema changes from code changes”、[Best practices for managing data synchronization and schema changes](https://docs.aws.amazon.com/whitepapers/latest/blue-green-deployments/best-practices-for-managing-data-synchronization-and-schema-changes.html)，核对于 2026-11-12。捕获变更、回填防覆盖、水位与反向同步的具体安排是按本例推导的通用做法，实际机制须匹配所选数据库与写入模型。
 > - **微前端的收益、集成方式与成本；路由作为跨应用契约**（“先判断是否值得拆”“外壳持有路由，按 cohort 分流”）：Cam Jackson，[Micro Frontends](https://martinfowler.com/articles/micro-frontends.html)，2019-06-19，§Benefits、§Integration approaches、§Downsides、§[Cross-application communication via routing](https://martinfowler.com/articles/micro-frontends.html#Crossapplicationcommunicationviarouting)。
 > - **客户端检查不代替服务端授权**（cohort 一节的授权提醒）：OWASP，[Micro Frontend Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Micro_Frontend_Security_Cheat_Sheet.html) §“Authorize Every Request on the Server”、[Input Validation Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Input_Validation_Cheat_Sheet.html) §“Client-only checks”，核对于 2026-11-12。

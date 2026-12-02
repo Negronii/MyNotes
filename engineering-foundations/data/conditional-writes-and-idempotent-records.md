@@ -24,7 +24,7 @@
 
 设想两个不同的操作各自先执行 `SELECT available`，都读到 1，再各自把库存写成 0 并插入自己的预留记录。最终库存是 0，看上去没错，却有两个调用方都收到了“预留成功”。
 
-问题在于读取只观察了当时的值。“库存仍大于零”这个条件没有附着到之后的写入上，第二个写入者写的时候，条件早已不成立。修法是把条件放进写语句本身：`UPDATE ... WHERE available > 0`。数据库在执行这条写入时检查条件，检查与修改不可分割。
+第二个请求写入时，早先读到的库存已经过时。可以先用 `SELECT ... FOR UPDATE` 锁住库存行，再在同一事务里判断并写入，适合还要用库存值做其他决策的流程。本例只须判断能否扣减，所以把检查直接放进 `UPDATE ... WHERE available > 0`。并发请求仍在同一行上排队，应用少发一次查询。
 
 ## 两张表各守住什么？
 
@@ -56,7 +56,7 @@ INSERT INTO inventory VALUES ('SKU-7', 1);
 
 ## 同一操作怎样被认出来？
 
-幂等键让服务把“同一操作的重试”与“一次新的操作”区分开。本章给出的幂等记录契约是全领域的权威定义，主线四的导出任务和 webhook 收件箱都沿用它：
+仅凭账户、SKU 和数量去查旧记录，服务分不出“上一单没收到响应”和“用户想再预留一件”。有两件库存时，把前者当新操作会扣两件，把后者当重试则会吞掉合法预留。若业务天然有“一笔订单只预留一次”这样的稳定 ID，可直接用它识别操作。这里允许多次独立预留，由客户端为每次意图分配幂等键，服务多保存一份可回查的请求指纹与业务结果。主线四的导出任务和 webhook 收件箱都沿用这个契约：
 
 1. **作用域键是 `(账户, 主体, 幂等键)`。** 键只在这个范围内唯一。别的主体即使猜到同一个键字符串，也落在另一个作用域里，读不到这里的结果。
 2. **请求指纹识别意图。** request fingerprint (请求指纹) 是规范化后业务参数（这里是 SKU 与数量等）的稳定摘要。同一个键配上不同参数，说明调用方复用了键却换了意图。
@@ -201,7 +201,7 @@ API 在已重新授权的作用域内比较指纹，得到流程图底部三个�
 
 B 没有走到 `INSERT`，从未占用这个键，所以既不会等 A，也不会被判为参数冲突。之后 B 若用同一个键再提交一次 `SKU-8` 的请求，预查就会看到 A 的 `SKU-7` 记录，因指纹不同返回冲突。反过来，如果 `SKU-8` 有货，B 会走到 `INSERT`，在唯一性检查处等待 A：A 提交则 B 撞键，A 回滚则 B 成功。
 
-复合主键只在真正写入 `reservations` 时裁决，不会预先锁住所有使用这个键的请求。如果产品要求“同一个键第一次到达就固定结果，包括失败”，最小的成功记录模式做不到，需要另设前置占键协议：请求一到就以作用域键插入一条“处理中”记录并提交，后续请求在这条记录上裁决。这是另一套契约，不能从本章的事务推出来。
+复合主键只在写入 `reservations` 时裁决。若产品允许用原键在补货后再试，只保存成功记录就够了。若要求在检查库存前就认定该键对应的请求，连缺货结果也要重放，可以先提交一条带指纹的“处理中”记录，再按同一个键记录终态。多出的一次提交也留下了一个故障窗口，占键后崩溃时需要恢复处理中记录。
 
 ## 响应丢失时，记录怎样认出原操作？
 
@@ -269,6 +269,7 @@ CREATE TABLE draw_entries (
 
 > [!info]- 来源
 > - **Read Committed 的语句快照；并发 `UPDATE` 等待前一个更新者，提交后在新行版本上重检 `WHERE`，回滚则基于原行继续；`ON CONFLICT DO NOTHING` 在 Read Committed 下可能因快照不可见的结果而不插入**（“条件 UPDATE 怎样让并发请求排队？”“零行或唯一冲突之后怎样下结论？”）：[PostgreSQL 18, Transaction Isolation](https://www.postgresql.org/docs/18/transaction-iso.html)，§13.2.1，核对于 2026-11-11。
+> - **显式锁定读取的持锁范围**（“先读后写为什么会超卖？”）：[PostgreSQL 18, Explicit Locking](https://www.postgresql.org/docs/18/explicit-locking.html#LOCKING-ROWS)，§13.3.2。
 > - **`UPDATE ... RETURNING` 只返回实际更新的行；位置参数在各自的语句内绑定**（“一次预留怎样执行？”）：[PostgreSQL 18, UPDATE](https://www.postgresql.org/docs/18/sql-update.html)；[PREPARE](https://www.postgresql.org/docs/18/sql-prepare.html)，核对于 2026-11-11。
 > - **主键、唯一、外键、CHECK 与 NOT NULL 的行为，CHECK 对 NULL 放行**（“两张表各守住什么？”）：[PostgreSQL 18, Constraints](https://www.postgresql.org/docs/18/ddl-constraints.html)，§5.5.1–5.5.5，核对于 2026-11-11。
 > - **事务全有或全无、提交时一同可见；报错后须回滚或回到 savepoint**（“零行或唯一冲突之后怎样下结论？”“库存还有余量时……”）：[PostgreSQL 18, Transactions](https://www.postgresql.org/docs/18/tutorial-transactions.html)，§3.4；[ROLLBACK](https://www.postgresql.org/docs/18/sql-rollback.html)，核对于 2026-11-11。

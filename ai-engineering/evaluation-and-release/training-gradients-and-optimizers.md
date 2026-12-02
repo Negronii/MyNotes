@@ -1,6 +1,6 @@
 # 训练损失怎样变成每个权重矩阵的更新？
 
-[训练怎样让这些参数变得更会预测？](../model/how-training-updates-parameters.md)已经讲了概念：模型对每个位置算出 logits，和真实的下一个词元比较得到一个标量 cross-entropy (交叉熵) 损失；backpropagation (反向传播) 把误差沿计算图分给每个参数，optimizer (优化器) 再据此改参数。本章把这两步算到矩阵层面：先在一次矩阵乘法上手算参数梯度和输入梯度，再让梯度穿过 attention、FFN、归一化、残差和 embedding，辨析冻结、detach 与离散选择各切断了什么，最后看 SGD、AdamW 和 Muon 怎样把同一份梯度变成新参数。加载已有权重只是给出计算起点，本身既不算梯度也不改参数。
+[训练怎样让这些参数变得更会预测？](../model/how-training-updates-parameters.md)已经讲了概念：模型对每个位置算出 logits，和真实的下一个词元比较得到一个标量 cross-entropy (交叉熵) 损失；backpropagation (反向传播) 把误差沿计算图分给每个参数，optimizer (优化器) 再据此改参数。本章把这两步算到矩阵层面：先手算一次矩阵乘法的参数梯度和输入梯度，再跟踪梯度怎样穿过 attention、feed-forward network (前馈网络，FFN)、归一化、残差和 embedding，最后看看几种优化器怎样用梯度更新参数。
 
 与主线一玩具模型的关系只在这里说一次：第一节沿用[模型怎样把提示词算成下一个词元？](../model/next-token-computation.md)那套玩具 tokenizer 的训练样本，但把输出类别缩成两类、输入和权重人为指定，以便手算；它不是玩具 Transformer 的真实隐藏状态。从第二节起改用一般的 block 记号，不再带具体数值。全章数值都是按公式复算的教学值，不是训练测量。
 
@@ -114,11 +114,11 @@ $$
 
 ## 反向模式自动微分怎样把局部规则串成整张图？
 
-真实模型由许多算子串接。框架用 reverse-mode automatic differentiation (反向模式自动微分) 统一处理：从 $\partial L/\partial L=1$ 开始，沿前向实际执行过的算子逆序传播；每个算子用自己的局部导数处理收到的上游梯度，再交给它的输入。上一节的 $X^TD$ 和 $DW^T$ 就是矩阵乘法这个算子的局部规则。
+复核刚才的 $G_{W_{11}}$ 时，可以给 $W_{11}$ 加一个很小的量，重算损失，再用损失差除以扰动量。这叫有限差分。逐个坐标这样算，要为每个可训练参数再跑一次前向。
 
-一个标量损失要对大量参数求导时，反向模式一次反向遍历就得到全部梯度，不必为每个参数分别扰动并重跑前向，也不必存下“输出坐标 × 参数坐标”的完整 Jacobian (雅可比矩阵)。代价是要保存（或重新计算）前向的中间激活。
+reverse-mode automatic differentiation (反向模式自动微分) 沿用上一节的链式法则，从 $\partial L/\partial L=1$ 开始逆序传播。每个算子用局部规则（例如 $X^TD$ 和 $DW^T$）接着往前传。对一个标量损失，一次反向遍历就能求出所有所需梯度，代价是要保存或重算前向的中间激活。
 
-接下来追踪的是一个 pre-norm (前置归一化) decoder-only self-attention block。$H_\ell$ 是第 $\ell$ 个 block 的输入，有 $T$ 个位置和 $d_{model}$ 个特征。前向依次经过两次归一化、两个子层和两次残差加法：
+接下来追踪一个 decoder-only self-attention block。原始 Transformer 在子层加回残差后归一化。Xiong 等人的分析发现，在其初始化假设下，后置归一化容易让靠近输出的梯度偏大，学习率预热可以缓和这一问题。下面用 pre-norm (前置归一化)，进子层前先归一化，残差旁路直接传输入。已有权重仍要按它实际采用的结构求导。设第 $\ell$ 个 block 的输入 $H_\ell$ 有 $T$ 个位置、$d_{model}$ 个特征。
 
 $$
 R_{att}=\operatorname{Norm}_1(H_\ell),\qquad
@@ -206,7 +206,7 @@ $$
 
 图里只画这一处局部合流。由于 $R=\operatorname{Norm}_1(H_\ell)$，$G_R$ 还要穿过归一化的局部导数，才成为 attention 分支对 $H_\ell$ 的贡献 $G_{H_\ell}^{attn}$；它再与残差直通的梯度相加，才是完整的 $G_{H_\ell}$（见 FFN 一节末尾）。
 
-**cross-attention (交叉注意力) 不能套用单个 $R$ 的公式。** query 与 key/value 来自不同输入时：
+上面的 self-attention 从同一串表示取 Q、K 和 V。翻译的解码器还要读源句，cross-attention (交叉注意力) 就用目标句的 Q 去查源句的 K/V。投影和加权运算相同，梯度要分别传回两份输入。
 
 $$
 G_{R_Q}=G_QW_Q^T,\qquad
@@ -215,7 +215,7 @@ $$
 
 Q 的梯度回到 query 的来源；K 和 V 共享 key/value 输入，在那里相加。$T_q\ne T_k$ 的另一个常见场景是增量解码：当前 query 只有一行，K/V 轴包含整个可读前缀。
 
-**RoPE 的反向是乘旋转矩阵的转置。** 前向里 Q、K 还会经过 rotary positional embedding (旋转位置编码，RoPE)。行向量记法下若 $q'=q\operatorname{Rot}_t$，则
+两个位置的键向量完全相同时，单看点积无法区分它们。用 [rotary positional embedding (旋转位置编码，RoPE)](../model/next-token-computation.md#RoPE%20怎样把位置写进分数？) 时，点积前按位置旋转 Q/K，反向再乘同一个旋转矩阵的转置。行向量记法下，若 $q'=q\operatorname{Rot}_t$，就有
 
 $$
 G_q=G_{q'}\operatorname{Rot}_t^T,
@@ -223,7 +223,7 @@ $$
 
 K 同理，`t` 是该 query 或 key 的位置。也就是先算出对旋转后 Q/K 的梯度（上一节第三步），再乘转置映回投影输出。前面省略 RoPE 只为缩短推导，不表示真实模型可以去掉它。
 
-**多头时，先过输出投影再切回各头。** 有 `h` 个头时，拼接 $H_{cat}=\operatorname{Concat}(Z_1,\ldots,Z_h)$ 形状为 $T_q\times(hd_h)$，$W_O$ 为 $(hd_h)\times d_{model}$，$O=H_{cat}W_O$。反向：
+单头只产生一张位置权重表。若想让不同投影各有一张权重表，例如一张偏向邻近词元、一张偏向远处线索，就用多头，各头仍用同一注意力公式。$h$ 个头[拼接后再投影](../model/next-token-computation.md#多个头怎样合并，又怎样加回残差流？)，得到 $O=H_{cat}W_O$，其中 $H_{cat}$ 为 $T_q\times(hd_h)$，$W_O$ 为 $(hd_h)\times d_{model}$。反向时先过输出投影。
 
 $$
 G_{H_{cat}}=G_OW_O^T,\qquad G_{W_O}=H_{cat}^TG_O.
@@ -235,7 +235,7 @@ $$
 
 ## FFN、归一化和残差处，梯度怎样分流又合流？
 
-门控 FFN 先把每个位置投影到更宽的维度，逐元素门控后再投影回 $d_{model}$。gate (门控) 支路经过 SiLU 激活，candidate (候选) 支路提供逐元素相乘的另一项：
+普通 FFN 先升维并激活，再降维回 $d_{model}$。[SwiGLU](../model/next-token-computation.md#SwiGLU%20的门控) 用同一个输入再做一次投影，得到 gate (门控) 支路，经 SiLU 激活后逐元素缩放 candidate (候选) 支路。反向也多一条梯度路径。Shazeer 在 T5 对照中把中间宽度从 3072 减到 2048，让三份矩阵与原来两份的参数量相同。
 
 $$
 A_g=R_{ffn}W_g,\qquad A_u=R_{ffn}W_u,\qquad
@@ -275,13 +275,13 @@ G_{U_\ell}=G_{H_{\ell+1}}+G_{U_\ell}^{ffn},\qquad
 G_{H_\ell}=G_{U_\ell}+G_{H_\ell}^{attn}.
 $$
 
-整个 block 的反向因此是：从 $H_{\ell+1}$ 经第二次残差回到 $U_\ell$，再经 attention 残差回到 $H_\ell$，然后进入上一层。有些模型不用普通残差，例如 mHC 把单条旁路扩展为多条状态流的混合，混合系数也由状态算出；这时梯度沿实际执行的各条状态流和系数的计算路径返回，结构见[MoE、mHC 和 MTP 分别改了 Transformer 的哪一块？](../model/architecture-variants.md)。无论结构如何，前向没经过的边不会把损失传回去。
+梯度先经第二次残差回到 $U_\ell$，再经 attention 残差回到 $H_\ell$。如果把单条残差流扩成 [mHC 的多条残差流](../model/architecture-variants.md#mHC：把一条残差流扩成四条)，还要沿各条流和混合系数的计算路径传回梯度。
 
 ## 梯度怎样到达 embedding，共享词表头时又怎样相加？
 
 梯度最终到达最底层的 embedding。embedding lookup (嵌入查表) 从 $E\in\mathbb{R}^{N\times d}$ 中按整数 ID 取一行：位置 `t` 的 ID 是 `q` 时，$X_t=E_{q,:}$。反向把该位置的 $G_{X,t}$ 加到 $G_E$ 的第 `q` 行。同一 ID 出现多次，贡献累加；ID 本身是离散整数，不从连续损失得到普通梯度。
 
-若 embedding 表与 language model head (语言模型头，LM head) 绑定（weight tying），按行向量约定必须有 $C=N$ 且 $W=E^T$。查表路径汇总的梯度 $G_{lookup}\in\mathbb{R}^{N\times d}$ 与输出打分路径的 $G_W^T\in\mathbb{R}^{N\times d}$ 形状相同，共享表的完整梯度是两者之和：
+embedding 和 language model head (语言模型头，LM head) 可以分别学习。若都用大小为 $N$ 的词表、宽度都是 $d$，各存一份共 $2Nd$ 个参数。weight tying (权重共享) 用同一份表查输入词元、给输出词元打分，省去 $Nd$ 个参数，两处用法也要共同接受梯度。若需要独立表示，可以保留两份。绑定后按行向量约定有 $C=N$ 且 $W=E^T$，所以 $E$ 要接收两条路径的梯度。
 
 $$
 G_E=G_{lookup}+G_W^T.
@@ -299,7 +299,7 @@ $$
 
 **冻结。** LoRA 是典型例子：有效权重 $W'=W+\Delta W$，基础矩阵 $W$ 冻结，低秩增量 $\Delta W$ 的两个因子可训练；梯度仍可穿过冻结的 $W$ 回到输入。手算见[什么时候该微调，LoRA、SFT 和 DPO 各改了什么？](fine-tuning-lora-sft-dpo.md)。PyTorch 2.15 中，`requires_grad=False` 让这个参数本身不接收梯度；只要乘法的另一个输入需要梯度，这次乘法仍会被记录，用来算那个输入的梯度。
 
-**detach 与离散选择一起出现时。** DeepSeek-V3.2 的稀疏注意力先用 indexer 打分、再按 top-k 选位置，训练时用 detach、离散选择和 indexer 自己的辅助损失共同限定梯度路径，见[DeepSeek 怎样压缩长上下文的注意力状态？](../model/deepseek-compressed-attention.md)。DeepSeek-V4 报告公开了训练阶段安排，但没有给出能直接照用的完整 indexer 损失和 detach 配方；不应从推理代码里的整数选择反推 V4 的训练损失。
+**detach 与离散选择一起出现时。** 稠密注意力读全部可见位置的 K/V。DeepSeek-V3.2 用 indexer (索引器) 先选出得分最高的 $k$ 个位置，只对其中的 K/V 做主注意力。离散位置 ID 接不回选择决策的梯度，所以另用辅助损失训练 indexer，并 detach 它的输入，让这项损失留在该分支。机制见[离散选择之前的索引器怎样训练？](../model/deepseek-compressed-attention.md#离散选择之前的索引器怎样训练？)。V4 的完整 indexer 损失与 detach 配方仍待核实。
 
 共享层多轮执行时，对跨轮状态做 `detach` 可以限制末轮损失向前回传的轮数，见[截断与逐轮监督的算例](../model/recurrent-depth-transformers.md#截断和深度监督各改哪条路径？)。
 
@@ -313,7 +313,7 @@ $$
 
 ### SGD：沿梯度反方向走一步
 
-stochastic gradient descent (随机梯度下降，SGD)：
+数据少时，可以算完全体样本的平均梯度再更新。训练集变大后，做一步也要等整批梯度算完。stochastic gradient descent (随机梯度下降，SGD) 沿用同一更新式，用抽取的小批量估计梯度，各批的方向会有波动。
 
 $$
 W_t=W_{t-1}-\eta G_t.
@@ -323,7 +323,7 @@ $\eta$ 是学习率，决定这一步走多远。沿用第一节的 $G_W$、取 
 
 ### AdamW：逐坐标按历史缩放
 
-AdamW 为每个可训练坐标维护两类历史：$m_t$ 是梯度的指数滑动平均；$v_t$ 是梯度平方的指数滑动平均（不是先减均值的方差）。从全零状态开始：
+SGD 用同一个学习率缩放每个坐标的梯度。若损失在一个方向很陡、另一个方向很平，为了稳定而调小学习率时，平缓方向也会走得慢。Adam 用各坐标的梯度历史调整步长，直接加到梯度里的 L2 惩罚也会受这种缩放影响。AdamW 保留自适应步长，把权重衰减单独作用于参数，同时维护梯度和梯度平方的两份指数滑动平均 $m_t$、$v_t$，都从零开始。
 
 $$
 m_t=\beta_1m_{t-1}+(1-\beta_1)G_t,\qquad
@@ -336,7 +336,7 @@ $$
 W_t=(1-\eta\lambda)W_{t-1}-\eta\frac{\widehat m_t}{\sqrt{\widehat v_t}+\epsilon}.
 $$
 
-`⊙`、平方根、除法和衰减都逐坐标执行。$\beta_1$、$\beta_2$ 控制新梯度替换旧历史的速度；偏差校正补偿状态从零开始造成的初期低估；$\epsilon$ 防止除零。decoupled weight decay (解耦权重衰减) 直接缩小参数，不进入 $m_t$ 或 $v_t$。
+`⊙`、平方根、除法和衰减都逐坐标执行。$\beta_1$、$\beta_2$ 控制新梯度替换旧历史的速度，偏差校正补偿状态从零开始造成的初期低估，$\epsilon$ 防止除零。decoupled weight decay (解耦权重衰减) 直接缩小参数，$m_t$ 和 $v_t$ 只由梯度更新。SGD 已能稳定达到同一训练目标时，仍可用它节省优化器状态。
 
 > [!example] AdamW 第一步怎样更新 $W_{11}$？
 > 沿用 $W_{11}=\ln2$、$G_{11}=1/12$，从 $m_0=v_0=0$ 开始，取 $\eta=0.01$、$\lambda=0.1$、$\beta_1=0.9$、$\beta_2=0.95$、$\epsilon=10^{-20}$（相对梯度可忽略）。偏差校正后 $\widehat m_1=1/12$、$\widehat v_1=(1/12)^2$，自适应项约为 `1`。参数先由衰减从 $\ln2$ 缩为 $0.999\ln2$，再减去 `0.01`，得到 $W_{11}\approx0.682454$。
@@ -345,7 +345,7 @@ $$
 
 ### Muon：把整个矩阵梯度变成正交化方向
 
-Muon 是针对隐藏层二维权重矩阵的优化器，不是新的反向传播方法；输入仍是反向传播算好的 $G_t$。Keller Jordan 的原始说明建议把标量、向量和输入/输出层参数交给 AdamW 等标准优化器。
+AdamW 按坐标缩放梯度，Muon 则直接调整整个更新矩阵的方向强度。以下面的对角矩阵 $\operatorname{diag}(9,1)$ 为例，整张矩阵乘同一个标量仍保留 9:1 的比例。Muon 用矩阵动量把非零奇异值拉近，代价是多做矩阵迭代，分片时还可能多通信。对标量、向量和输入输出层，Jordan 的原始说明建议继续用 AdamW。
 
 **动量与 Nesterov 型方向。** 按 DeepSeek-V4 报告 Algorithm 1 的写法，先累积矩阵动量，再形成要正交化的方向（其他实现的动量写法可能不同）：
 
@@ -367,9 +367,11 @@ $$
 
 **为什么要完整矩阵。** NS 迭代的矩阵乘法把不同行列方向耦合起来，把一张逻辑权重切块后各自迭代，通常不等价于对完整矩阵迭代。
 
-AdamW 逐坐标累计梯度与梯度平方再逐坐标缩放；Muon 按逻辑矩阵累计动量，正交化方向后按形状缩放。两者都从同一份梯度开始，差别只在怎样把梯度和历史状态变成更新。哪些参数交给哪种优化器，属于具体训练配方。
+Liu 等人拟合所测模型和数据的缩放曲线，估计在各自计算最优的配置下，达到相近损失时 Muon 约需 AdamW 的 52% 训练 FLOPs（浮点运算次数）。耗时还要实测通信和内核效率。
 
 ### 实例：DeepSeek-V4 的 Muon 配方（技术报告 v1，2026-11-11 核对）
+
+DeepSeek-V4 要在沿用 AdamW 学习率的同时控制每个矩阵的更新幅度。它按矩阵形状缩放更新的 root mean square (均方根，RMS)，并协调分片以计算完整矩阵的更新。报告给出部署的配方，若要归因于优化器，还需同模型、同算力的对照。
 
 - **参数分工。** V4 在大多数矩阵参数上用 Muon；embedding、prediction head (预测头)、mHC 静态偏置与门控因子、RMSNorm 权重交给 AdamW。按这个分工，第一节那张词表打分矩阵会由 AdamW 更新；下面的例子只演示一般矩阵怎样得到方向。
 - **NS 系数。** 前 8 步用 $(a,b,c)=(3.4445,-4.7750,2.0315)$，后 2 步改用 $(2,-1.5,0.5)$，共 10 步；每步对奇异值 $x$ 作用 $x'=ax+bx^3+cx^5$。
@@ -396,8 +398,10 @@ AdamW 逐坐标累计梯度与梯度平方再逐坐标缩放；Muon 按逻辑矩
 一步结束时，参数从 $W_{t-1}$ 变为 $W_t$，优化器状态同步更新；下一步用 $W_t$ 重新前向、算新的损失和梯度。本章的规则在两条支线里直接复用：微调时，[LoRA 冻结基础矩阵、只让梯度落到低秩因子上](fine-tuning-lora-sft-dpo.md)；强化学习时，[检查器的奖励变成每个已采样词元的优势权重](reward-based-reasoning-training.md)，之后同样经反向传播和优化器更新参数。
 
 > [!info]- 来源
+> - **前置与后置归一化的初始化梯度对照。** Xiong et al., [*On Layer Normalization in the Transformer Architecture*](https://proceedings.mlr.press/v119/xiong20b.html)，ICML 2020，§§2–4：归一化位置、输出端梯度与学习率 warm-up，结论限于论文的初始化分析和实验。
+> - **FFN 激活与门控、输入输出词嵌入共享。** Shazeer, [*GLU Variants Improve Transformer*](https://arxiv.org/abs/2002.05202)，2020，§§1–3；Press and Wolf, [*Using the Output Embedding to Improve Language Models*](https://aclanthology.org/E17-2025/)，EACL 2017，§§2–3。梯度与参数量按正文形状推导。
 > - **交叉熵与反向模式（第一、二节；“冻结、detach”一节）。** [PyTorch `CrossEntropyLoss` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.nn.CrossEntropyLoss.html)：输入为未归一化 logits，类别索引目标、忽略位置与平均规则；本例取无类别权重、无 label smoothing。[PyTorch Autograd mechanics 2.15](https://docs.pytorch.org/docs/2.15/notes/autograd.html)：“How autograd encodes the history” 说明计算图沿链式法则反向求导，“Setting `requires_grad`” 说明只有启用梯度的叶参数累积参数梯度、所需输入梯度仍沿已记录运算传播。[`torch.Tensor.detach` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.Tensor.detach.html)：detach 返回与当前图分离的张量。[Baydin et al., *Automatic Differentiation in Machine Learning: A Survey*, arXiv v4, 2018-02-05, §§3.2、4.2](https://arxiv.org/html/1502.05767v4#S3.SS2)：反向模式从标量目标沿计算图计算对多个输入的导数。
 > - **Attention 与位置旋转（两节 attention 反向）。** [*Attention Is All You Need*, v7, §3.2](https://arxiv.org/html/1706.03762v7#S3.SS2) 给出 $QK^T$、softmax 与 $AV$ 的前向结构；[RoFormer, v5, §3.2.2, equations 14–16](https://arxiv.org/html/2104.09864v5#S3.SS2) 定义 Q/K 位置旋转。反向式由本章按链式法则从这些前向关系推导，RoPE 的转置来自对右乘矩阵求导。
 > - **AdamW（“AdamW”小节）。** [Kingma and Ba, *Adam: A Method for Stochastic Optimization*, arXiv v9, Algorithm 1](https://arxiv.org/abs/1412.6980v9)：矩估计与偏差校正；[Loshchilov and Hutter, *Decoupled Weight Decay Regularization*, arXiv v3, §2](https://arxiv.org/html/1711.05101v3#S2)：权重衰减与自适应更新解耦；[PyTorch `AdamW` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.optim.AdamW.html)：更新公式与参数。
-> - **Muon 机制（“Muon”小节）。** Jordan, [*Muon: An optimizer for hidden layers in neural networks*](https://kellerjordan.github.io/posts/muon/), 2024-12-08：面向隐藏层二维权重，用 Newton–Schulz 近似正交化，其余参数交给标准优化器；Liu et al., [*Muon is Scalable for LLM Training*, arXiv v1](https://arxiv.org/html/2502.16982v1), §§2.1–2.3：大模型中的更新缩放与分布式实现。
+> - **Muon 机制（“Muon”小节）。** Jordan, [*Muon: An optimizer for hidden layers in neural networks*](https://kellerjordan.github.io/posts/muon/), 2024-12-08：面向隐藏层二维权重，用 Newton–Schulz 近似正交化，其余参数交给标准优化器；Liu et al., [*Muon is Scalable for LLM Training*, arXiv v1](https://arxiv.org/html/2502.16982v1), §§2.1–2.3、§3.2：大模型中的更新缩放与分布式实现，训练 FLOPs 来自本文缩放比较。
 > - **DeepSeek-V4 配方（AdamW 例中的超参数；“实例：DeepSeek-V4 的 Muon 配方”）。** DeepSeek-AI, [*DeepSeek-V4* Technical Report v1](https://arxiv.org/html/2606.19348v1)：§2.4 Algorithm 1 给出动量、Nesterov 方向、缩放与权重衰减，式 (28) 与 “Hybrid Newton-Schulz Iterations” 给出 8+2 步系数；§3.4.1 “Efficient Implementation of Muon” 说明完整梯度矩阵与 hybrid ZeRO bucket；§4.2.2 “Training Setups” 给出 AdamW/Muon 参数分工与 V4-Flash/Pro 数值。2026-11-11 核对。

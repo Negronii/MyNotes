@@ -1,6 +1,6 @@
 # Proxy 能拦截什么，又在哪里拦不住？
 
-`new Proxy(target, handler)` 创建一个 Proxy (代理对象)，让你在读、写、删、枚举、调用、构造这些对象操作上插入自己的逻辑：记录、校验、改写或拒绝。本章先说明 Proxy 拦的是哪一层的操作，再用报表服务的例子看 receiver (接收者)怎样决定 getter 的 `this` 和写入落点，最后列出它拦不住的地方：内部槽、私有字段、trap 结果的不变量、绕过代理的原始引用。读者需要先知道属性沿原型链查找、getter/setter 以接收者为 `this`（见[读写一个属性时，JavaScript 沿什么规则查找、落在哪里？](./objects-properties-and-prototypes.md)）。
+只想校验报表服务的 `label`，用一个 setter 就能接住该字段的赋值。如果筛选条件的键由用户操作动态决定，给已知键安装访问器就会漏掉后来新增的键。`new Proxy(target, handler)` 创建一个 Proxy (代理对象)，调用者仍能用属性读写等普通语法，代理则能按操作拦截未知的键。代价是调用方要拿代理引用，直接操作原对象会绕过它。属性沿原型链查找以及 getter/setter 的 `this` 规则，见[读写一个属性时，JavaScript 沿什么规则查找、落在哪里？](./objects-properties-and-prototypes.md)。
 
 ## Proxy 把内部方法交给 trap
 
@@ -25,7 +25,7 @@ JavaScript 的读取、赋值、删除等操作，在规范里都落到对象的
 
 ## Reflect：按内部方法原样转发
 
-Reflect (反射 API)有 13 个函数，名字和参数与 13 个 trap 一一对应，例如 `Reflect.get(target, key, receiver)` 就是对 `target` 执行 `[[Get]]`。trap 里通常用它把操作转发给 target，只在需要的地方加逻辑。`Reflect.set`、`Reflect.defineProperty` 返回布尔值表示成功与否，而不是抛错，正好对上 trap 的返回约定。
+记录一次普通读写后，直接用 `target[key]` 可以取到值。但一旦属性是访问器，这会从 target 重新发起读取，丢掉原来操作的 receiver (接收者)。Reflect (反射 API)有 13 个函数，与 13 个 trap 一一对应，例如 `Reflect.get(target, key, receiver)` 能把同一个 receiver 交给 target 的 `[[Get]]`。同理，`Reflect.set`、`Reflect.defineProperty` 会把内部操作拒绝写入的结果作为 `false` 交回，适合直接作为 trap 的返回值。无效参数或内部操作抛出的异常仍会传播。
 
 读写属性的 trap 和 Reflect 函数都带一个 `receiver` 参数，它决定 getter/setter 里的 `this`，以及赋值最终落在哪个对象上。`Reflect.get` / `Reflect.set` 省略它时默认用 target，不会自动猜出原来的代理。下一节的差别全部来自这一点。
 
@@ -322,7 +322,7 @@ product.price; // -1：校验只覆盖了赋值路径
 
 ## 函数代理保留调用与构造能力
 
-Proxy 的 target 和 handler 只要求是对象，所以函数也能被代理：target 可调用，代理就可调用；target 可构造，代理就可构造，`construct` trap 必须返回对象。`new` 的完整步骤见[new 一个对象时发生了什么？](./construction-and-new.md)；这里要点是 trap 必须把 `newTarget` 一起转发。
+给普通函数调用加日志，用[`apply` 包装](./wrapping-functions.md#包装通则：用%20apply%20转发，用%20finally%20收尾)就够了。构造调用还要保留实际发起 `new` 的类，直接用 `target.apply` 会丢掉 `new.target`。用函数代理时，target 可调用，代理就可调用。target 可构造，代理就可构造。要保持继承时的实例原型，`construct` trap 还要把 `newTarget` 传给 `Reflect.construct`，并返回构造出的对象。`new` 的完整步骤见[new 一个对象时发生了什么？](./construction-and-new.md)。
 
 ~~~javascript
 function ReportFactory(prefix) {
@@ -360,10 +360,8 @@ try {
 
 Vue 的响应式实现可以用“操作是否经过拦截路径”来理解：
 
-- **Vue 2** 在初始化时为已有属性安装 getter/setter。之后直接给对象新增属性（例如给筛选条件对象加一个新键），不经过任何 setter，也就不被追踪，需要用 `Vue.set` 之类的 API 添加响应式属性。
+- **Vue 2** 在初始化时为已有属性安装 getter/setter。如果筛选字段事先知道，可以预先声明。之后给嵌套的筛选条件直接加新键，不经过任何 setter，依赖它的界面也就不会随这次赋值刷新。维护旧项目时用 `Vue.set` 给嵌套对象添加响应式属性。
 - **Vue 3** 的 `reactive()` 改用 Proxy：读取时经 `get` 等 trap 记录依赖；经代理且值确实变化的写入触发相关依赖，新键赋值也经过 trap。但绕过代理直接改原对象时，数据变了，这次更新却不会被触发——正是上文“原始引用绕过代理”的边界。`ref.value` 仍通过 getter/setter 工作。
-
-这是框架选择的操作路径，不是所有应用都要照搬。
 
 ## 访问器还是 Proxy
 

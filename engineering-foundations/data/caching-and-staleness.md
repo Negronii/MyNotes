@@ -4,7 +4,7 @@
 
 ## cache-aside：应用怎样读写缓存
 
-cache-aside (旁路缓存) 由应用自己协调缓存和数据库：
+读取量小或必须读到当前状态时，直接查数据库更省事。如果有几百次请求读取同一份报表表示，每次回源都会重复查询。cache-aside (旁路缓存) 让应用在未命中时查询并回填，供后续请求复用。应用也要管理缓存键、失效和陈旧窗口。
 
 - **读：** 先 `GET` 缓存；命中就用缓存值。未命中就读数据库，再用 `SET key value EX 秒数` 回填，给条目一个 TTL (time to live，存活时间)。
 - **写：** 在数据库事务里更新并提交，然后 `DEL` 受影响的缓存键，让下一次读取回源。
@@ -36,7 +36,7 @@ report:v1:acct-17:42:zh-CN
 
 ## 能不能缓存“不存在”？
 
-可以，但有前提。只有数据库**明确确认**报表不存在时，才短时缓存一个 `not-found`，这叫 negative caching (负缓存)。查询出错、超时都不是“不存在”。
+只缓存查到的报表时，一个反复被请求的已删除报表仍会次次回源。数据库明确确认报表不存在后，可以短时缓存一个 `not-found`，这叫 negative caching (负缓存)。查询出错、超时仍要按失败处理。不存在的 ID 很少被重查、或新建对象必须立刻可见时，继续回源可省下这份状态和失效逻辑。
 
 创建报表时，要删除它所有语言的负缓存键。即使这样，创建之前就已开始的一次未命中读取，仍可能在创建之后才把“不存在”回填进缓存。这和后文“TTL 为什么不是一致性保证”一节的旧值回填是同一种竞态，同样受后文的 D + T 条件约束。
 
@@ -49,7 +49,7 @@ report:v1:acct-17:42:zh-CN
 先提交再删避免了这个顺序，但还要做到两点：
 
 - **删全所有变体。** 删除该账户、该报表的所有语言表示和负缓存键，而不只是当前请求的 `zh-CN`。语言集合有界时可以逐一生成键；存在按主体过滤的表示时，还要覆盖它们。
-- **补上两系统之间的缺口。** 数据库提交和 Redis `DEL` 属于两个系统，没有一个事务能让它们原子地一起成功。提交后进程崩溃或 `DEL` 失败，旧条目会一直留到被删除、被淘汰或到期。解决办法是 transactional outbox (事务发件箱，之后简称 outbox)：把“报表 42 已变更”的失效意图和业务更新写在同一个数据库事务里，再由 relay (中继) 反复尝试删除，直到成功。这样失效一定会发生，但 relay 成功之前旧值仍可命中。outbox 的完整机制见[耗时任务怎样被持久受理，并保证一定会被唤醒？](../services/durable-job-acceptance-and-outbox.md)。
+- **补上两系统之间的缺口。** 数据库提交后，进程可能在 Redis `DEL` 成功前崩溃。若靠到期已能满足下文的陈旧上界，直接删键就够了。若要让失效在重启后仍可重试，就让失效意图随业务更新一同提交，由中继执行删除。删除成功前仍可能命中旧值。见[事务发件箱怎样补上双写缺口](../services/durable-job-acceptance-and-outbox.md#数据库和消息代理之间的缺口怎样补上？)。
 
 先提交再删仍挡不住一种情况：删除之前就已读到旧值、删除之后才回填的读取。下一节专门看它。
 
@@ -86,7 +86,7 @@ report:v1:acct-17:42:zh-CN
 
 满足这两个条件时：提交后的任何旧回填不晚于提交后 D 发生，再存活至多 T；提交时已有的旧条目至多再存活 T。所以**最后一次旧值命中不晚于提交后 D + T**。这个上界是在同一个正常推进的时钟下、按过期检查的粒度说的，不是计入时钟误差的墙钟承诺。
 
-本例只看 `zh-CN` 一个表示：D = 3 − 1 = 2 秒，T = 30 秒，D + T = 32 秒，与上一节的时序一致。多种语言时，D 与 T 要覆盖所有变体及其回填路径。
+若能保证 `zh-CN` 的旧值最迟在上图的 `t=3` 回填，则 D = 3 − 1 = 2 秒，T = 30 秒，上界是 32 秒。上线时要从所有变体及其回填路径取上界。图中只演示了一次回填。
 
 反过来，**若无法证明 D 有上限，TTL 不提供任何全程的陈旧上界。** 例如回填可能被无限重试，或者回填来源是延迟没有上限的副本。
 
@@ -98,7 +98,7 @@ report:v1:acct-17:42:zh-CN
 - `DEL` 之后键为空，没有 v4 可供比较，迟到的 v3 回填照样成功；
 - 版本标记若也放在可淘汰的缓存里，它可能和值一起被淘汰。
 
-read-your-writes (读己之写) 只保证一个请求方看得到**自己**刚提交的写入：请求带上自己刚提交的版本号 v4，读取时绕过缓存，或只接受不低于 v4 的缓存值。它不保证读到别人更新的写入。
+保存 v4 后若立刻读缓存，写入者可能看到 v3，以为保存没成功。read-your-writes (读己之写) 要求写入者至少能看到自己已提交的版本。保存后直接用能看到该提交的权威读就能做到。若也想复用缓存，可以让客户端或会话携带最低版本 v4，命中 v4 或更新版本才复用，其余走权威读。
 
 要让每个请求都读到当前版本，只有两条路：走一条能看到该提交的权威读取；或在读取时取得一个与数据库提交一致的持久版本门槛，只接受不低于门槛的缓存值。这个门槛必须覆盖空键、淘汰和所有表示变体；门槛若是异步更新的，从提交到门槛更新之间仍有旧值窗口。单靠 Redis 的 TTL 与版本比较做不到这一点。前端查询缓存在保存成功后仍可能读到旧数据，是同一问题的应用，见[服务端数据怎样缓存、刷新和乐观更新，迟到的响应又归谁？](../../frontend/ui-state/server-state-and-optimistic-updates.md)。
 
@@ -113,8 +113,8 @@ read-your-writes (读己之写) 只保证一个请求方看得到**自己**刚�
 一个热门键过期的瞬间，100 个并发请求可能同时未命中、各自查一次数据库，一次正常读取被放大成 100 次。
 
 - **TTL 加随机抖动**能把许多不同键的到期时间错开，但拆不散同一个热门键在同一刻到期的请求。
-- **single-flight (单飞请求合并)**：同一进程内的同键请求只让一个调用者回源，其他调用者等它的结果。它不协调其他进程。
-- **跨进程的租约锁**：尽力让所有进程只有一个回源者。步骤如下：
+- **single-flight (单飞请求合并)**：同一进程内的同键请求只让一个调用者回源，其他调用者共享结果，也会一起等待该查询。回源流量小、数据库有余量时，各请求独立读库可省下合并状态。
+- **跨进程的租约锁**：如果有 10 个进程同时在等同一个键，进程内合并仍可能产生 10 次回源。超出数据库预算时，把回源资格放进共享的 Redis，由各进程竞争同一把租约锁。回源查询仍走数据库，等待者则多了查锁和复查缓存的往返。步骤如下：
   1. `GET` 未命中后，用 `SET lock-key unique-token NX PX lease-ms` 领锁。`NX` 表示只在锁键不存在时写入，`PX` 以毫秒设期限；`unique-token` 每次领取都重新生成。
   2. 领到锁后**再 `GET` 一次缓存**：前一位持有者可能刚回填完并释放了锁。复查命中就直接用（照样按当前权限生成响应），释放自己的锁，不再查库。只有复查仍未命中才回源并回填。
   3. 没领到锁的调用者在请求截止时间内重查缓存；拿不到值就按回源预算等待、失败或回退。
@@ -133,7 +133,7 @@ read-your-writes (读己之写) 只保证一个请求方看得到**自己**刚�
 > [!info] 实例：本章用到的 Redis 命令（Redis 8.4，核对于 2026-11-12）
 > - `SET key value EX 秒数` / `PX 毫秒数` 设期限；成功的 `SET` 默认丢弃旧 TTL。Redis 6.0 起的 `KEEPTTL` 选项保留旧期限——这正是 T 的条件要防的“保留超过 T 的旧期限”。
 > - `NX` 只在键不存在时写入；`TTL` 返回剩余寿命。
-> - 比较 token 后删除：Redis 8.4 新增 `DELEX lock-key IFEQ unique-token`；更早的版本用 Lua 脚本在服务端原子完成比较与删除。
+> - 比较 token 后删除原可用服务端 Lua 原子完成。Redis 8.4 的 `DELEX lock-key IFEQ unique-token` 保留同样的条件删除，省掉自维护脚本。需兼容旧版本时继续用 Lua。
 > - Redis 8.4 源码在 `now > when` 时才判定键过期，所以恰好在到期毫秒仍可能读到值；上文因此写“约 `t=33` 到期”。
 
 ## 缓存挡不住写入与数据总量
@@ -142,9 +142,11 @@ read-your-writes (读己之写) 只保证一个请求方看得到**自己**刚�
 
 > [!info]- 来源
 > - cache-aside 的未命中回源、回填、写后失效、TTL 与热门键并发回源：[Redis, Cache-aside](https://redis.io/docs/latest/develop/use-cases/cache-aside/)，`Why the problem is hard`、`How Redis supports the solution`，核对于 2026-11-12。在途旧值回填竞态与 D + T 推导是本章按明确事件顺序推出的应用条件，不是 Redis 的承诺。
+> - 负缓存为不存在的结果单设保留期的产品实例：[Google Cloud CDN, Use negative caching](https://docs.cloud.google.com/cdn/docs/using-negative-caching)，`Status codes and default TTLs`。本章在应用层只缓存权威查询确认的不存在结果。
 > - `SET` 的 `EX`、`PX`、`NX`、`KEEPTTL`（6.0 起）与默认丢弃旧 TTL：[Redis, SET](https://redis.io/docs/latest/commands/set/)；删除与剩余寿命：[DEL](https://redis.io/docs/latest/commands/del/)、[TTL](https://redis.io/docs/latest/commands/ttl/)。核对于 2026-11-12。
 > - 内存上限、淘汰策略、`noeviction` 下拒绝写入、用 `INFO` 查看淘汰与拒绝计数：[Redis, Key eviction](https://redis.io/docs/latest/develop/reference/eviction/)，`Using maxmemory`、`Eviction policies`、`Using the INFO command`，核对于 2026-11-12。
 > - 单实例 `SET ... NX PX` 锁、唯一 token、比较 token 后释放、Redis 8.4 的 `DELEX ... IFEQ` 与更早版本的 Lua 做法：[Redis, Distributed Locks](https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/)，`Correct Implementation with a Single Instance`，核对于 2026-11-12。“领锁后复查缓存”是本章增加的应用步骤，不是锁命令语义。
+> - 进程内同键调用共用一次执行及其结果：[Go x/sync, singleflight.Group.Do](https://pkg.go.dev/golang.org/x/sync/singleflight#Group.Do)。“10 个进程各一次”为该执行约定下的合成上限。
 > - 过期判定 `now > when`：[Redis 8.4.0 `keyIsExpired`](https://github.com/redis/redis/blob/8.4.0/src/db.c#L2475-L2483)。
 > - D 要覆盖的旧值来源：旧事务快照在 Repeatable Read 下继续看见事务开始前的版本，[PostgreSQL 18, Transaction Isolation](https://www.postgresql.org/docs/18/transaction-iso.html)，§13.2；副本未同步时回源可能填入旧值，[Microsoft, Caching guidance](https://learn.microsoft.com/en-us/azure/architecture/best-practices/caching#caching-and-eventual-consistency)，`Caching and eventual consistency`。核对于 2026-11-12。
 > - 在途旧回填覆盖新值、版本记录随键淘汰而丢失：[Meta, Cache made consistent](https://engineering.fb.com/2022/06/08/core-infra/cache-made-consistent/)，开头的失效竞态与 version field 反例，2022-06-08。它支持“版本比较不等于最新读取”，不提供本例的强一致协议。

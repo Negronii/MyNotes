@@ -139,7 +139,7 @@ transactional outbox (事务发件箱，下文 outbox) 能做的是让“本地�
 1. **失败可能自己恢复吗？** 参数校验失败、同键异参冲突、无权访问，原样再发一百次也不会成功，应该修正请求或停止。超时、连接中断、`503`、`429` 才可能随时间恢复。
 2. **这次重放安全吗？** 只有带原幂等键、原参数的写请求，或本身幂等的方法，才可以重放。
 
-对可恢复的失败，使用有上限的 exponential backoff (指数退避)，并加 full jitter (全抖动) 把各客户端的重试时刻打散：
+若失败后一律等 100 ms，同一批超时的调用方仍会在同一时刻重来。仅用 exponential backoff (指数退避) 拉长等待，会拉开各轮突发，轮内仍可能扎堆。这里给退避设上限，再加 full jitter (全抖动)，让客户端在区间内各自抽取等待时长。一次尝试的时刻因此不再固定，调用方仍要检查总预算。只有一个受控调用方、且失败和重试不会与其他流量同步时，固定间隔可能已够用。
 
 ~~~text
 cap(n)  = min(max_delay, base_delay × 2^n)      n 从 0 开始，第一次失败后 n = 0
@@ -186,6 +186,6 @@ deadline 用完或用户放弃时，调用方会发出取消。cancellation (取
 > - 幂等方法的定义（重复请求的预期服务端效果与一次相同）、`202 Accepted` 的语义、`Retry-After`：[IETF RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html)，§9.2.2、§15.3.3、§10.2.3，2022-06，核对于 2026-11-11。幂等键的作用域、指纹、当前状态重放与保留期是本例的应用合同，不是 RFC 规定。
 > - 副作用、超时、重试安全与客户端请求令牌：[AWS Builders’ Library, Making retries safe with idempotent APIs](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)，核对于 2026-11-11。
 > - timeout、带上限的退避与多层重试的放大：[AWS Builder Center, Timeouts, retries, and backoff with jitter](https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter)，原文 2019-12-05，核对于 2026-11-11；[Google SRE Book, Addressing Cascading Failures — Retries](https://sre.google/sre-book/addressing-cascading-failures/#retries)，2016。
-> - full jitter 的均匀等待区间：[AWS Architecture Blog, Exponential Backoff and Jitter](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/)，2015-03-04（2023 年补充 SDK 说明）；本章只采用其算法定义，不把文中的模拟收益当成通用性能保证。
+> - 无抖动退避产生集中重试、full jitter 的均匀等待区间及对照：[AWS Architecture Blog, Exponential Backoff and Jitter](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/)，2015-03-04（2023 年补充 SDK 说明），Adding Backoff、Adding Jitter。对照来自竞争同一条记录的 OCC 模拟，线上收益取决于真实负载和故障。
 > - deadline 向下游传播与协作式取消：[gRPC Deadlines](https://grpc.io/docs/guides/deadlines/)，核对于 2026-11-11；具体行为取决于各 API。
 > - 远端副作用的操作键与“查询确认 / 同键重试 / 人工对账”决策：属于工程推论（outbox 不替远端去重，远端须按同键同摘要去重）；远端是否提供按键查询和去重期限，以各提供方的契约为准。

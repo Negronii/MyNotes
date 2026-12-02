@@ -48,10 +48,12 @@
 
 ## 一次读取先走哪棵索引？
 
-一次读写会看到什么、锁住什么，先取决于它走哪棵索引。
+在主线的 PostgreSQL 例子里，按主键找到 `sku_id = 7` 后，要访问堆表才能取出索引外的库存值。InnoDB 把行存进主键索引，主键点查可以直接取到库存。访问路径也决定了下面的读写会锁住哪些记录。
 
 - InnoDB 的主键组织为 clustered index (聚簇索引)：叶记录保存整行。
 - 每个 secondary index (二级索引) 的叶项保存二级键列和该行的主键。查询若还要非索引列，就拿叶项里的主键回聚簇索引取行。
+
+每条二级索引记录也保存主键列。主键越长，这些索引占用的空间就越大。本例用短整数键。若工作量主要是全表扫描或二级索引查找，评估成本时就要看相应的访问路径。
 
 ![InnoDB 主键点查与二级索引的候选访问路径](resources/d4-innodb-index-path.svg)
 
@@ -133,6 +135,8 @@ COMMIT;
 - 排他搜索经由二级索引完成时，InnoDB 还会锁对应的聚簇索引记录。
 - 复合唯一索引只给了部分键列，就不是完整唯一命中，可能要扫描并锁住一段索引范围。
 
+要保护 `BETWEEN 10 AND 20` 的查询结果，光锁住现有的 10、11、13、20 四行，仍挡不住新插入的 15。锁全表能挡住这笔插入，也会阻塞不相关的写入。下面的 InnoDB Repeatable Read 锁定读也会锁住索引上的间隙，使 15 的插入等待，影响范围取决于扫描路径。
+
 下面两个独立示例与库存时序无关，会话 A 先持锁，B 后到：
 
 ~~~sql
@@ -179,7 +183,7 @@ COMMIT;
 
 ## binlog 与 InnoDB 怎样对同一笔提交达成一致？
 
-开启 binary log (二进制日志，binlog) 后，一笔提交要同时落在两套日志里：InnoDB 的 redo 和服务器层的 binlog。若只落了一边，复制与时间点恢复看到的历史就会与本库不一致。MySQL 用内部的 XA two-phase commit (两阶段提交) 协调二者。这是服务器内部使用的协议，不是应用发出的 `XA` SQL 语句。
+只要求本机 InnoDB 崩溃恢复且关闭 binary log (二进制日志，binlog) 时，引擎自己的日志就能决定提交结果。启用 binlog 供复制和时间点恢复后，若沿用本地提交、随后另写 binlog 的顺序，中途崩溃会让主库少一件库存，从库却看不到这笔预留；先写 binlog 则可能复制一笔最终回滚的预留。MySQL 保留两套日志，用内部的 XA two-phase commit (两阶段提交) 加上准备阶段和可供恢复核对的提交证据。两边的日志都要持久化，提交路径随之增加协调和刷盘成本。
 
 本节的前提：binlog 已启用，`innodb_flush_log_at_trx_commit = 1`，`sync_binlog = 1`，且文件系统、控制器和设备如实兑现刷盘。A 这笔事务的提交顺序：
 
@@ -227,6 +231,7 @@ COMMIT;
 > [!info]- 来源
 > - **版本基线**（版本说明）：MySQL 8.4 LTS 手册与 9.7 手册交叉核对；[Changes in MySQL 9.7.0 (2026-04-21)](https://dev.mysql.com/doc/relnotes/mysql/9.7/en/news-9-7-0.html)；[MySQL 26.10.0 Release Notes](https://dev.mysql.com/doc/relnotes/mysql/26.10/en/news-26-10-0.html)，版本状态核对于 2026-11-16。
 > - **聚簇索引存整行、二级索引叶项含二级键与主键**（“一次读取先走哪棵索引？”）：[MySQL 8.4, Clustered and Secondary Indexes](https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html)，§17.6.2.1；**二级项删除标记或页内较新更新时回聚簇核对可见性，覆盖索引只说明字段齐全**：[InnoDB Multi-Versioning](https://dev.mysql.com/doc/refman/8.4/en/innodb-multi-versioning.html)，§17.3，核对于 2026-11-12。
+> - **堆表与单独索引、InnoDB 主键长度与幻行**（“一次读取先走哪棵索引？”“唯一命中和范围扫描……”）：[PostgreSQL 18, Index-Only Scans](https://www.postgresql.org/docs/18/indexes-index-only-scans.html)，§11.9；[MySQL 8.4, Clustered and Secondary Indexes](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-index-types.html)，§17.6.2.1；[Phantom Rows](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-next-key-locking.html)，§17.7.4。
 > - **`CHECK (available >= 0)` 的约束语义**（示例表）：[MySQL 8.4, CHECK Constraints](https://dev.mysql.com/doc/refman/8.4/en/create-table-check-constraints.html)，§15.1.20.6。
 > - **REPEATABLE READ 用首次一致性读的快照、READ COMMITTED 每次新快照、普通读与 DML/锁定读看到不同状态**（“普通读为什么还能看见……”）：[MySQL 8.4, Consistent Nonlocking Reads](https://dev.mysql.com/doc/refman/8.4/en/innodb-consistent-read.html)，§17.7.2.3；[Transaction Isolation Levels](https://dev.mysql.com/doc/refman/8.4/en/innodb-transaction-isolation-levels.html)，§17.7.2.1（9.7 同节交叉核对）；**`FOR UPDATE` 读最新可用记录并持锁到事务结束**：[Locking Reads](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking-reads.html)，§17.7.2.4；**undo 支持旧版本重建**：[Undo Logs](https://dev.mysql.com/doc/refman/8.4/en/innodb-undo-logs.html)，§17.6.6，核对于 2026-11-12。
 > - **PostgreSQL 同名级别的不同行为**（对照）：[PostgreSQL 18, Transaction Isolation](https://www.postgresql.org/docs/18/transaction-iso.html)，§13.2.2。

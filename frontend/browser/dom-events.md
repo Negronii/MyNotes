@@ -94,6 +94,8 @@ Shadow DOM (影子 DOM)还会改变外部看到的目标。组件内部的节点
 
 ## 事件委托：在父级处理一组子控件
 
+只有两个固定按钮时，可以逐个注册，从 `currentTarget` 读各自的排序值。若工具栏会动态增加按钮，就要在每次插入时注册。点击事件可以冒泡到工具栏，因此可以统一在工具栏监听。
+
 冒泡让祖先能收到后代上的事件。event delegation (事件委托)利用这一点：在共同的父级注册一个监听器，处理一组子控件，包括之后才插入的控件。它适用于三个条件同时成立的场景：事件会冒泡；父级确实拥有这些子控件；能从 `event.target` 可靠地判断事件属于哪个控件。委托减少的是注册次数和插入新控件时的重新注册，每次派发和处理器本身的计算并不会变少。
 
 报表页的工具栏正好满足这些条件。处理器从命中的节点出发，向上找到带 `data-sort` 的按钮，再交给上一章的 `applySort()`：
@@ -175,6 +177,8 @@ controls.addEventListener("click", (event) => {
 键盘事件也不等于文本变化：粘贴、语音输入和 Input Method Editor (IME，输入法编辑器)都会改变文本，却不一定一次 `keydown` 对应一个字符。观察编辑结果用 `input` 事件；需要在变化发生前处理编辑意图时，用 `beforeinput`，并结合 composition (组合输入)事件判断输入法是否还在组字。
 
 ## 指针拖动：坐标、捕获与三种结束
+
+鼠标专用控件可以用 `mousedown`、`mousemove`、`mouseup`。指针拖出卡片后，若只监听卡片，可能收不到移动和松开。要支持触摸和笔，可以用统一的指针事件，再用 `setPointerCapture()` 让这根指针离开卡片后，事件仍以卡片为目标。
 
 Pointer Events (指针事件)把鼠标、触摸和笔统一成 `pointer*` 事件。一次拖动有一个开始和三种结束：
 
@@ -273,7 +277,7 @@ function disposeCard() {
 
 ## 窗口尺寸、元素尺寸与滚动该监听在哪里？
 
-页面布局本身也会变化，三种变化要分开监听：
+布局若只随视口宽度变化，监听 `window.resize` 就够了。展开说明面板却能在视口不变时挤窄列表。只改样式可用 [CSS 容器查询](../html-css/responsive-units-and-layout.md)。若代码要按列表的实际宽度重画图表，就用 `ResizeObserver` 观察元素尺寸。
 
 | 想知道 | 监听什么 | 注意 |
 |---|---|---|
@@ -317,8 +321,10 @@ function stopObservingReport() {
 如果报表页改由 React 管理，浏览器照常派发 `click`，变化的是处理器做什么：它从按钮读出排序意图 `oldest`，交给 state (状态)更新，由 React 计算新界面并提交 DOM 变化，而不是像 `applySort()` 那样直接移动节点。浏览器这一侧交出的是事件和当前 DOM，应用拿到的是“排序变为 `oldest`”这个意图。React 管理的节点若另用 DOM API 改动，下一次提交可能把修改覆盖掉。React 怎样把意图变成界面，见[React 怎样把一次用户操作变成界面更新？](../ui-state/react-update-model.md)。
 
 > [!info] React 19 实例：事件对象与 currentTarget（核对 React DOM v19.2.0，2026-11-12）
+> React 16 及更早的 Web 事件会复用事件对象，处理器结束后异步读字段前需要保存值或调用 `persist()`。React 团队说明，现代浏览器下这份复用带来的性能收益有限，而且容易让异步代码读到空值。React 17 起移除 Web 事件池，事件仍按树传播。每次监听器的 `currentTarget` 仍只在调用期间有效。
+>
 > - JSX 事件处理器收到的是 SyntheticEvent (合成事件)。`onClick` 在冒泡阶段运行，`onClickCapture` 对应捕获阶段；`currentTarget` 指向写了该事件属性的元素。
-> - React 17 起不再池化事件对象，但每个处理器返回后，React 仍把 `event.currentTarget` 重置为 `null`；`persist()` 在 React DOM 中已无作用。所以在 `await` 之前先把值读成普通字符串：
+> - `persist()` 在 React DOM 中已无作用。在 `await` 之前先把这次处理器所需的 `currentTarget` 字段读成普通字符串：
 >
 >   ~~~jsx
 >   // <button data-sort="oldest" onClick={handleSort}>Oldest first</button>
@@ -330,7 +336,7 @@ function stopObservingReport() {
 >   ~~~
 >
 >   若把处理器绑在工具栏上，`currentTarget` 就是工具栏，读不到按钮的 `data-sort`。
-> - React 17 把内部委托监听器从 `document` 移到了 React 根容器，这不改变 `currentTarget` 的含义。
+> - React 16 及更早把内部监听器委托到 `document`。两棵树嵌套、都在 `document` 接收点击时，内层调用 `stopPropagation()` 仍挡不住同一节点上的外层监听器。React 17 把委托移到各自的根容器，两棵新版树嵌套时，内层可以在事件到达外层根之前截停它。
 > - 原生 `focus` / `blur` 不冒泡，React 的 `onFocus` / `onBlur` 却沿 React 树冒泡。React Native 的事件系统另有规则。
 
 ## 处理器返回之后
@@ -348,3 +354,4 @@ function stopObservingReport() {
 > - 指针捕获、`pointercancel`、`lostpointercapture` 与断开连接后改发 document、`touch-action`：[Pointer Events Level 3](https://www.w3.org/TR/pointerevents3/)，W3C Recommendation，2026-06-30，§§4.1、5.1、7；元素尺寸观察与 `disconnect()`：[Resize Observer](https://drafts.csswg.org/resize-observer/)，CSS Working Group Editor’s Draft。核对于 2026-11-12。
 > - Navigator 的语言、平台、userAgent 与隐私要求：[WHATWG HTML, The Navigator object](https://html.spec.whatwg.org/multipage/system-state.html#the-navigator-object)，Living Standard，核对于 2026-11-12。
 > - React 事件对象、`currentTarget`、React DOM 不使用 `persist()`：[React event object](https://react.dev/reference/react-dom/components/common#react-event-object)；React 17 移除事件池、委托根移入 root container、`onFocus` / `onBlur` 传播：[React 17 release notes](https://legacy.reactjs.org/blog/2020/10/20/react-v17.html)；处理器返回后清空 `currentTarget`：[React DOM v19.2.0 DOMPluginEventSystem.js L240–L252](https://github.com/facebook/react/blob/v19.2.0/packages/react-dom-bindings/src/events/DOMPluginEventSystem.js#L240-L252)。核对于 2026-11-12。
+> - React 团队移除 Web 事件池的性能与易用性理由见 [React v17 RC — No Event Pooling](https://legacy.reactjs.org/blog/2020/08/10/react-v17-rc.html#no-event-pooling)。

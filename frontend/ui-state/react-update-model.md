@@ -76,26 +76,26 @@ render 时 React 还要做 reconciliation (协调)：把新描述和上一次的
 React 把同一批的多个状态更新合起来处理，只做一轮 render 和 commit，这叫 batching (批处理)。本例点击处理器同时排入 `sort` 和 `requestId`，React 不会先提交一个只改了排序的半成品，再提交一个只改了编号的版本。批处理不改变当前处理器的快照，也不意味着每次 commit 都单独绘制一帧。
 
 > [!info] 版本差异：批处理的范围
-> React 18 起，用 `createRoot` 创建的根会自动批处理所有更新，包括 Promise 回调、定时器和原生事件处理器里的更新。React 18 中仍用旧 `ReactDOM.render` 创建的根只在 React 事件处理器内批处理，换成 `createRoot` 才启用新行为。React 19 已移除 `ReactDOM.render`。
+旧根会合并 React 点击处理器里的更新。在 Promise 回调里，先改列表再改请求提示却可能分两轮渲染。React 18 起，`createRoot` 的根也会批处理同一 Promise 回调、定时器或原生事件处理器里的更新。状态更新仍按原顺序入队，读取更新后的 DOM 要等 commit。少数必须同步读取 DOM 的集成代码可以用 `flushSync`。React 19 移除了旧的 `ReactDOM.render`。
 
 ## key 决定状态属于谁
 
 协调时，React 先按树中的位置和元素类型判断“这还是不是同一个组件”。位置相同、类型相同，组件就被保留，它的 state 和对应的 DOM 节点也跟着保留；类型变了或者组件从树里移除，state 就被销毁。列表里的兄弟节点位置会变，这时靠 `key` 标识身份：React 把新旧两组兄弟中 `key` 相同的元素看作同一个组件。
 
-**用业务 ID 作 key。** 本例每一行都有服务端给的稳定 ID：May 是 `r-104`，April 是 `r-103`，列表写成 `<li key={report.id}>`。排序从 May、April 变成 April、May 时，两行的 ID 不变，React 就移动原有的两个节点，而不是在原位置上改写内容。`key` 只需在同一列表的兄弟之间唯一且稳定，不必全局唯一。
-
-**用数组下标作 key 会让状态跟着位置走。** 设想每行有一个保存局部输入的子组件：May 行输入了“检查空名称”，April 行输入了“核对响应码”。现在在列表顶部插入一条草稿：
+完全静态的列表上，位置可以作为身份。报表会重排还会插入，位置不再代表同一条记录。设想每行有一个保存局部输入的子组件：May 行输入了“检查空名称”，April 行输入了“核对响应码”。如果位置仍作 key，顶部插入一条草稿后，原来的 May 输入就会交给草稿。改用稳定的业务 ID，可让状态随记录移动。草稿还没有服务端 ID，要自己生成并保存一次。
 
 | key 方案 | 插入后位置 0 | 位置 1 | 位置 2 |
 | --- | --- | --- | --- |
 | 下标 `key={index}` | 草稿，却带着 May 的“检查空名称” | May，却带着 April 的“核对响应码” | April，输入为空 |
 | 业务 ID `key={row.id}` | 草稿，输入为空 | May，“检查空名称” | April，“核对响应码” |
 
-下标方案里，key `0` 在插入前后都存在，React 认为它还是原来那个组件，于是把 May 的局部状态交给了草稿。焦点和未受控输入框的值也会这样错位。新增的草稿行没有服务端 ID 时，在创建它的事件处理器里生成一次 ID（例如 `draft:${crypto.randomUUID()}`），之后一直使用；不要在 render 里每次生成新 ID，那样每轮都会让该行重新挂载。
+本例列表写成 `<li key={report.id}>`。May 的 `r-104`、April 的 `r-103` 换序后仍对应原来的节点。key 只需在同一列表的兄弟之间唯一且稳定。下标作 key 时原节点留在位置上，焦点与未受控值也可能关联到另一行。草稿可在创建它的处理器里生成一次 ID（例如 `draft:${crypto.randomUUID()}`），每次 render 都生成则会使该行重新挂载。
 
 **换 key 就是有意重置。** 同一位置上的组件换了 `key`，React 会销毁旧组件、挂载新组件，所有 state 从头初始化。这是丢弃一整块状态的标准做法：切换账户时写 `<ReportsPage key={accountId} … />`，旧账户的成功数据、等待状态和失败记录就不会留到新账户下。反过来，组件一旦被卸载（例如路由离开了整个列表），key 也保不住其中的状态，需要由更高层的所有者保存，见[一份界面状态该由谁持有？](./state-ownership-and-composition.md)。
 
 > [!info]- 实例：ahooks `useDynamicList` 在开发 StrictMode 下的 key 漂移（ahooks v3.11.0，React 19.3.1 本地实测）
+> 直接用业务 ID 管身份时，应用还要自己实现插入、删除和移动。若多处编辑列表共用这些操作，可以把数组更新交给一个 Hook，并另外保留每条数据的业务标识。
+>
 > `useDynamicList` 管理可增删的列表，文档把它的 `getKey(index)` 描述为可保持列表项身份的 key。但在 React 19.3.1 开发 StrictMode 下，初始化和 `insert(0, draft)` 都会让其内部 key ref 重复递增：插入前是 `[May:2, April:3]`，插入后是 `[Draft:5, May:4, April:2]`，May 和 April 的 key 都变了。这是该版本组合下的实测结果，不是 React 的 key 契约。维护依赖 `getKey` 的代码时，应在实际版本和 StrictMode 配置下测试插入、移动和重置；新代码直接用业务 ID 和一次生成的草稿 ID 更稳。同一 Hook 的 `merge(index, items)` 是在指定位置插入多项，不是 lodash 式的对象深合并；`sortList` 只剔除 `null` 和 `undefined`，保留 `0`、`false` 和空字符串。
 
 ## 事件、render、Effect 各放什么
@@ -298,6 +298,8 @@ cleanup 守卫的含义是“React 清理这个 Effect 后，不再采用它的�
 
 ## StrictMode 在开发环境里故意多调用一次
 
+只挂载一次只能看到订阅建立。组件若在重建后收到两次通知，可能是上次的订阅没清掉。可以测试卸载再挂载，也可以让 React 在开发环境重跑一次建立和清理。
+
 根组件包在 `StrictMode` (严格模式)里时，React 在开发环境做两类额外调用，用来暴露不纯的代码：
 
 - **组件函数、`useState` 初始化函数和 updater 各多调用一次**，结果丢弃其中一次。render 若有副作用（例如改了外部对象），重复调用会让问题显形。
@@ -307,7 +309,7 @@ cleanup 守卫的含义是“React 清理这个 Effect 后，不再采用它的�
 
 ## 长期回调怎样读到最新值
 
-有时一个长期存在的回调（例如注册一次的事件监听或计时器）需要读到最新的 props 或 state，却不想因为值变了就重建它。常见做法是把最新值放进 ref，但写 ref 的时机决定读到的是什么。
+回调只需读取注册时快照时，普通闭包就够了。若连接报表更新流后要用当前主题显示通知，起初捕获的主题会变旧。把主题加到建立连接的 Effect 依赖里，每次换主题又会重连。连接仍应在报表 ID 变化时重建，这里只是想在收到通知时用最近一次提交的主题。常见做法是把最新值放进 ref，但写入时机决定了回调看到的是哪一轮。
 
 > [!info] 实例：ahooks `useLatest` 与 `useMemoizedFn`（ahooks v3.11.0）
 > `useLatest(value)` 返回一个 ref，实现是在每次 render 期间直接执行 `ref.current = value`。`useMemoizedFn(fn)` 返回一个身份稳定的包装函数，同样在 render 期间把新的 `fn` 写进内部 ref；它解决的是函数身份变化的问题，`useLatest` 解决的是读值的问题。
@@ -330,6 +332,7 @@ React 要求不要在 render 中读写 ref，原因就在 render 和 commit 的�
 > - `_.merge` 原地修改并返回目标对象（同上节 lodash 例）：[Lodash 4.18.1 API 文档](https://github.com/lodash/lodash/blob/4.18.1/doc/README.md)，核对 2026-11-12。
 > - render/commit 分工、render 纯净、组件调用不必对应 DOM 改动、浏览器绘制是之后的一步（“render、commit 和 paint 是三件事”）：[Render and Commit](https://react.dev/learn/render-and-commit)、[Keeping Components Pure](https://react.dev/learn/keeping-components-pure)，React 19.3 文档。
 > - 并发 render 可中断、恢复、放弃并整树提交；自动批处理；`createRoot` 与旧 `ReactDOM.render` 的边界（“批处理”）：[React v18 — What Is Concurrent React?](https://react.dev/blog/2022/03/29/react-v18#what-is-concurrent-react)、[React v18 — Automatic Batching](https://react.dev/blog/2022/03/29/react-v18#new-feature-automatic-batching)、[How to Upgrade to React 18 — Client Rendering APIs](https://react.dev/blog/2022/03/08/react-18-upgrade-guide#updates-to-client-rendering-apis)，React 团队。
+> - 确实要在同一个回调里立即读到真实 DOM 时的同步提交及其代价见 [React — flushSync](https://react.dev/reference/react-dom/flushSync)。
 > - JSX 自动与经典转换：[Introducing the New JSX Transform](https://react.dev/blog/2020/09/22/introducing-the-new-jsx-transform)，React 团队，2020-09-22。
 > - 位置、类型与 key 决定状态保留，换 key 重置状态（“key 决定状态属于谁”）：[Preserving and Resetting State](https://react.dev/learn/preserving-and-resetting-state)（含 Option 2: Resetting state with a key）、[Rendering Lists — Keeping list items in order with key](https://react.dev/learn/rendering-lists#keeping-list-items-in-order-with-key)，React 19.3 文档。
 > - `useDynamicList` 的 key 契约、操作与 `sortList`（`useDynamicList` 实例）：[useDynamicList](https://ahooks.js.org/hooks/use-dynamic-list/)、[v3.11.0 源码](https://github.com/alibaba/hooks/blob/v3.11.0/packages/hooks/src/useDynamicList/index.ts)、[v3.11.0 release](https://github.com/alibaba/hooks/releases/tag/v3.11.0)；开发 StrictMode 下的 key 漂移是 2026-11-12 以 React 19.3.1、ahooks 3.11.0、jsdom 26.1.0 的本地重放结果，不作为通用 API 语义。

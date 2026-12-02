@@ -41,7 +41,7 @@
 
 ## until-found：可以被页内查找揭示的隐藏
 
-HTML `hidden` 还有第二种状态 `hidden="until-found"`，用于折叠起来但仍应能被页内查找（Ctrl/Cmd+F）或片段导航找到的内容，例如长文档里收起的章节。它和普通 `hidden` 的区别：
+普通 `hidden` 适合关闭后不再参与阅读的面板。如果把长文档章节也这样折叠，读者用 Ctrl/Cmd+F 找其中的文字时会跳过它。若总是展开，长文档又难浏览。`hidden="until-found"` 保留折叠外观，允许浏览器在搜索或片段导航命中时主动展开。外层仍可能占布局空间，应用也要跟上浏览器发起的状态变化：
 
 - 元素仍有盒子、边框和间距，只是内容不显示。
 - 页内查找或片段导航命中其中内容时，浏览器先在元素上派发 `beforematch` 事件，再移除 `hidden` 属性。页面可以在 `beforematch` 里同步自己的展开状态，例如更新触发按钮的 `aria-expanded`。
@@ -51,11 +51,13 @@ HTML `hidden` 还有第二种状态 `hidden="until-found"`，用于折叠起来�
 
 ## 关闭面板：先移焦点，再停交互，最后移除盒子
 
-按上表的分工，关闭时组合三样东西：
+立即设普通 `hidden` 足以完成无动画的关闭，焦点要先移回触发按钮。若单改 `opacity` 做 180 ms 淡出，这段时间里透明控件仍可能接住点击或 Tab。只加 `pointer-events: none` 也挡不住键盘焦点。逐项禁用后代还得记住原来哪些能聚焦。`inert` 可以让整个面板立即退出交互，同时让盒子留到淡出结束。按上表的分工，关闭时组合三样东西：
 
 - HTML `hidden` 表达“已关闭”的目标状态，最终移除布局盒。
 - `inert` 立即停止交互、焦点和读屏。
 - `opacity` 负责淡出。
+
+旧的淡出写法常等 `transitionend` 再设 `hidden`。如果淡出中途重新打开，或用户减少动态效果导致没有这次过渡，应用得管理回调是否还有效。这里把 `hidden` 在点击时就设好，用 CSS 离散过渡决定何时拆掉盒子，再用 `@starting-style` 给新出现的盒子定义起始透明度。环境不支持这些样式时，立即显示或隐藏也能用。
 
 下图沿一次关闭画出状态变化。起点是面板完全展开、焦点在面板里的“关闭详情”上，并假设浏览器支持下一节的 `display` 离散过渡。图中 `hidden` 是属性值，表示关闭目标；`display` 是各时刻实际计算出的值，淡出期间盒子暂时保留，好让淡出画完。
 
@@ -149,6 +151,7 @@ closeButton.addEventListener("click", () => {
 > - `pointer-events` 只影响指针命中、不影响顺序焦点导航：W3C CSS Basic User Interface Level 4，Working Draft（2026-01-20），[CSS Basic User Interface](https://www.w3.org/TR/css-ui-4/)，核对于 2026-11-12。
 > - `inert` 子树的交互、焦点与辅助技术行为，以及 modal dialog 例外：WHATWG HTML Living Standard（2026-11-11 更新），[Inert subtrees](https://html.spec.whatwg.org/multipage/interaction.html#inert-subtrees)，核对于 2026-11-12。
 > - 普通 `hidden` 与 `hidden="until-found"`、`beforematch` 与布局包含要求：WHATWG HTML Living Standard（2026-11-11 更新），[The `hidden` attribute](https://html.spec.whatwg.org/multipage/interaction.html#the-hidden-attribute)，核对于 2026-11-12。
+> - 折叠章节的页内查找条件见 [Chrome — Making collapsed content accessible with hidden=until-found](https://developer.chrome.com/docs/css-ui/hidden-until-found)。`@starting-style` 和 `allow-discrete` 的进出场分工见 [Chrome — Four new CSS features for smooth entry and exit animations](https://developer.chrome.com/blog/entry-exit-animations)。
 > - `aria-hidden` 与 `aria-expanded` 状态：W3C WAI-ARIA 1.2，Recommendation（2023-06-06），[WAI-ARIA](https://www.w3.org/TR/wai-aria-1.2/)，核对于 2026-11-12。
 > - 关闭时先移焦点、键盘操作与焦点管理：W3C WAI [ARIA APG Keyboard Interface](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/)，核对于 2026-11-12。
 > - 展开控件的按钮、键盘与 `aria-expanded` / `aria-controls` 约定：W3C WAI [ARIA APG Disclosure Pattern](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/)，核对于 2026-11-12。

@@ -8,6 +8,10 @@
 
 用户依次做这些事：先看 recent（May、April），切到 oldest（April、May），在 oldest 下把 April 标为已审阅，最后切换到账户 `acct-b`。我们要保证三件事：每个排序显示自己那份服务端结果；April 的已审阅状态在保存期间立即可见、失败后撤去、成功后与服务器一致；`acct-a` 的行永远不会出现在 `acct-b` 下。
 
+只在导航时取数，用[路由 loader](routing-and-loaders.md)就够了。留在页面时也要刷新，可以用 [Effect 读取并守住结果归属](react-update-model.md)。若列表和详情都要读同一份行，两处各自读取会重复请求。从 oldest 切回 recent 时，也要另存 recent 才能复用。
+
+查询缓存按键存储结果，让组件订阅当前这份数据。路由仍管理排序，取数函数仍负责访问服务和校验响应。应用要定义键的输入、失效时机，以及换账户时怎样清理。
+
 示例用 TanStack Query v5（官方 v5 Latest 文档，核对于 2026-11-12；相关章节的本地复现版本为 5.107.1）。机制本身不依赖这个库，本章末尾另给 ahooks 的对应实例。
 
 ## 查询键就是结果的身份
@@ -71,11 +75,13 @@
 
 ## 首屏数据、占位与新鲜度
 
+若必须拿到最新数据才能展示，可以等本次读取完成。这里路由刚交付了 recent，挂载时再发同一请求并不总有必要。可以先展示这份已知归属的数据，再按新鲜期决定是否刷新。
+
 **`initialData` (初始数据)** 把路由交付的行写进对应键的缓存，只用于 `initialAccountId`、`initialSort` 对应的那个键，其他排序和账户不使用它。缓存需要知道这批数据是什么时候生成的：若路由给出了生成时间，就以毫秒时间戳传给 `initialDataUpdatedAt`，否则客户端会把初始化的时刻当作数据时间，从而高估它的新鲜度。
 
 **`placeholderData` (占位数据)** 不写入缓存，查询结果带 `isPlaceholderData` 标记。它常用来在切换键时暂留上一个键的行。用之前先确认上一个键的账户就是当前账户，在界面上标明这些行尚未得到新条件的确认，并禁止在占位行上操作；绝不能拿其他账户的数据作占位。本例主线不用它，而是在成员完全相同的同账户行上做本地重排。
 
-**`staleTime` (新鲜期)** 只决定客户端在多长时间内不按“过期”策略自动重取。本例设 30 秒，意思是 30 秒内挂载、窗口重新聚焦或网络恢复都不会触发后台重取；它不表示服务器数据 30 秒内不变，手动失效仍可强制重读。若用户切到 oldest 再按 Back，路由把 `sort` 恢复成 recent，键随之切回 recent 的缓存，是否后台重取由它是否已过期决定。
+**`staleTime` (新鲜期)** 决定客户端把数据当作新鲜的时长。本例设 30 秒。在默认策略下，挂载、标签页重新可见或网络恢复时，只有过期了才会自动重取。手动失效可以提前让数据过期。用户切到 oldest 再按 Back 时，路由把 `sort` 恢复成 recent，组件先用该键的缓存，再按新鲜度决定是否后台重取。
 
 ## 用 status 和 data 一起决定显示
 
@@ -94,11 +100,13 @@
 
 ## 乐观更新：在界面层叠加待处理的值
 
+等服务器确认后再显示“已审阅”，适合必须先知道服务端裁决的操作。这里想让 April 的标记立即变化，可以先改查询缓存并在失败时恢复快照。但如果保存期间读到了 May 的新标题，整表回滚也会抹掉这个新结果。
+
 假设 `acct-a/oldest` 已显示服务端确认的行，用户点 April 行的“标为已审阅”。点击事件把 `{ accountId: "acct-a", sort: "oldest", id: "r-103", reviewed: true }` 交给 mutation (服务端变更)。保存期间，TanStack Query 暴露这份待处理的 variables；组件按账户、排序和行 ID 找到 April，把它的 `reviewed` 暂时显示为 `true`。查询缓存里仍是上次服务端确认的行。这种只在界面层叠加待处理值、不改缓存的做法，下文称为 overlay (界面覆盖层)。
 
 ![保存期间查询缓存与待处理 mutation 变量合成界面的状态图](resources/react-server-state-overlay.svg)
 
-上图是失败分支里的一个时刻：保存仍在等待时，窗口重新获得焦点，触发了一次焦点重取，把服务端最新的行写进缓存；这时 May 的标题已被别人改过。overlay 不碰缓存，所以 May 的新标题和 April 的待处理值能同时显示。接下来保存请求失败，`onSettled` 发起的校准重取也失败：
+上图是失败分支里的一个时刻。保存仍在等待时，已过期的列表在标签页重新可见时重取，缓存拿到 May 的新标题。界面可以同时显示它和 April 的待处理值。接下来保存失败，`onSettled` 发起的校准重取也失败。
 
 | 时点 | `acct-a/oldest` 的缓存；匹配的待处理变量 | 界面 |
 |---|---|---|
@@ -142,7 +150,7 @@ sequenceDiagram
     Note over M: 存快照 previous<br/>April false，May 旧标题
     M->>C: 写入 April reviewed=true<br/>（乐观值）
     M->>S: 发出保存请求
-    Note over UI,S: 时钟推进 31 秒，超过 30 秒的 staleTime；窗口重新聚焦
+    Note over UI,S: 时钟推进 31 秒，超过 30 秒的 staleTime；标签页重新可见
     C->>S: 焦点重取
     S-->>C: April false，May 新标题
     Note over C: 乐观的 true 被盖掉
@@ -153,9 +161,11 @@ sequenceDiagram
 
 快照代表的是“某一刻的整张表”，回滚时它已不是权威值。
 
-overlay 不会出这个问题，因为它从不把待处理的值写进共享缓存，也不需要回滚。缓存法的好处是其他读者（例如另一个显示同一行的组件）也能看到乐观值；选它时要保证同一个键在保存期间没有并行写入。
+选择 overlay 时，需要在每个想提前显示的地方按身份合成待处理值。只读查询缓存的组件仍显示权威副本。直接改缓存可让多个读者一起看到乐观值。使用整表快照回滚时，要保证同一个键在保存期间没有并行写入。
 
 ## 同时只允许一次保存
+
+单个按钮可以靠自身的 pending 状态防止重复点击，但这里还会从其他报表行或快捷键触发保存。新的组件实例也未必知道上一笔尚未结束。为简化本例的成功与校准顺序，共享门闩让所有入口看到同一笔正在运行的保存。代价是不同报表行也要串行等待。
 
 本例用同一个 mutation key 加共享的 QueryClient 实现一道全局门闩：`useIsMutating({ mutationKey })` 禁用所有行的按钮；`submit` 在启动前再用 `client.isMutating({ mutationKey })` 检查一次，挡住绕过按钮的调用入口（例如键盘快捷键或测试代码）；封装的 Hook 只暴露 `submit` 和状态，不暴露可以绕过门闩的原始 `mutate`。
 
@@ -355,7 +365,7 @@ overlay 不会出这个问题，因为它从不把待处理的值写进共享缓
 
 ## 实例：ahooks v3.11 的请求 Hook
 
-ahooks（阿里巴巴开源的 React Hooks 库，按 v3.11.0 核对，2026-11-12 时仍是 latest release）提供另一组请求工具。它们管理的是**组件本地的请求状态**，不是跨组件共享的缓存，也不自动取得传输控制权。读同一份行数据时，loader、TanStack Query 和 ahooks 只选一个。
+一个组件只读一次数据时，可以用 [Effect 的清理函数守住结果归属](react-update-model.md)。若还需要刷新、重试和防抖，ahooks（阿里巴巴开源的 React Hooks 库，按 v3.11.0 核对）把这些请求状态封装进 Hook，应用仍负责取数和传输取消。下例只用组件本地状态，省略了可选的 `cacheKey` 共享缓存。
 
 ### useRequest：代次判断过期，cancel 只是忽略
 
@@ -381,6 +391,8 @@ ahooks（阿里巴巴开源的 React Hooks 库，按 v3.11.0 核对，2026-11-12
 
 ### usePagination：current 来自最近一次调用
 
+用 `useRequest` 读取分页数据时，应用要自行维护页码、总数，并在切换排序时决定是否回第一页。以这张 45 行的报表为例，从 recent 的第 3 页切到 oldest，若沿用页码，用户会直接落到新排序最后 5 行。`usePagination` 可以把依赖变化和页码重置接起来。若页码属于 URL，仍由应用决定怎样同步。
+
 `usePagination` 的服务函数接收 `{ current, pageSize }`，返回解析为 `{ total, list }` 的 Promise；`refreshDeps` 变化时页码重置为 1 并重新请求。下表假设报表 42 的行数增长到 45 行，每页 20 行（合成数据）：
 
 | 操作 | 服务收到的参数 | 返回行数 | `current` 与总数 |
@@ -403,7 +415,7 @@ const lastPage = !data || pagination.current * pagination.pageSize >= data.total
 
 ### useInfiniteScroll：游标属于排序
 
-游标续页不按页码跳转，而是每次接着上一段往下取。`useInfiniteScroll` 把已累计的数据交回服务函数，服务从中取出游标（cursor，指向下一段起点的标记）获取下一段，Hook 把新行接到已有行后面。游标是某个排序专属的：用 recent 的游标去续 oldest，会得到一段属于错误序列的行。
+按页号跳转时继续用分页控件。若读者要顺着列表往下看，就要累积已经拿到的行，并记住下一段从哪里读。`useInfiniteScroll` 把已累计的数据交给服务函数，由它用 cursor (游标，下一段的读取起点)取下一段，再由 Hook 追加新行。游标属于生成它的查询条件，把 recent 的游标交给 oldest 可能被服务端拒绝。
 
 本例让父组件以已提交的 `sort` 作子组件的 React key，切换排序时挂载一个空的新 Hook 实例，旧排序的累计数据和游标随旧组件一起丢弃；代价是切换时旧行暂时消失。若产品必须保留旧行，就要同时记录这些行属于哪个排序，并在新首页成功前禁止用旧游标续页。
 
@@ -444,6 +456,8 @@ function RowFeed({ reportId, sort }: { reportId: string; sort: SortOrder }) {
 
 > [!info]- 来源
 > TanStack Query 按官方 v5 Latest 文档核对于 2026-11-12；React 按 19.3 文档；ahooks 按 v3.11.0 源码与文档核对于 2026-11-12。
+> - 组件内读取的重复请求、竞态和复用成本（本章案例）见 [React — Fetching data](https://react.dev/learn/synchronizing-with-effects#fetching-data) 与 [TanStack Query v5 — Motivation](https://tanstack.com/query/latest/docs/framework/react/overview#motivation)。ahooks 的共享缓存由 [Cache and SWR（v3.11.0）](https://github.com/alibaba/hooks/blob/v3.11.0/packages/hooks/src/useRequest/doc/cache/cache.en-US.md) 中的 `cacheKey` 开启。
+> - v5 默认用 `visibilitychange` 触发浏览器中的焦点重取，见 [Migrating to v5 — Window focus refetching](https://tanstack.com/query/latest/docs/framework/react/guides/migrating-to-v5#window-focus-refetching-no-longer-listens-to-the-focus-event)。
 > - 查询键应包含会改变 `queryFn` 结果的变量（“查询键就是结果的身份”）：[Query Keys](https://tanstack.com/query/latest/docs/framework/react/guides/query-keys)。fragment 不作为请求目标发送：[RFC 3986 §3.5](https://www.rfc-editor.org/rfc/rfc3986#section-3.5)。
 > - “异步结果按身份归属”汇总的各实例：Effect cleanup 防止过期读取写回：[Synchronizing with Effects](https://react.dev/learn/synchronizing-with-effects)；`createAsyncThunk` 的 `meta.requestId`：[createAsyncThunk](https://redux-toolkit.js.org/api/createAsyncThunk)；ahooks 请求代次：[v3.11.0 Fetch.ts](https://github.com/alibaba/hooks/blob/v3.11.0/packages/hooks/src/useRequest/src/Fetch.ts) L61–65、L90–114、L142–154；路由导航取消见 [React Router Race Conditions（v8.5.1）](https://raw.githubusercontent.com/remix-run/react-router/refs/tags/react-router@8.5.1/docs/explanation/race-conditions.md)。原理归纳是本书的综合。
 > - `initialData` 写入缓存、`initialDataUpdatedAt`；`placeholderData` 不进缓存并带 `isPlaceholderData`：[Initial Query Data](https://tanstack.com/query/latest/docs/framework/react/guides/initial-query-data)、[Placeholder Query Data](https://tanstack.com/query/latest/docs/framework/react/guides/placeholder-query-data)。

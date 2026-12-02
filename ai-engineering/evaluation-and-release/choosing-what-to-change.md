@@ -16,7 +16,7 @@ build 73 的误诊已经[从线上定位到解释层](production-traces-and-metr
 
 ## 改进对象分层，一次只改一层
 
-同一个失败可以从不同层修。改其中一层时，其余条件保持不变，才知道结果的变化来自哪里。下表的 harness (运行脚手架)指包在模型外面的提示词、工具接入和控制代码。
+build 73 的第 20–22 行已经进入模型输入。证据缺失时应先修取数。这次可以沿用原来的输入，先让提示词写清怎样归类这一组日志信号，再测新规则是否误伤别的构建。下表的 harness (运行脚手架) 指模型外面的提示词、工具接入和控制代码。
 
 | 改动对象 | 对 build 73 的候选改动 | 要验证什么 |
 |---|---|---|
@@ -46,7 +46,7 @@ build 73 的误诊已经[从线上定位到解释层](production-traces-and-metr
 
 ## 什么任务值得交给系统自动改进？
 
-同类任务反复出现，当前版本的缺口能复现，结果又能独立核对，就可以在隔离环境试着让系统提出和筛选改动。把「诊断失败」细分为类别错误和关键引文缺失，有助于把改动限在出问题的步骤。是否继续投入，要估计后续能复用多少次，以及收益能否抵过搜索、验证和复核的成本。
+修 build 73 的分类规则，工程师手写一条候选就够。同类误诊反复出现时，可以把“诊断失败”拆成类别错误和关键引文缺失，让系统在隔离环境里试改动、跑开发集。人仍按契约和独立证据决定是否采用。节省的人工时间要和搜索、复核的开销一起衡量。
 
 | 任务条件 | 可以交给系统什么 | 怎样验收 |
 |---|---|---|
@@ -62,7 +62,7 @@ build 73 的主类别和引用都有原日志可核对，团队可以让系统�
 
 ## 完整的验收流水线
 
-候选通过开发集筛选后，要冻结配置和验收协议。独立验收通过后，才交给小流量发布流程。
+build 73 用过来写 p13，复测能查已知误诊是否再现。要估计新请求里的效果，保留开发回归，再按[独立验收协议](holdout-acceptance-and-paired-statistics.md#开发证据与独立验收)冻结版本，在另一批题上同题双跑并核验标签。
 
 ~~~mermaid
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%
@@ -103,7 +103,7 @@ flowchart TD
 
 ## 搜索前写下预算契约和停止条件
 
-候选可能不止一个，尤其是自动搜索时。开始前写明：
+手工比较两三个候选，可以跑完预定用例就停。自动搜索每轮都能再提一版，分数持平可能只是暂时的，继续试又会累积费用。先定总预算，再约定停滞多久要复核目标或评分规则。
 
 - 最多尝试多少个候选，每个候选运行几次；
 - 模型与工具调用次数或实际费用上限；
@@ -123,11 +123,13 @@ flowchart TD
 自动检查能核对的有限。行号检查和 schema 检查能确认引用存在、结构合法；但“这个诊断是否正确”的标签，要由独立审阅者依据原始材料，在未参与候选调整和选择的新题上核验，并裁定重要分歧。候选能否放量，再由预设的质量、服务和成本门槛决定。
 
 > [!info] 实例：把自动评价和人工、外部验证分开的研究流程
-> Co-Scientist v2 把自动排序、领域专家盲审、科学家反馈和外部验证放在不同环节。Anthropic 关于黑洞物理的文章（2026-11-17）报告用 Lean 形式化并由物理学家复核主要结果；但其链接的 modular bootstrap 论文源码页只列出 TeX 主文件与图件，没有 Lean 文件。也就是说，形式化覆盖了哪些命题、它们与物理假设怎样对应，读者无法自行检查，仍需人工审查。自动检查通过了什么，要和它没覆盖什么一起报告。
+> 自动排序可以为大量假设安排初筛。Co-Scientist 给出的排名只是评价信号，团队还在 11 个研究问题上请领域专家盲评，并和科学家合作验证选定的研究假设。盲评测专家偏好，实验检查实际结果，两步各有成本。
+>
+> 对黑洞物理研究中的 modular bootstrap 结果，Anthropic 报告用 Lean（机器证明检查器）做形式化验证，另有一名物理学家复查各项主要结果。公开的 v1 源码清单只有 TeX 主文件和图件。要独立核对 Lean 检查了哪些命题，仍需拿到形式化证明文件并对照论文。
 
 ## 多根因：设计能区分假设的下一项观察
 
-改提示词修的是“分类说错了”。服务为什么没就绪，是另一个问题。诊断它时，要避免过早认定一个原因。
+提示词修的是分类。接着查服务为何未就绪，可以先看错误码。build 73 的 `ECONNREFUSED` 既可能是服务启动太晚，也可能是探针用错了端口。直接延长重试或改端口都有可能白改，先比较两种解释分别预测会看到哪些监听记录。
 
 > [!example] build 73 的两种根因假设
 > - **假设一**：服务在重试窗口结束后才开始监听目标端口。
@@ -144,11 +146,11 @@ flowchart TD
 这个做法是：用已知日志约束候选原因，再挑一项新的、可核对的记录来区分它们。仍然相容的多个原因都保留，直到新证据排除其中一些；不要把最先想到的原因升格成已证实的结论。
 
 > [!info] 研究参照：构造、约束、解释
-> Anthropic 的 *Teaching AI to Build Scientific Models*（2026-11-06）把建模概括为 build（构造模型结构）、constrain（用已有观察约束参数）、interpret（比较仍成立的解释，并思考哪项观察能区分它们）。它链接的 ModelSMC 研究（Wahl et al.）用既有观察搜索并重加权候选模型，本身不挑选或执行下一项实验。上面的 build 73 诊断是借用这一思路的工程推演，不是论文里的实验。
+> 已有少量明确的假设时，可以逐个拟合。ModelSMC 用语言模型提出更多可执行的候选，再按各模型对已有观察的解释力重新加权，代价是要搜索和拟合更多候选。build 73 又向前走了一步，用两个假设不同的预测来挑下一项观察。
 
 ## 什么时候才轮到改权重
 
-权重在改动对象表的最后一行，因为它最贵、最难归因、最难回滚。通常要先确认三件事：
+改提示词、补上下文或加规则，通常可以沿用权重和部署产物。改权重还要取得合格数据、训练并验收新产物，影响可能跨过当前失败切片。只有能说清下面三件事，才值得把微调或奖励训练列为候选：
 
 - **差距稳定**：同一类行为错误在许多独立任务上复现，不是一两个个案。
 - **外层修不了**：调整提示词、补检索证据、加工具或校验都试过，或者明显不对症。缺事实是检索问题，不是权重问题；RAG、长上下文和微调各解决什么，见[从授权文档里找回答依据](../context/rag-indexing-and-retrieval.md)。
@@ -171,6 +173,6 @@ B 通过了离线验收，可以交给发布流程。A 是登记在案的回滚�
 > - **限长笔记对照与更新开销。** arXiv v1，2026-11-10，§§3–4、§5.1、表 2，把限长笔记和其他更新方式按执行与更新的总 token 数比较。[The RSI Tax](https://arxiv.org/html/2611.13524v1)
 > - **程序评估预算与停滞检查点。** Google Cloud, [AlphaEvolve Experimentation best practices](https://docs.cloud.google.com/gemini/enterprise/docs/alphaevolve/developer-guide/best-practices)，2026-11-10 更新：约 100 次程序评估起步、困难任务扩展到数千次、约 1,500 次无清晰趋势时复核问题定义或软惩罚，并注明长平台期后仍可能突破。
 > - **长时搜索在预算后半段的刷新。** [*Infrathon: Benchmarking Language Agents for Real-World, Long-Horizon AI Infra Optimization* v2](https://arxiv.org/html/2611.11995v2)，2026-11-16，摘要、§§4.1、4.3：150 次运行有 135 次在预算后半段刷新最佳，模型排序随时限变化。论文汇总值 19.86× 与官方[仓库 README](https://github.com/InfrathonX/Infrathon) 的 19.62× 口径不一致，引用汇总值时需注明。
-> - **自动评价、专家评价与外部验证分环节。** Gottweis et al., [*Accelerating scientific discovery with Co-Scientist* v2](https://arxiv.org/abs/2502.18864v2)，2026-06-29 修订，Nature 2026，系统架构、评价与验证部分。
-> - **形式化报告与可检查产物。** Anthropic, [*Claude solves two open problems in the physics of black holes*](https://www.anthropic.com/research/claude-black-hole-physics)，2026-11-17；[modular bootstrap 论文 v1](https://hexagonmath.org/2611.00174v1) 源码文件页于 2026-11-25 检查，只见 TeX 主文件与图件，未见 Lean 文件。
+> - **自动评价、专家评价与外部验证分环节。** Gottweis et al., Nature 655, 487–496 (2026)，图 2、系统架构与评价验证部分。[Accelerating scientific discovery with Co-Scientist](https://doi.org/10.1038/s41586-026-10644-y)
+> - **形式化报告与可检查产物。** Anthropic，2026-11-17。[Claude solves two open problems in the physics of black holes](https://www.anthropic.com/research/claude-black-hole-physics)。modular bootstrap v1 源码页于 2026-12-02 核对，列表仅有 TeX 主文件与图件。[Source files](https://hexagonmath.org/src/2611.00174v1/files)
 > - **保留多个解释并思考可区分的观察。** Anthropic, [*Teaching AI to Build Scientific Models*](https://www.anthropic.com/research/teaching-ai-to-build-scientific-models)，2026-11-06，“A three-step program”“Lost in translation”；Wahl et al., [*A Probabilistic Framework for LLM-Based Model Discovery*](https://proceedings.mlr.press/v306/wahl26a.html)，PMLR 306 (2026), §§3.3–4.6：用既有观察搜索与重加权候选模型，不主动挑选下一项实验。

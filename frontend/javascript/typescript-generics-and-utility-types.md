@@ -94,7 +94,7 @@ console.log(firstRow(emptyPage));  // undefined：空页没有第一行
 
 ## Pick、Partial、Record 改变了什么？
 
-列表预览、局部更新、状态标签这些形状，都可以从 `ReportRow` 推出来，不必再手写一遍：
+如果预览与完整记录会独立演进，可以分别写类型。若预览只选现有字段，手抄 `amount: number` 会让来源改类型时还得记得更新这一处。工具类型从同一个行类型选键、调整可选性，也能让状态标签随联合的新成员一起检查。字段列表仍由应用明确维护：
 
 ```typescript
 type ReportPreview = Pick<ReportRow, "id" | "title" | "month" | "amount">;
@@ -157,6 +157,8 @@ console.log(Object.keys(patch)); // ["month", "ownerEmail"]：仍是同一个运
 
 ## 条件类型遇到联合，为什么会逐项筛选？
 
+界面只显示 `"open"` 和 `"published"` 时，直接写字面量白名单就够了。若规则其实是“显示所有未归档状态”，手写联合容易漏掉以后新增的 `"scheduled"`。用条件类型从完整联合逐个筛选，新增状态会按同一规则处理。如果规则是判断整个联合，则要显式保留整体关系。
+
 条件类型写作 `T extends X ? A : B`。如果 `extends` 左边是一个“裸”类型参数（没有包进数组、元组等结构），传入联合类型时，编译器把联合成员逐个代入，再把结果合成联合。这叫 distributive conditional type (分配式条件类型)。
 
 ```typescript
@@ -183,7 +185,7 @@ type WholeStatusCheck = IsWholeUnionArchived<ReportStatus>;
 
 ## 对象字面量方法里的 this 怎样获得类型？
 
-前面的工具都在推导数据形状。另一类问题出在方法上：对象字面量里的方法默认不知道 `this` 指向什么。TypeScript 有两种办法在编译期提供这个信息，它们都不在运行时绑定 `this`；`this` 实际是什么，仍按[函数里的变量和 this 从哪来？](./scope-closures-and-this.md)里的调用规则决定。
+数据和方法直接写在一个对象里时，TypeScript 可以从那个对象推断方法里的 `this`。若把两者分别放进 `data` 和 `methods`，等工厂合并后再调用，`methods` 里的方法就需要知道合并出来的形状。只处理一种形状时，可以给方法显式写接收者类型。通用工厂需要随输入推导，就用上下文类型同时提供两份成员。运行时的接收者仍由[调用形式](./scope-closures-and-this.md#普通函数的%20this%20由调用形式提供)决定。
 
 **`ThisType<T>`。** 它是一个标记接口。作为对象字面量的上下文类型时，其中的方法把 `this` 当作 `T`。它不添加属性，不改变对象，只在开启 `noImplicitThis`（`strict` 已包含）时生效。
 
@@ -216,7 +218,7 @@ console.log(rowCounter.loadedRows); // 1
 
 这个小例子只适用于数据和方法都是普通对象、所需成员都是可枚举自有属性的情况，因为对象展开不复制原型上的方法。`Data & Methods` 也不禁止两边有重名键：重名时后展开的 `methods` 覆盖 `data`，交叉类型却可能描述了冲突的字段。本例让两边键名不重叠。
 
-**显式的 `this` 参数。** 在函数签名里声明接收者的类型：
+**显式的 `this` 参数。** 上面的上下文类型能检查方法体里的读取，却拦不住调用方把方法取出来裸调。若需要编译器也检查这个调用方式，可以在函数签名里声明接收者的类型。
 
 ```typescript
 interface ReportViewer {

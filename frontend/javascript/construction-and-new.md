@@ -1,6 +1,6 @@
 # new 一个对象时发生了什么？
 
-沿用主线一的报表页：页面创建一个报表服务 `new ReportService("Sales")`，新对象要保存自己的前缀和带独立计数的处理器，格式化方法则放在原型上共享。本章跟着这次 `new` 走完：目标能不能构造，新对象的原型从哪来，构造器里的 `this` 是谁，最后为什么可能拿到另一个对象。普通函数的 `this` 规则见[函数里的变量和 this 从哪来？](./scope-closures-and-this.md)，本章只讲构造调用。
+固定的报表服务可以直接写成对象。若要为不同区域创建共享格式化方法的服务，工厂可以手动为每个对象接上原型，`new ReportService("Sales")` 则按构造器选定原型，再初始化实例。这个报表服务沿用[实例状态与原型方法的分工](./objects-properties-and-prototypes.md#实例状态放实例，共享方法放原型)。本章跟着这次 `new` 看构造目标、原型、`this` 和返回值怎样确定。普通函数的 `this` 规则见[函数里的变量和 this 从哪来？](./scope-closures-and-this.md)。
 
 ## 一次 new 的全过程
 
@@ -145,7 +145,7 @@ typeof new ReturnsFunction(); // "function"
 
 ## 派生 class 的 this 由 super() 初始化
 
-派生 `class` 的构造器（derived constructor）不自己创建接收者，第 3 步换成了 `super()`：它用**同一个** `newTarget` 调用基类构造器，把基类的构造结果绑定为派生构造器的 `this`，再初始化派生类自己的实例字段。调用 `super()` 之前不能读写 `this`。
+区域服务只需调用基础报表服务时，可以用普通对象持有它。如果派生实例自己也要沿用基类方法，旧的函数构造器可以手接原型链，再用 `Base.call(this, ...args)` 复用普通初始化函数。基类换成 `class` 后，它不能这样被调用。派生 `class` 把前面的第 3 步交给 `super()`：它用**同一个** `newTarget` 调用基类构造器，把构造结果绑定为派生层的 `this`，再初始化派生类自己的实例字段。调用 `super()` 之前不能读写 `this`。
 
 派生构造器的返回规则也比基类严格：
 
@@ -250,7 +250,7 @@ const arrowFromConstruction = new TargetReader();
 // [true, true]
 ~~~
 
-`Reflect.construct(C, args, D)` 把“执行谁”和“按谁选原型”分开：运行的是 `C` 的函数体，但 `D` 成为 `newTarget`，普通基类改从 `D.prototype` 选原型。省略第三个参数时 `newTarget` 仍为 `C`。
+调用方直接建 `C` 的实例时，用 `new C(...args)` 即可。但[构造代理](./proxy-and-reflect.md#函数代理保留调用与构造能力)如果总这样转发，派生类发起的调用也会从 `C.prototype` 选原型，丢掉派生类的方法。`Reflect.construct(C, args, D)` 仍运行 `C` 的构造逻辑，却允许把收到的 `D` 继续作为 `newTarget` 传递。第三个参数省略时，就仍按 `C` 选原型。
 
 ~~~javascript
 function BaseReader() {
@@ -272,7 +272,7 @@ const reflected = Reflect.construct(BaseReader, [], AlternateTarget);
 
 ## 绑定函数构造时丢弃保存的 this
 
-bound function (绑定函数)能否构造取决于目标：目标可构造，`bind` 返回的函数也可构造。用 `new` 调用它时：
+如果只需为北区设好前缀，可以写 `title => new BuildReport("North", title)`。但调用点若要求传入一个仍能用 `new` 调用的构造器，这个箭头函数无法使用。bound function (绑定函数)能否构造取决于目标：目标可构造，`bind` 返回的函数也可构造。用 `new` 调用它时：
 
 - 已保存的 `this` 被忽略，接收者照常新建；
 - 保存的前置参数仍放在实参列表前面；

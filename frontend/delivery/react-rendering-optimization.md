@@ -31,7 +31,7 @@ render 次数或控制台日志只能提示“谁可能运行过”，不能单�
 - **其余 Effect。** 普通 `useEffect` 通常在绘制后运行；但由点击这类交互引起时，React 也可能在绘制前运行它。
 - **浏览器的样式、布局和绘制。** 阶段边界见[用户觉得慢时，怎样从指标走到证据？](performance-metrics-and-diagnosis.md)，读写几何值引起的同步布局见[DOM 改动后浏览器重做了什么，读几何值为什么会卡住脚本？](../browser/rendering-pipeline-and-forced-layout.md)。
 
-React Performance tracks (React 性能轨道)把 React 的工作直接画在浏览器 Performance 时间线上，分出 render、commit（含 layout Effect）和其余 Effect，便于和 Main 轨道对齐。这些轨道只在开发构建和 profiling 构建中出现，也有额外开销。
+React Profiler 能找到慢组件。要判断同一次点击中，commit 后的时间究竟花在浏览器布局还是 Effect 上，可以用 React Performance tracks (React 性能轨道)，把 render、commit 和 Effect 与浏览器工作放在同一条时间线上。这些轨道只在开发或启用性能分析的构建中出现，也有额外开销。要测生产构建的实际交互延迟，用浏览器轨迹即可。
 
 ## 第一选择：把状态移进用它的组件
 
@@ -59,7 +59,7 @@ function HelpPanel() {
 
 ## useMemo、useCallback 和 memo 各管哪一段？
 
-状态下移做不到时（例如父组件确实要用这份状态），才考虑手工缓存。下面故意把 `helpOpen` 留在 `ReportBoard`，并加入搜索框 `query`，用来看三种缓存各自作用在哪一段。这是分析依赖身份的教学代码，不是“先给每个组件加缓存”的建议；它也没有实现排序和 URL，只隔离说明面板、搜索词和 `reviewed` 三种更新。
+如果父组件需要持有 `helpOpen`，打开说明也会触发筛选和行渲染。只有两行时照常计算即可。确认大量行的重复计算占了主要时间后，再用比较和缓存跳过这些工作。下面把 `helpOpen` 留在 `ReportBoard`，对照打开说明、修改搜索词和标为已审阅三次操作。
 
 起点状态：`reports` 是下面两个对象，`query` 为空，`helpOpen=false`。
 
@@ -174,10 +174,12 @@ function HelpPanel() {
 
 ## 实例：React Compiler 怎样改变手工 memo 的默认做法？
 
+按上例推演，手工使用 `useMemo`、`useCallback` 和 `memo`，打开说明时能跳过一次筛选和两次行函数调用。若改在循环里为每行临时创建 `onToggle`，回调每轮都是新引用，两行又都会渲染。类似边界越多，需要维护的依赖和 props 就越多。
+
 > [!info] 版本
 > React Compiler v1.0（2025-10-07 稳定）；React 官方文档版本 19.3（npm `v19.3.0`，2026-09-09）。核对于 2026-11-12。
 
-React Compiler (React 编译器)是可选的构建期优化。项目要在构建链里配置它，具体文件和组件还要被编译器识别。启用后，它在组件和 Hook 内自动记忆化可复用的子树和计算；上例“打开说明面板”那一行，Compiler 生效时也可能自动建立等价的缓存。新代码通常不必先手写 `memo`、`useMemo`、`useCallback`。
+React Compiler (React 编译器)在构建时分析组件和 Hook，给能复用的子树和计算加上缓存。组件仍从相同的 props 和 state 计算界面，也要遵守 React 的纯度与 Hook 规则。接入后要核对哪些组件实际被编译，以及产物行为是否符合预期。本例的次数来自手工缓存版本，没有用同一报表做编译前后的性能对照。
 
 它有几条边界：
 
@@ -212,3 +214,4 @@ Profiler 有开销，最终判断要回到目标构建和目标设备上的浏�
 > - **`memo` 用 `Object.is` 比较 props、自身 state 或 Context 变化仍会 render：** [memo](https://react.dev/reference/react/memo)；**`useMemo` 依赖比较与缓存可被丢弃（如初次挂载时 Suspense）：** [useMemo](https://react.dev/reference/react/useMemo)；**`useCallback` 只返回稳定引用：** [useCallback](https://react.dev/reference/react/useCallback)。
 > - **条件移除重置 state、卸载时 cleanup、Fragment 不加包装 DOM：** [Preserving and Resetting State](https://react.dev/learn/preserving-and-resetting-state)、[useEffect](https://react.dev/reference/react/useEffect)、[Fragment](https://react.dev/reference/react/Fragment)。
 > - **React Compiler 可选、稳定、作用于组件与 Hook，不共享任意函数缓存，先 profile 后加复杂度：** [React Compiler Introduction](https://react.dev/learn/react-compiler/introduction)，v1.0，2025-10-07。
+> - 构建期数据流分析、React 规则检查与具体应用的性能结果（“React Compiler”）见 [React Compiler v1.0](https://react.dev/blog/2025/10/07/react-compiler-1#how-does-react-compiler-work)，2025-10-07。按目录或组件逐步启用见 [Incremental Adoption](https://react.dev/learn/react-compiler/incremental-adoption)。

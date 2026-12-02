@@ -16,6 +16,8 @@
 
 ## publisher confirm 只回答“broker 收下了没有”
 
+只等客户端的发送调用返回，relay 至多知道消息已交给客户端库或套接字，无法判断 broker 是否已接收。若据此把 outbox 标为已发，断连可能让消息彻底丢失。需要可恢复投递时，要继续关联本次发布和 broker 的确认。可以丢失的诊断消息可以省掉这段等待。
+
 publisher confirm 覆盖的只是 relay 到 broker 这一段。它有两个固有的局限：
 
 - **回执可能丢失。** broker 已经收下消息，confirm 却在网络里丢了，relay 分不清“没收到”和“收到了但回复丢了”。为了不丢消息只能重发，于是同一个 job 可能出现多条消息。
@@ -31,7 +33,9 @@ publisher confirm 覆盖的只是 relay 到 broker 这一段。它有两个固�
 
 ## relay 怎样判定一次发布已完成？
 
-relay 要把一个异步回执对应到唯一一次发布。本例的做法是：
+一次发多条能把等待确认的时间摊到一组消息上。但 RabbitMQ 的 confirm 有发布序号，退回通知 `basic.return` 没有这个序号，只有序号表仍不够区分多次发布。低量的报表队列让一个 channel 同时只等待一条发布，代价是每条都要等上一次回执。若发布量使这个等待成为瓶颈，再让多条并行，同时为每次发布保存能跟两种回执对应的身份。
+
+本例的做法是：
 
 1. relay 逐条读取 `pending` 的 outbox 意图，发布它指向的 job ID。用哪条 channel、confirm 序号是多少，只保存在内存里；数据库回写仍以 `intent_id` 为条件。
 2. 每条 publisher channel 同一时刻只保留一次在途发布。confirm 的 ACK/NACK 带 channel 上的发布序号，还可能用 `multiple=true` 一次确认之前的多个序号；`basic.return` 则不带序号。只有一次在途时，return 只可能属于当前这次发送，relay 仍要核对 channel 和序号。
@@ -50,7 +54,7 @@ broker 把消息投递给 worker 之后，这次 delivery (投递) 处于“待�
 2. **用这次投递自己的标识确认。** ACK 针对的是投递，不是业务对象，不能拿 job ID 代替。并行处理多条消息时，逐条确认，不要一次确认“这之前的全部”，否则会把还没完成的工作一并确认掉。
 3. **ACK 可能丢。** 确认通常是 worker 发给 broker 的单向消息，broker 不逐条回执。发出后连接断开，ACK 是否到达就是未知的；消息若被重投，下一位 worker 照样按 job 状态判断。
 
-可靠的任务处理要用手动确认。自动确认模式下，broker 在发出消息时就视为已交付；worker 若在持久化结果之前崩溃，broker 不会重投这条消息。
+自动确认省掉逐条发送 ACK，适合允许丢弃的通知。broker 在发出消息时就视为已交付，worker 若在持久化结果之前崩溃，broker 不会重投。报表必须可恢复，所以等结果或接管路径已经持久化之后再确认。手动确认还要处理未确认的投递和重放。
 
 ![交接链第 4–6 段的展开，成功分支：worker 条件领取，写私有对象，同一事务提交成功状态、对象键与 ready 意图，最后单条 ACK](resources/queue-consumer-ack.svg)
 
@@ -120,3 +124,4 @@ FIFO (先进先出) 队列只描述消息的排队和投递次序。多个 consu
 > [!info]- 来源
 > - RabbitMQ 4.4（官方 Release Information 标为 2026-10-20 发布，核对于 2026-11-12）：[Consumer Acknowledgements and Publisher Confirms](https://www.rabbitmq.com/docs/confirms)，confirm 与 ACK 的方向、delivery tag 的 channel 范围、发布序号与 `multiple`、持久消息与 quorum queue 的确认时机、不可路由消息先 `basic.return` 后 confirm ACK、手动与自动确认、关闭 channel/connection 后未确认消息重新入队，以及 [Negative Acknowledgement and Requeuing](https://www.rabbitmq.com/docs/confirms#consumer-nacks-requeue)；[AMQP 0-9-1 extended specification](https://github.com/rabbitmq/amqp-0.9.1-spec/blob/main/xml/amqp0-9-1.extended.xml)，`basic.return` 不含 confirm 序号；[Java client unroutable handling](https://www.rabbitmq.com/client-libraries/java-api-guide#unroutable)；[Reliability Guide](https://www.rabbitmq.com/docs/reliability)，故障中途状态与重发；[Consumer Prefetch](https://www.rabbitmq.com/docs/consumer-prefetch)，per-consumer QoS、`0` 不限、可配置默认值、4.3 起 global QoS 弃用并默认关闭；[Consumers: Cancelling a consumer](https://www.rabbitmq.com/docs/consumers#cancelling-a-consumer-unsubscribing)，`basic.cancel` 不重排已发出的未确认投递；[Release Information](https://www.rabbitmq.com/release-information)。队列副本、持久性、exchange/binding/alternate exchange 与客户端 API 仍须按实际部署核实。
 > - 三个事实的划分、job 状态与 ACK 的对照表、分段观测清单是本主线的应用合同与工程推论；job 状态机的权威定义在[上一章](job-claims-leases-and-fencing.md)。
+> - 逐条等待、批量等待与异步处理 publisher confirms 的取舍：[RabbitMQ, Reliable Publishing with Publisher Confirms](https://www.rabbitmq.com/tutorials/tutorial-seven-java)，Strategy #1–#3。此处只借用等待与关联方式。

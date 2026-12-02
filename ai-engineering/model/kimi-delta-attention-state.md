@@ -1,8 +1,8 @@
 # Kimi Delta Attention 怎样用一张固定矩阵读写历史？
 
-标准 full attention (全注意力)为每个历史位置保存一条 key（K）和 value（V），当前 query（Q）再对所有可见位置打分、混合 value，所以缓存随历史长度增长。Kimi Delta Attention（KDA）是 Kimi Linear 架构里的一种 linear attention (线性注意力)层：每个 attention head (注意力头)只维护一张固定形状的矩阵，新词元先用 key 检查矩阵已有的关联，按误差修正它，再由 query 从修正后的矩阵读出结果。本章沿着一个词元讲清这张矩阵怎样读、写、遗忘，它为什么能并行计算，以及它记住什么、丢掉什么。读者需要的输入是 Q/K/V 和 KV 缓存的基本概念（见[模型怎样把提示词算成下一个词元？](next-token-computation.md)）。
+[全注意力的逐位置缓存](kv-cache-and-serving-capacity.md#一条请求的%20KV%20占多少显存？)随历史长度增长。可见词元从 4,096 增到 8,192 时，同一层保存的 K/V 与每步读取的条目都翻倍。Kimi Delta Attention (KDA) 是 Kimi Linear 架构的一种 linear attention (线性注意力) 层。它保留当前词元的 Q/K/V 投影，每个 attention head (注意力头) 改用一张固定形状的矩阵记录历史。下文跟着一个词元，看矩阵怎样读、写和遗忘。
 
-“固定大小”只描述单个 KDA 头的主状态矩阵不随历史变长。Kimi Linear 是混合架构，其中的 MLA 层仍逐位置保存缓存，KDA 层也还有 short convolution (短卷积)状态，prefill (提示预填充)的分块计算还会产生临时张量；这些在“[每步成本固定，整个模型的内存也固定吗？](#每步成本固定，整个模型的内存也固定吗？)”一节一起核算。本章沿用 Kimi 论文的列向量写法。
+Kimi Linear 混合使用 KDA 和 multi-head latent attention (多头潜注意力，MLA)，其中 MLA 仍逐位置缓存，KDA 也另有 short convolution (短卷积) 状态。完整的[缓存和临时用量](#每步成本固定，整个模型的内存也固定吗？)在后面一起算。本章用 Kimi 论文的列向量写法。
 
 ## 怎样把按位置读取换成一张矩阵？
 
@@ -13,9 +13,7 @@ o_t=\sum_{s=1}^{t}\operatorname{softmax}_{s}
 \left(\frac{q_t^\top k_s}{\sqrt{d_k}}\right)v_s .
 $$
 
-softmax (归一化指数函数)把各位置的分数变成和为 1 的权重，再用权重混合 value。每来一个新词元，就把它的 K、V 追加进缓存；旧条目留在原处，后来的 query 可以重新给每个位置打分。
-
-现在去掉 softmax，假设位置 $s$ 的权重就是点积 $q_t^\top k_s$。求和就能换个次序：
+这里的 $q_t$ 是当前 query (查询)，$k_s$ 和 $v_s$ 是可见位置的 key (键) 和 value (值)。softmax (归一化指数函数) 的分母随查询变化，无法直接把这组加权求和写成一个固定矩阵乘查询。如果把点积 $q_t^\top k_s$ 直接当作权重，求和就能换序。
 
 $$
 \sum_{s\le t}(q_t^\top k_s)\,v_s=\Bigl(\sum_{s\le t}k_s v_s^\top\Bigr)^{\!\top} q_t .
@@ -26,7 +24,7 @@ $$
 >
 > 取两个历史位置 $k_1=[1,0]^\top,v_1=[3,1]^\top$ 和 $k_2=[0,1]^\top,v_2=[0,2]^\top$，查询 $q=[1,1]^\top$。逐位置算：$1\cdot[3,1]+1\cdot[0,2]=[3,3]$。先累加矩阵：$M=k_1v_1^\top+k_2v_2^\top=\begin{bmatrix}3&1\\0&2\end{bmatrix}$，$M^\top q=[3,3]^\top$。结果相同，但第二种只需保存一张 $2\times2$ 矩阵。
 
-括号里的矩阵与本次 query 无关。每来一个词元只要加上它的外积，下一个 query 就能直接从矩阵读出答案，不再回看各个位置。KDA 沿用“先更新矩阵、再用 query 读”的做法，但不是简单累加：它让新词元有选择地衰减旧关联，并只写入预测误差。
+括号里的矩阵与本次 query 无关，每来一个词元就加上它的外积。但从空状态连续两次写入同一个单位 key 和同一个 value，再用该 key 读取，结果是两倍的 value。DeltaNet 用状态给出的预测值算误差，仅按误差修正。Gated DeltaNet 在此基础上用每头一个系数衰减旧状态。如果两个 key 通道分别保存着要保留和要忘掉的关联，一个门值只能把它们一起缩放。KDA 保留按误差写入的规则，改用每个 key 通道一个衰减系数，代价是要为每个通道算门值。若整头共用一个遗忘速度就够用，标量门更简单。
 
 于是每层每个头只维护一张状态矩阵 $S_t\in\mathbb{R}^{d_k\times d_v}$。行对应 key 的特征坐标，列对应 value 的特征坐标；一个 key 向量乘这张矩阵，得到状态当前为这个 key 给出的 value。矩阵的形状由模型配置决定，与已处理多少词元无关。
 
@@ -104,7 +102,7 @@ $$
 
 ## 衰减和误差写入怎样组成可并行的 DPLR 结构？
 
-逐词元 decode (增量解码)天然按顺序把 $S_{t-1}$ 更新成 $S_t$。但 prefill 有成千上万个位置，若每个都串行等上一个状态，GPU 的并行度会被浪费。能否把同一递归改写成矩阵运算，取决于状态转移的结构。
+逐词元 decode (增量解码) 天然按顺序把 $S_{t-1}$ 更新成 $S_t$。但 prefill (预填充) 有成千上万个位置，若每个都串行等上一个状态，GPU 的并行度会被浪费。能否把同一递归改写成矩阵运算，取决于状态转移的结构。
 
 令 $D_t=\operatorname{diag}(\alpha_t)$，把误差 $e_t=v_t-(D_tS_{t-1})^\top k_t$ 代入写入式。因为 $D_t$ 是对角矩阵，$D_t^\top=D_t$：
 
@@ -133,7 +131,7 @@ S_{\text{next-before}} .
 \end{aligned}
 $$
 
-块内每个位置只用入块状态和同块中不晚于它的位置，矩阵运算保持因果三角结构。$O_{\text{chunk}}$ 经归一化、门控、输出投影并进残差流，再经本层前馈子层，成为送往下一层的表示 $H_{\text{chunk}}^{(\ell+1)}$；传给下一块的只有 $S_{\text{after}}$。分块得到与逐步递归相同的结果，块内的 Q、K、V 和中间乘积只是临时工作区。Transformers 参考实现按本次调用的 query 长度选路径：不超过 64 时用融合的递归 kernel，更长时用分块 kernel。
+块内每个位置只用入块状态和同块中不晚于它的位置，保持因果三角结构。$O_{\text{chunk}}$ 经归一化、门控、输出投影并进残差流，再经本层前馈子层，成为送往下一层的表示 $H_{\text{chunk}}^{(\ell+1)}$。递归状态 $S_{\text{after}}$ 交给下一块。分块实现同一递归运算，代价是在块内暂存 Q、K、V 和中间乘积。单步 decode 直接递归即可。Kimi Linear 的 Transformers 实现默认在本次 query 长度不超过 64 时用融合递归内核，更长时用分块内核。
 
 ## 这张矩阵能记住什么、会丢什么？
 
@@ -151,11 +149,11 @@ $$
 
 单头状态矩阵含 $d_kd_v$ 个数。每个词元的逐通道衰减、key 读出和外积写入都只和这张矩阵运算，所以递归路径的状态大小和单步计算量不随历史长度 $T$ 增长。全注意力每头要保留 $T(d_k+d_v)$ 个历史坐标，decode 时还要对所有可见位置打分。
 
-以教学取值 $d_k=d_v=128$ 为例：KDA 一个头的矩阵是 16,384 个数；全注意力一个头存 $256T$ 个数，$T=64$ 时就与之持平，$T=8{,}192$ 时是它的 128 倍。真实服务容量还取决于层数、头数、精度、缓存实现和并发，核算方法见[KV 缓存怎样决定一台服务能接多少请求？](kv-cache-and-serving-capacity.md)。
+以教学取值 $d_k=d_v=128$ 为例，KDA 一个头的矩阵是 16,384 个数，全注意力一个头存 $256T$ 个数。$T=64$ 时存储的数值个数相同，$T=8{,}192$ 时全注意力要存 128 倍。短于 64 个位置时，逐位置存储用的数值更少，并保留对任一位置直接打分的能力。这里假定等宽，只数单头，真实服务容量还取决于层数、头数、精度、缓存实现和并发，见[KV 缓存怎样决定一台服务能接多少请求？](kv-cache-and-serving-capacity.md)。
 
 但“单个 KDA 矩阵固定”不等于整个模型的内存固定：
 
-- Kimi Linear 论文采用约 3:1 的 KDA 与 Multi-Head Latent Attention (多头潜注意力，MLA)层组合。MLA 层仍按历史位置保留缓存，引用的 Transformers 参考实现把展开后的 key 和 value 逐位置写入 `past_key_values`。MLA 的缓存形状见[DeepSeek 怎样压缩长上下文的注意力状态？](deepseek-compressed-attention.md)。
+- Kimi Linear 约每 3 层 KDA 配 1 层 MLA。官方 Transformers 实现把展开后的 key 和 value 逐位置写入 `past_key_values`。另有[直接缓存潜变量的 MLA 实现](deepseek-compressed-attention.md#DeepSeek-V3%20的%20MLA%20怎样让每个位置只存一份潜变量？)。
 - KDA 层除了递归矩阵，还缓存短卷积的状态。
 - prefill 的分块计算需要临时工作区。
 
@@ -163,7 +161,7 @@ $$
 
 ## 门控和 NoPE 怎样理解？
 
-这里的 feature (特征)是模型学出的向量坐标方向，不是预先定义的词义类别。单个头的门控路径在 Kimi Linear 论文里可以概括为
+每个头的保留门有 $d_k$ 个值，分别控制 key 的各个坐标。例如四个头各需四个门值，从宽度 8 直接投影到 16 个值要 128 个权重。若先缩到宽度 4，再展开到 16，只要 $8\times4+4\times16=96$ 个权重。Kimi Linear 用这种 low-rank projection (低秩投影)，让各通道共用一份窄表示。每头的写入门只有一个值，仍直接投影。单个头的路径如下。
 
 $$
 g_t^\alpha=W_\alpha^\uparrow W_\alpha^\downarrow h_t,\qquad
@@ -173,11 +171,13 @@ $$
 
 $W_\alpha^\downarrow$ 先把当前层输入 $h_t$ 投影到较窄的中间表示，$W_\alpha^\uparrow$ 再映射到每个 key 通道的门控输入。$f_\alpha$ 是该版本的衰减变换，输出逐通道的 $\alpha_t$；参考代码还把对数步长参数和偏置送入这个变换。$W_\beta^h$ 为第 $h$ 个头产生门控 logit，经 sigmoid 成为该词元的标量 $\beta_t^h$。这些 $W$ 是训练得到的参数，每步的 $\alpha_t$、$\beta_t^h$ 是随输入变化的激活。
 
-NoPE 指 No Positional Encoding (不显式加位置编码)。Kimi Linear 把 NoPE 用在混合架构的全局 MLA 层上。模型整体仍然感知顺序：KDA 按词元顺序递归更新，短卷积也读相邻位置，打乱输入顺序通常会改变递归状态。
+[带 RoPE 的 MLA](deepseek-compressed-attention.md#为什么位置%20key%20要单独缓存？) 要保留位置 key，扩展上下文时还可能要调旋转频率。Kimi Linear 在全局 MLA 层采用 NoPE (No Position Encoding，不显式加位置编码)。全局层仍能读远处位置，顺序线索则由递归更新的 KDA 和短卷积带入。论文表 5 中，同训 1.4T 词元的两组混合模型在 128K 评测上的平均分分别为 NoPE 54.5、RoPE 51.8。若全局层需要直接按相对距离调分，RoPE 仍能提供这条信号。
 
 ### 实例：各版本的门控与层组合
 
-门控生成方式和层组合随模型版本变化：
+分块计算要用累计保留系数的倒数来缩放 key。Kimi Linear 的单步系数可以接近零，连乘的倒数可能溢出，因此在每个 16 词元的小块内部逐位置对计算衰减。Kimi K3 给 log-decay (对数衰减) 设下界 $-5$，单步缩放系数大于 $e^{-5}\approx0.0067$，16 个系数乘积的倒数小于 $e^{80}$，落在 bfloat16 (BF16) 的范围内。小块内部也能用密集矩阵乘，代价是衰减门单步缩小旧状态的幅度受限。直接逐步递归时，无需用这个倒数缩放。
+
+K3 的 Gated MLA（带门控的 MLA）仍给所有历史位置打分。K3.1 Pro 改用带门控的 [DeepSeek Sparse Attention (稀疏注意力，DSA)](deepseek-compressed-attention.md#DeepSeek-V3.2%20的%20DSA%20怎样按当前查询挑选位置？)，先通过索引筛出历史位置，再送入主注意力。是否更快还取决于候选数和索引开销。
 
 | 模型资料 | 门控与层组合 | 适用范围 |
 | --- | --- | --- |
@@ -185,11 +185,9 @@ NoPE 指 No Positional Encoding (不显式加位置编码)。Kimi Linear 把 NoP
 | Kimi K3 技术报告 v2 | log-decay (对数衰减)下界 $g_{\min}=-5$；69 个 KDA 层与 24 个 Gated MLA 层 | K3 报告配置 |
 | Kimi K3.1 Pro 模型卡与配置 | 69 个 KDA 层与 24 个 Gated DSA 层，Gated DSA 取代了 K3 的 Gated MLA；配置仍有 $\texttt{gate\_lower\_bound}=-5.0$ | 当前 Pro 发布快照，2026-11-25 核对 |
 
-K3 报告的衰减门满足 $\alpha_t=\exp(g_t)$，所以 $g_{\min}=-5$ 对应的最低保留系数约为 $e^{-5}\approx0.0067$：每一步每个通道至少保留约 0.67% 的旧状态。实际保留多少，由当前输入算出的 $\alpha_t$ 决定。
-
 ## 全注意力、KDA、压缩摘要和分段记忆各保存什么形状的历史？
 
-四种设计的差别在于长历史状态的形状和读取单位：
+选用哪种历史状态，取决于需要按什么粒度读回线索，以及要为这些状态预留多少空间。
 
 | 设计 | 长历史状态 | 当前 query 的读取单位 | 是否随输入增长 |
 | --- | --- | --- | --- |
@@ -200,7 +198,7 @@ K3 报告的衰减门满足 $\alpha_t=\exp(g_t)$，所以 $g_{\min}=-5$ 对应�
 
 CSA/HCA 的公式和容量核算见[DeepSeek 怎样压缩长上下文的注意力状态？](deepseek-compressed-attention.md)。
 
-MemOnce 是一个研究原型。它为每个历史段保留末尾一组隐藏状态，并把最后一个状态投影成该段的索引向量。新输入先结合近期窗口算出自己的检索向量，与池中各段索引做内积，挑出相关的远端段，按原来的时间顺序接回近期窗口。这样第一次检索就有 query 可用，各全注意力层也能从同一批选中状态生成自己的 KV；代价是档案越大，索引和检索开销越高。
+若把逐层 K/V 卸载到主机，取回一段时仍要搬运多层状态。MemOnce 用每段末尾的一组末层隐藏状态作为记录，并从段末状态生成索引。新输入结合近期窗口生成检索向量，从索引中找出相关的远端段，按原顺序接回近期状态。各全注意力层再分别投影出 K/V。这样少存逐层记录，代价是检索、搬运和重新投影。若历史本来就能留在显存，直接读取 K/V 可省掉这些步骤。论文表 14 的 4B 模型、32K 上下文对照里，Qwen3.5 基线的 prefill 为 0.87 秒，MemOnce 为 1.38 秒。
 
 > [!example] MemOnce 的 GPU 活动集有多大？
 > 论文 v1 的 Qwen3.5-4B 适配配置中，每 512 个原始词元取末层 64 个 hidden states（压缩率 $r=8$）。长期检索 top-K 为 64 时选中 64 段、每段 64 个状态，共 4,096 个向量；GPU 活动集另保留 1,024 个近期压缩状态。按每个状态 2,560 个坐标、每个数 2 字节：
@@ -211,10 +209,10 @@ MemOnce 是一个研究原型。它为每个历史段保留末尾一组隐藏状
 >
 > 论文附录表 14 记为 25 MB 的活动记忆缓存，并报告 1M 词元场景下 640 MB 的 CPU/SSD 卸载记忆池；附录 B.1 另报告 4 MB 的索引矩阵常驻 GPU。模型权重、逐层解码的 KV、索引矩阵和临时工作区仍要另算。论文的从头预训练最大到 1B 参数，长时交互编程和多步工具使用尚待验证。
 
-三者与全注意力相比的取舍可以这样概括：KDA 把历史压进每个头的固定映射，单步成本恒定，但不能按位置回查；CSA/HCA 保留可寻址的压缩条目，条数仍随长度增长；MemOnce 保留可检索的隐藏状态段，按需还原各层 KV。容量怎样随长度变化、能按什么粒度取回、怎样更新，是在它们之间选择时要比较的三件事。这些都是单次请求内的模型状态；应用是否跨运行保留记忆、保留什么，由上下文与记忆系统决定，见[什么时候值得把历史加工成 Agent 记忆？](../context/agent-memory-design-and-evaluation.md)。
+这些机制决定模型怎样表示和读取历史。任务之间要保留哪些原始记录和可核验证据，见[什么时候值得把历史加工成 Agent 记忆？](../context/agent-memory-design-and-evaluation.md)。
 
 > [!info]- 来源
-> - **KDA 的状态更新、delta rule、DPLR、分块计算、门控参数化、混合层与 NoPE（“KDA 怎样读、写和遗忘？”“为什么这次写入像一步梯度下降？”“衰减和误差写入……”“门控和 NoPE……”）：** Kimi Team, *Kimi Linear: An Expressive, Efficient Attention Architecture*, arXiv v2（2025-11-01），§2.2 在线 delta rule，§3、§3.1 KDA 更新与 chunkwise 算法，§4 门控参数化、混合结构与 NoPE，§6.2 DPLR，Appendix B chunkwise 并行推导，Appendix C 伪代码，[原文](https://arxiv.org/html/2510.26692v2)。
+> - **KDA 的状态更新、delta rule、DPLR、分块计算、门控参数化、混合层与 NoPE（“KDA 怎样读、写和遗忘？”“为什么这次写入像一步梯度下降？”“衰减和误差写入……”“门控和 NoPE……”）：** Kimi Team, *Kimi Linear: An Expressive, Efficient Attention Architecture*, arXiv v2（2025-11-01），§2.2 对照累加、DeltaNet 和 Gated DeltaNet，§3、§3.1 给出 KDA 更新与 chunkwise 算法，§4、§5.2 与表 5 对应门控、混合结构与 NoPE 对照，§6.2、附录 B–C 对应 DPLR 与分块，[原文](https://arxiv.org/html/2510.26692v2)。
 > - **Q/K/V 短卷积、L2 归一化、递归与分块 kernel 的选择（`q_len ≤ 64`）、短卷积与递归状态缓存、MLA 层的 `past_key_values`（“KDA 怎样读、写和遗忘？”“衰减和误差写入……”“每步成本固定……”）：** Kimi Linear 官方 Transformers 文件 [modeling_kimi.py](https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Instruct/blob/d64a5299ded33ab2609617e05f6bd2cf9b6eef35/modeling_kimi.py)，固定提交 d64a5299ded33ab2609617e05f6bd2cf9b6eef35，核对日期 2026-11-25。query 默认读出缩放 $d_k^{-1/2}$ 见 [FLA 的递归实现](https://github.com/fla-org/flash-linear-attention/blob/93734255a9e38a2ac1533132998d5b5ce9b160dc/fla/ops/kda/fused_recurrent.py#L465-L474)。
 > - **Kimi K3 的衰减下界与层组合（“实例：各版本的门控与层组合”）：** Kimi Team, *Kimi K3: Open Frontier Intelligence*, arXiv v2（2026-08-07），§2.1.1 lower-bounded decay，§2.1.2 与 Figure 2 层组合，[原文](https://arxiv.org/html/2607.24653v2)。
 > - **Kimi K3.1 Pro 的层组合与当前配置（同上）：** Moonshot AI, [Kimi K3.1 Pro model card](https://huggingface.co/moonshotai/Kimi-K3.1-Pro/blob/80aff651e9b2d2f5b9f70f92a0a7a77054418e16/README.md) 与 [config.json](https://huggingface.co/moonshotai/Kimi-K3.1-Pro/blob/80aff651e9b2d2f5b9f70f92a0a7a77054418e16/config.json)，Hub revision 80aff651e9b2d2f5b9f70f92a0a7a77054418e16，检查日期 2026-11-25。

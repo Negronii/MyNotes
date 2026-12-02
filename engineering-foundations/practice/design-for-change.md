@@ -97,7 +97,7 @@ const publishErrors = nodes =>                                           // 发�
 
 按稳定的调用角色拆分：画布依赖 `NodeRenderer`，发布流程依赖 `DocumentValidator` 和 `DocumentWriter`。这不等于给每个类、每个调用点都新建专属接口；Martin 也提醒接口切得过细，数量和关系会变得难以维护。
 
-**Dependency Inversion Principle (依赖倒置原则，DIP)** 调整的是依赖方向。发布模块自己定义需要的 `DocumentWriter` 契约，数据库适配器实现它；启动代码（组合入口）把适配器交给发布流程：
+若发布流程直接从数据库取草稿，测试 r17 因空 `alt` 无法发布时，也得先连库、准备草稿。更换存储还要改发布模块。Dependency Inversion Principle (依赖倒置原则，DIP) 让发布模块定义自己需要的读取和写入契约，由存储侧实现。下例用 `loadRevision` 取草稿，用 `DocumentWriter` 写快照。发布规则照旧，多出接口和启动时的装配。只有固定存储、也无需单独测试这些规则时，直接调用更省事。
 
 ~~~javascript
 // 发布模块：契约由使用方定义，只要求 write(snapshot)
@@ -137,7 +137,7 @@ KISS (Keep It Simple) 要求方案与当前变化规模相称。YAGNI (You Aren'
 
 前面讨论的是规则怎样组织，代码在界面和模块上怎样拆分是另外两个问题。
 
-**component-based architecture (基于组件的架构)** 按可复用的视图和交互边界拆分界面：`Canvas` 呈现文档树，`Inspector` 编辑选中节点的属性，`NodeView` 呈现一种节点类型。组件接口要说明数据和回调怎样传入，选择、修改、删除等意图怎样传出。视图拆成组件，并不会因此获得文档的所有权。
+一块小预览用同一个函数渲染即可。画布怎样绘制和检查器怎样编辑开始独立变化时，一段共用的界面代码容易让改样式也碰到属性编辑。component-based architecture (基于组件的架构) 按这两类交互拆分界面，`Canvas` 呈现文档树，`Inspector` 编辑选中节点，`NodeView` 呈现一种节点类型。每个组件都多一条数据和回调的接口，文档仍由同一个所有者提交。
 
 分层按职责把交互状态、文档命令、持久化和视图分开。这个编辑器只需要少数几层：
 

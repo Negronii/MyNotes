@@ -32,7 +32,7 @@
 
 ## 把要求写成逐项可检查的契约
 
-把上面的判断写成契约，每一项都要能对着日志和标注检查，而不是给一段流畅文本打个总分：
+值班工程师可以读完整份日志，判断诊断能否使用。只记一个总分，选版时就分不清 A 把主类别判成了断言失败，还是类别判对了却漏引第 21–22 行。把人工判断拆成任务契约，给每一项写明判据和标注，评分者就能对着同一份日志复核。
 
 | 契约项 | build 73 的要求 | 怎样检查 |
 |---|---|---|
@@ -66,16 +66,16 @@ A 的误诊回答在相关性和指令遵循上可能都通过：它确实回答
 
 ## Agent 的结果与轨迹分开评
 
-如果助手是一个 Agent (智能体)，会自己决定查哪些日志、调哪些工具，评估就要区分任务结果和执行轨迹 (trajectory)。
+输入固定、只生成诊断时，核对交付内容就能判断诊断质量。Agent (智能体) 若能自行查日志、调工具，即使答对，也可能读过无权访问的日志。结果仍按契约评分，再用执行轨迹 (trajectory) 核对取证过程和动作权限。
 
 - **结果**看最终诊断是否满足契约。
-- **轨迹**指查询顺序、工具调用和中间内容。它用来定位错在取证还是解释，也用来核算成本，但不直接决定通过与否。两条不同的查询路径可能取到不同证据；只要每组证据都足以支撑契约要求的诊断，都应算通过。
+- **轨迹**指查询顺序、工具调用和中间内容。多记录这些步骤，可以定位错在取证还是解释，也能核算成本。不同查询路径只要都能在授权范围内取到充分证据，就可以支撑同一个诊断。
 
 有些要求不能折算进结果分：必要的审批、工具权限、不可逆的副作用、契约指定的外部状态。它们是独立的硬门禁。比如助手在诊断途中替用户重跑了构建，即使诊断正确也不合格。动作为什么要单独放行，见[应用怎样放行模型提出的动作](../actions/authorization-gates-for-actions.md)。
 
 ## 不把“幻觉”当分类，直接标可观察的错误
 
-hallucination (幻觉) 在各项研究里没有统一的分类法。验收时直接标记可观察的错误更可靠：
+“有 hallucination (幻觉)”可以用于粗筛。要决定该补资料还是修推断，还得保留出错的原句和来源，按能观察到的表现标记。
 
 - 与外部事实相反；
 - 超出给定来源；
@@ -97,13 +97,15 @@ hallucination (幻觉) 在各项研究里没有统一的分类法。验收时直
 
 **检索阶段**可以用检索的精确率、召回率和排序指标，前提是标注了相关文档或证据行。这些数取决于候选集、标注规则和 top-k，单靠它们验证不了最终答案。
 
-如果助手先检索日志和运行手册、再据此生成，它就是一条 retrieval-augmented generation (RAG，检索增强生成) 链路。分阶段测量能帮助定位：检索是否取回了服务启动相关的日志行；基于取回内容的生成是否区分了观察和推断；端到端的诊断能否让工程师找到真正的故障。组件分数不能代替端到端结果。证据从来源到回答的哪一环会坏、怎样逐层排查，见[回答的主张核对与失败定位](../context/claim-verification-and-failure-localization.md)。RAGAS 和 ARES 是两种 RAG 评估框架：前者按上下文相关性、答案忠实度、答案相关性等维度打分，后者把自动评审、人工标注和统计估计结合。两者的维度定义不完全一致，都代替不了完整的任务契约。
+如果助手先检索日志和运行手册、再据此生成，就构成了 retrieval-augmented generation (RAG，检索增强生成)。端到端判分能比较交付质量。要分清助手是没找到第 20–22 行，还是读过这些行仍判错，再沿[从检索到回答的证据链](../context/claim-verification-and-failure-localization.md#答错时沿同一条链找坏掉的一环)逐段核对。
+
+大批样本可先用 Ragas 或 ARES 做自动评估，再按契约复核高风险结果。怎样减少逐题标注、怎样用人工样本校准自动评分，见[RAG 的离线评估](../context/claim-verification-and-failure-localization.md#离线评估：证据%20Recall@k%20和%20IndexRecall@k%20回答不同的问题)。
 
 ## 开放式任务：rubric 与模型评审
 
-诊断的措辞没有唯一答案。这类开放任务可以用 rubric (评分准则) 或模型评审，但准则必须给出可观察的判定锚点。上一节的契约表就是 build 73 的 rubric：每一项都能对着日志判是或否。“答案看起来专业”不是锚点，评分者不能因此给高事实分。
+精确匹配适合固定标签，但“连接被拒，重试用尽”和“连接请求被拒绝，已用完重试次数”表达的是同一观察，逐字比对会把合理改写计成失败。开放式诊断可以用 rubric (评分准则) 列出评分者应当观察什么。上面的任务契约就是 build 73 的 rubric，每一项都能对着日志判是或否。
 
-用一个模型去评另一个模型的输出（LLM-as-a-judge，模型评审）时，要检查评审本身：
+人工按 rubric 审查少量关键诊断最直接。若 A、B 各跑 200 道题，就要读 400 份输出。可以加一层 LLM-as-a-judge (模型评审)，让模型按同一 rubric 初判，由人工校准、抽检和裁决。
 
 - **遗漏证据。** 评审可能没对照日志就认可了一个流畅的根因说法。
 - **位置偏好、冗长偏好、自我偏好。** 评审可能偏向先出现的答案、更长的答案，或与自己同源模型的答案。偏差大小随任务、模型和评分协议变化。
@@ -128,7 +130,7 @@ BLEU、ROUGE、模型评审、natural language inference (NLI，自然语言推�
 > - **build 73 案例、契约与维度表。** 合成教学案例，改写自本仓库原评估章；不来自下列论文。
 > - **幻觉没有统一分类，改标可观察错误。** Ji et al., [*Survey of Hallucination in Natural Language Generation*](https://arxiv.org/abs/2202.03629)；Huang et al., [*A Survey on Hallucination in Large Language Models*](https://doi.org/10.1145/3703155)（ACM TOIS），补充版本 [arXiv:2311.05232](https://arxiv.org/abs/2311.05232)。两篇综述的分类不同，支持“不要把某篇论文的分类当通用定义”。
 > - **文本重合指标的原始用途。** Papineni et al., [BLEU](https://research.ibm.com/publications/bleu-a-method-for-automatic-evaluation-of-machine-translation)（机器翻译自动评估）；Lin, [ROUGE](https://aclanthology.org/W04-1013/)（摘要评估指标集）。
-> - **多维 RAG 评估框架。** RAGAS, [arXiv:2309.15217](https://arxiv.org/abs/2309.15217)；ARES, Saad-Falcon et al., [NAACL 2024](https://aclanthology.org/2024.naacl-long.20/)（arXiv:2311.09476），§§3–4 展示自动评分、人类标注与统计估计的组合。两者指标设置相近但不完全相同。
+> - **多维 RAG 评估框架。** [RAGAS](https://arxiv.org/abs/2309.15217)，§§2–3：无参考答案评估的三个维度，实验和直接提示模型打分、排序作对照。Saad-Falcon et al., [ARES](https://aclanthology.org/2024.naacl-long.20/)，NAACL 2024，§§3–4：用合成数据训练评审器，再用人工标签校正总体估计。两者的实验范围与判分口径各自独立。
 > - **MT-Bench / Chatbot Arena 一致率。** Zheng et al., [*Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena*](https://arxiv.org/abs/2306.05685v4)，NeurIPS 2023，arXiv v4（2023-12-24），Table 5–6。一致率随平局与换序不一致样本的计入方式变化。
 > - **评审模型的位置偏差与自我偏好。** Shi et al., [位置偏差分析](https://arxiv.org/abs/2406.07791)；[自我偏好偏差研究](https://arxiv.org/abs/2410.21819)。偏差大小依赖任务、模型与评分协议。
 > - **Agent 评估区分结果与轨迹、grader 类型。** Anthropic, [*Demystifying evals for AI agents*](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)，2026-01-09 发布，2026-11-25 复核，“Types of graders”。

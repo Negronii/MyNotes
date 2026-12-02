@@ -1,6 +1,6 @@
 # 怎样用 Kafka 分区保序、推进偏移，并在再均衡后安全接手？
 
-上一章的 broker (消息代理) 按“一条消息、一次投递、一次 ACK”工作，顺序和并行交给应用。Kafka 的模型不同：消息写进分区日志，消费者自己记住读到了哪里。本支线回答：Kafka 保证的是哪一种顺序；消费者怎样记录进度才不会跳过或漏掉记录；数据库写入和偏移提交之间崩溃会怎样；成员变化（再均衡）之后，旧消费者迟到的写入怎样被挡住；以及怎样用回放重建一份投影。机制部分对 Kafka 通用，版本相关的默认值集中在标注 Kafka 4.4 的说明里。
+只靠消息唤醒导出 worker 时，[工作队列](queue-delivery-and-acknowledgement.md)可以在收到 ACK 后删除该条投递对应的消息。要用历次状态变化重建报表视图，便得另存历史。Kafka 按保留策略把记录留在分区日志里，各消费者组分别保存读取位置，让在线和重建流程复用一份历史。代价是要管理日志保留、分区内顺序与读取进度。版本相关行为见标注 Kafka 4.4 的说明。
 
 ## 案例：报表 42 的状态事件流
 
@@ -19,7 +19,7 @@
 
 ## 分区保证哪种顺序？
 
-topic (主题) 由多个 partition (分区) 组成。每个分区是一条只追加的日志，由分区 leader (主副本) 决定追加顺序；offset 标识记录在**这个分区内**的位置。不同分区之间没有全局次序。
+如果所有事件都要共享一个可重放的顺序，可以用单分区。但报表 42 和报表 17 的处理互不依赖，传统消费者组用单分区也只能分配给一位成员。要让独立报表并行，可以按报表键把一个 topic (主题) 的记录分发到多条 partition (分区) 日志。每条日志保留追加顺序，由分区 leader (主副本) 决定追加位置，offset 只标识该分区内的位置。代价是要分别管理分区和进度，并接受跨分区没有全局次序。
 
 本例固定 3 个分区，一个生产者按业务序号串行发送：
 
@@ -51,7 +51,7 @@ topic (主题) 由多个 partition (分区) 组成。每个分区是一条只追
 不同的组各自从自己的位置读同一份日志：`G-rebuild` 读到哪里，不会移动 `G-live` 的 offset。
 
 > [!info] Kafka 4.4 的 share group
-> Kafka 4.4 另有 share group (共享组)，按单条记录分发，允许多个成员同时处理同一个分区的记录。它不提供分区内的有序处理；本章只讨论需要分区内有序的传统消费者组，两种模型不要混用。
+> 若同一分区里还有独立任务积压，上面闲着的第 4 位成员仍分不到工作。Kafka 4.4 的 share group (共享组) 沿用分区日志，改用限时领取锁与逐条确认，让同一分区的记录可以分给多个成员。应用要处理超时后重投，也要能容忍同分区的记录乱序完成。报表状态必须保序时，可以继续让传统消费者组按分区串行处理。共享组能增加可调度的成员，吞吐仍取决于负载与每项工作的成本。
 
 ## 生产者的确认与重试各证明什么？
 
@@ -66,7 +66,7 @@ topic (主题) 由多个 partition (分区) 组成。每个分区是一条只追
 副本故障后谁能接任 leader，还取决于集群配置：`replication.factor`、`min.insync.replicas`、是否启用 eligible leader replicas (合格主副本，ELR)，以及持有已提交记录的副本是否存活。不能只凭 `acks=all` 推断副本丢失后的结果。
 
 > [!info] Kafka 4.4 的 ELR（核对于 2026-11-13）
-> 新集群默认启用 ELR。ISR 小于 `min.insync.replicas` 时，高水位（消费者可读的已提交位置）不再前进，leader 选举会把 ELR 纳入候选。
+> 若 ISR 里已无可用副本，只从 ISR 选主就得等副本恢复。直接找一个落后的副本接任又可能丢失已确认的记录。ELR 允许从 ISR 之外挑仍有资格安全接任的副本。启用后，ISR 数量低于 `min.insync.replicas` 时，高水位（已提交记录的可读边界）暂停推进，协调器另记一份有资格接任的副本名单。所有安全候选都不可用时，分区仍要等待。Kafka 4.4 新集群默认启用。
 
 **生产者幂等只管协议层的重试。** 生产者超时时，它不知道请求是在追加之前还是之后失去响应。producer idempotence (生产者幂等) 用生产者 ID 和每个分区上的批次序号，去掉**同一次发送**在客户端重试时产生的重复。若关闭幂等、又启用重试并允许同一连接上有多个未确认请求，较早的批次重试时，后发的批次可能先写入，顺序就乱了。即使幂等工作正常，它也分辨不了应用两次调用 `send` 是不是同一个业务事件：应用拿到不确定的结果后重新发布，仍要靠业务 `event_id` 去重，或先查是否已发布。
 
@@ -151,7 +151,9 @@ WHERE report_id = :report_id AND last_seq < :seq;
 **有序交接与异常交接。** 有序交接时会调用 `onPartitionsRevoked`：消费者线程停止派发，在有限时间内等待正在执行的数据库事务确认成功，再趁旧成员资格仍有效时提交已完成的连续前缀。异常情况下可能直接调用 `onPartitionsLost`：这时分区可能已归别人，C1 不再提交旧进度，只停止派发、丢弃旧分配的完成通知；C2 从最后一次成功保存的位置恢复，已写数据库但未提交 offset 的记录会被重放。交接时等待的时间也受成员存活和 poll 时限约束：等数据库等得太久，旧成员可能先失去分区，提交随之失败，留下需要重放的记录。
 
 > [!info] Kafka 4.4 的组协议（核对于 2026-11-13）
-> Java 消费者默认仍是 `group.protocol=classic`。classic coordinator 校验 group、member 和 generation 状态，不逐个检查提交的分区是否仍分配给该成员。新的消费者再均衡协议（KIP-848）从 Kafka 4.0 起正式可用，需设置 `group.protocol=consumer` 才启用；它按分区增量调整分配，用 member epoch 校验提交者，回调时机不能照搬 classic 的整组撤销时序。
+> Java 消费者默认仍是 `group.protocol=classic`，协调器按成员身份和组代次校验提交。即使用 cooperative (协作式) 分配器减少撤销，再均衡仍要全组同步。例如只有 P0 要换成员，继续负责 P2 的成员也得参加这一轮同步。
+>
+> Kafka 4.0 起正式支持 KIP-848 的新协议。它保留分区级分工，把分配交给 broker 的协调器，逐步交接要换手的分区，并按 member epoch (成员代次) 校验提交。分配没变的成员可以继续工作。启用需设置 `group.protocol=consumer`，并核对客户端支持、服务端分配器、超时和回调。仍依赖客户端自定义分配器时，可以保留 classic。实际停顿多久取决于组规模和处理负载。
 
 ## 组的栅栏为什么挡不住外部写入？
 
@@ -186,6 +188,8 @@ COMMIT;
 
 ## 回放能把投影重建到哪里？
 
+能容忍暂停服务时，可以停下旧投影的消费，重建后再开放读取。若重建要回放很长一段日志，这个窗口会让用户长期读不到新状态。保留在线投影，同时用另一个组重建，可以把停顿缩到最后对齐和切换；代价是临时运行两份投影，并用每个分区的进度证明它们已经对齐。
+
 重建从一份数据库初始快照开始，并和它对应的**每分区位置向量** `S[p]` 一起保存（`p` 表示分区）：快照恰好包含每个分区里所有 offset `< S[p]` 的效果，不含任何 `>= S[p]` 的效果；重建组从 `S` 开始读。之后另选一个切换边界 `T[p]`，在线投影和重建投影在这里对齐。`S` 是恢复起点，`T` 是切换点，两者不是同一个位置。
 
 以 P0 为例：快照已包含 offset `< 40` 的效果、不含 `>= 40` 的，所以 `S[P0] = 40`。在线表和新表都处理仍可见的 40、41、42；选定 `T[P0] = 43` 后，两边都暂停应用 `>= 43` 的事件，确认各自写进数据库的连续前缀和已提交的 offset 都停在 43。此时两张表都应恰好等于“快照 + `[40, 43)` 中可见记录的效果”。核对一致后切到新表，由 `G-rebuild` 从 43 继续。`[40, 43)` 是单个分区内的半开 offset 区间；多分区时每个分区各有自己的 `S[p]` 和 `T[p]`，不能合成一个全局时间。对齐只要求所有可见记录都已应用，不要求 offset 整数连续。
@@ -198,13 +202,15 @@ COMMIT;
 
 ## Kafka 事务能覆盖到哪里？
 
-前面的崩溃窗口来自“数据库”和“Kafka”是两个系统。如果输出也写回 Kafka，Kafka 的 transaction (事务) 就能把输入分区的消费位置和输出 topic 的记录一起提交。典型的 Kafka→Kafka 流程：
+若先把 `ready` 写入输出 topic，再提交输入位置 43，中途崩溃就会从 offset 42 重来，可能再发一次 `ready`。下游能按稳定的事件 ID 去重时，这个顺序仍可用。如果希望 Kafka 内的输出和输入进度一起生效，可以把两者放进同一笔 Kafka transaction (事务)：
 
 - 每个并发的生产者实例使用唯一、且重启后沿用的 `transactional.id`。新实例启动时调用 `initTransactions()`：旧实例遗留的进行中事务会被中止；若旧事务已开始提交或中止，就等它结束；新的 producer epoch 会拒绝旧实例继续写入。这又是一处“单调代次 + 在提交处检查”。
 - 输入 topic 含事务记录、且只应处理已提交的记录时，消费者设置 `isolation.level=read_committed`，以免把已中止的记录当成输入。
 - 关闭自动提交，改由生产者调用 `sendOffsetsToTransaction(offsets, consumer.groupMetadata())`，把下一读取位置和当前组元数据加进同一个事务，不再另行手动提交这些 offset。
 
 配置正确时，输出记录和输入消费位置会一起提交或一起中止；但这不保证“一次 poll 的所有分区输出同时可见”。事务中止后，组的已提交位置仍是旧值，输入可以重新处理；消费者内存里的 `position` 却不会自动倒回，应用要回到已提交的位置，例如调用 `seek`、重启消费者，或等组内重新分配。
+
+事务增加了协调开销。对 `read_committed` 的下游来说，未结束的事务还可能让最后稳定偏移暂停推进。
 
 **Kafka 事务管不到 PostgreSQL 的 `UPDATE`、对象存储写入或 HTTP 调用。** 若 `ready` 已写进 PostgreSQL，随后 Kafka 事务中止，数据库里的变更不会跟着回滚。从 Kafka 写往外部系统，仍要外部系统配合，二选一：
 
@@ -225,6 +231,7 @@ COMMIT;
 > - [Producer Configs](https://kafka.apache.org/44/configuration/producer-configs/) 与 [KafkaProducer Javadoc](https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/producer/KafkaProducer.html)：`acks`、默认幂等、重试与顺序、`transactional.id`、`sendOffsetsToTransaction`。
 > - [KafkaConsumer Javadoc](https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html)：position 与 committed position、offset 空洞、提交 next offset、失权时提交失败、非线程安全、撤销与丢失回调。
 > - [Consumer Configs](https://kafka.apache.org/44/configuration/consumer-configs/) 与 [Consumer Rebalance Protocol](https://kafka.apache.org/44/operations/consumer-rebalance-protocol/)：`enable.auto.commit`、`read_committed`、`auto.offset.reset`、`max.poll.interval.ms`，`classic`/`consumer` 协议；4.4 Java 消费者默认 `classic`，新协议 4.0 起 GA、需显式选择。
+> - [KIP-848, The Next Generation of the Consumer Rebalance Protocol](https://cwiki.apache.org/confluence/display/KAFKA/KIP-848%3A+The+Next+Generation+of+the+Consumer+Rebalance+Protocol)，Motivation、Design Goals：classic 与 cooperative 的全组屏障、增量交接与服务端协调。P0/P2 为合成时序。
 > - [Kafka 4.4 Protocol](https://kafka.apache.org/44/design/protocol/) 与 [Topic Configs](https://kafka.apache.org/44/configuration/topic-configs/)：offset 提交的 generation/member epoch 字段，保留与压缩配置。扩分区引起的跨分区排序缺口是 key 哈希路由与多分区独立日志的推论；保序迁移步骤是应用侧合同。
 > - [Kafka 4.4.0 BuiltInPartitioner](https://github.com/apache/kafka/blob/4.4.0/clients/src/main/java/org/apache/kafka/clients/producer/internals/BuiltInPartitioner.java)、[Utils.murmur2](https://github.com/apache/kafka/blob/4.4.0/clients/src/main/java/org/apache/kafka/common/utils/Utils.java)：hash 与分区计算；`report-42`、`report-17` 的 hash 与模 3、模 4 结果已按该算法重新复算。
 > - [Kafka 4.4.0 ClassicGroup.validateOffsetCommit](https://github.com/apache/kafka/blob/4.4.0/group-coordinator/src/main/java/org/apache/kafka/coordinator/group/classic/ClassicGroup.java#L798-L874)：classic 提交只检查组状态、成员与代次。

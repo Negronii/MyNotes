@@ -121,6 +121,8 @@ stringifyErrorName(report);         // "TypeError"：report.self 构成循环
 
 ## structuredClone：复制对象图，保留图内关系
 
+只需要传输契约内的 JSON 值时，可以沿用上一节的序列化往返。但报表的 `self` 会让它抛错，即使先删掉 `self`，原本共用的负责人也会变成多个独立对象。编辑快照需要新对象，同时保留这三处引用连着同一个人。结构化克隆把图内关系一并复制，代价是按宿主的可克隆类型处理，类的原型方法等需要另行恢复。
+
 `structuredClone(value)` 是宿主 API：WHATWG HTML 标准规定它执行 structured clone (结构化克隆)，ECMAScript 本身不提供这个全局函数，Node.js 等运行时也实现了它。算法先把输入序列化成与 realm (执行环境，每个 realm 有自己一套全局对象和内建对象)无关的记录，再在调用方所在的 realm 中反序列化。序列化过程维护一张记忆表：第一次遇到某个对象时登记它，再次遇到同一对象时直接复用登记项。因此循环引用回指克隆出的对象，原本指向同一子对象的多处引用，在副本里也仍指向同一个克隆对象。
 
 把案例的 `report` 交给它：
@@ -207,7 +209,7 @@ cloneErrorName({ format: () => "r-104" });   // "DataCloneError"：嵌套的函�
 
 ## 转移与共享：transfer 和 SharedArrayBuffer
 
-上面讨论的都是复制。`structuredClone` 的 `transfer` (转移)选项则把可转移资源的所有权交给结果，而不是再复制一份。对 `ArrayBuffer`，结果接管原缓冲区的字节，原 `ArrayBuffer` 变为 detached (已分离)状态：对象还在，长度变为 0，不能再读写内容。只有确实要交出所有权时才转移，普通快照不要带 `transfer`。
+若页面自己还要读原缓冲区，普通复制可以让发送方和接收方各留一份字节。仅把缓冲区交给 Worker 接着处理时，原页不再使用它，复制还会为整块数据付一份空间。此时可用 `transfer` (转移)交出所有权。以 `ArrayBuffer` 为例，结果接管原字节，原对象变成 detached (已分离)状态，长度归零，不能再读写内容。需要独立快照时继续用复制。
 
 ~~~javascript
 const buffer = new ArrayBuffer(8);
@@ -216,7 +218,7 @@ transferred.buffer.byteLength; // 8
 buffer.byteLength;             // 0：原 buffer 已分离
 ~~~
 
-反过来，得到新的包装对象也不代表底层数据独立了。`SharedArrayBuffer` (共享数组缓冲区)被结构化克隆时，得到一个新的包装对象，但两者仍共享同一块字节；在浏览器中，克隆它还要求页面处于 cross-origin isolated (跨源隔离)状态。要得到独立快照，就把内容复制到普通 `ArrayBuffer`：
+页面和 Worker 若各自处理一份固定数据，复制即可。若两边都要读对方持续写入的同一块缓冲区，转移后只有一方持有字节，复制则要反复发送才会看到新值。`SharedArrayBuffer` (共享数组缓冲区)允许两边持有各自的包装对象，同时读写同一块字节。在浏览器中克隆它要求页面处于 cross-origin isolated (跨源隔离)状态，读写双方也要约定何时读写。要保留独立快照，仍把字节复制到普通 `ArrayBuffer`。
 
 ~~~javascript
 const sharedBuffer = new SharedArrayBuffer(1);
@@ -337,7 +339,7 @@ deepCopy(new ReportRow());                                       // TypeError
 > [!info] 版本
 > 本节以 Lodash 4.18.1 为准，示例在 npm 安装的 4.18.1 上复跑于 2026-11-26。
 
-前面的复制方式都返回新值。Lodash 的 `_.merge(target, ...sources)` 不同：它递归合并，直接修改第一个参数并返回它；数组按索引逐项合并，不拼接；来源中值为 `undefined` 的属性在目标已有值时被跳过。假设页面缓存了一份报表数据，要把一个补丁合进去：
+更新少数已知字段时，可以显式复制改动路径，保留其他字段。只浅合并 `owner` 却会用补丁的整个对象替换原值，例如只写 `reviewed` 就丢掉 `team`。当确实需要递归合并普通对象时，`_.merge(target, ...sources)` 代写遍历，但直接修改第一个参数并返回它。数组按索引逐项合并，已有目标字段不会被来源的 `undefined` 覆盖。先看这次补丁怎样进入缓存：
 
 ~~~javascript
 const cached = {

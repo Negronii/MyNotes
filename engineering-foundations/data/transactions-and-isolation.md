@@ -4,6 +4,8 @@
 
 ## ACID 各描述什么边界？
 
+若两条 SQL 各自自动提交，库存扣减后、预留记录写入前出了错，就会少一件库存，也查不到对应的预留。
+
 transaction (事务) 把多条语句放进同一次提交或回滚。ACID 是描述这个边界的四个词，每一项都受数据库实现、配置和底层存储约束：
 
 - **atomicity (原子性)**：同一事务里的写入一起提交，或一起被回滚撤销。库存扣减和预留记录要么都在，要么都不在。
@@ -57,7 +59,9 @@ SQL 标准规定每个级别**至少**要防住什么，实现可以更强。Pos
 隔离级别的名字不说明实现。MySQL InnoDB 也有 Repeatable Read，但它的普通读用首次一致性读的快照，`UPDATE` 却读最新版本，同一时序里 B 得到的是“影响 0 行”而不是 `40001`，见 [InnoDB 支线](mysql-innodb-locks-and-logs.md)。
 
 > [!info] MVCC 不等于“读写都不用等”
-> multi-version concurrency control (多版本并发控制，MVCC) 让快照读按可见性规则选择行版本。PostgreSQL 更新一行时写入新的 tuple 版本，旧快照仍能读到对它可见的旧版本，因此读不必等写。但写写冲突仍要等：B 更新 A 正在改的库存行时照样排队，Repeatable Read 下还会失败；`FOR UPDATE` 等显式锁和其他资源等待也都还在。旧版本也要清理：PostgreSQL 的 VACUUM 回收不再对任何活动快照可见的旧 tuple，长期持有旧快照会拖延清理。
+> 若用共享读锁保住报表汇总用到的行，更新这些行就得等汇总事务释放锁。multi-version concurrency control (多版本并发控制，MVCC) 保留同一行的多个版本。PostgreSQL 更新一行时写入新版本，旧快照仍可读它原先看到的版本，普通 `SELECT` 和更新可以各自推进。
+>
+> B 更新 A 正在改的库存行时照样要等，Repeatable Read 下还可能失败。若要在多步决策期间保住当前库存值，可以显式锁住该行。保留旧版本会占用空间，长时间持有快照也会推迟 `VACUUM` 回收这些版本。
 
 ## 为什么稳定快照仍会破坏跨行规则？
 
@@ -133,7 +137,9 @@ sequenceDiagram
 
 这个方案依赖“每条语句一个新快照”，Repeatable Read 的快照不随等待刷新，不能照搬。所有改这条规则的写入路径都必须先锁同一行，漏一条就失效。
 
-**修法三：所有维护这条规则的事务都用 Serializable。** PostgreSQL 会检测到这组事务无法串行解释，让其中一笔以 `40001` 失败，失败方从头重试：
+前两种做法都让同一班次的写方在一行上排队。班次天然有控制行时，这个约定容易核对。若规则涉及多个重叠的查询范围，就难以为每条写入选出该锁哪一行，用一把更大的锁又会挡住互不冲突的修改。
+
+**修法三：所有维护这条规则的事务都用 Serializable。** PostgreSQL 的 serializable snapshot isolation (可串行化快照隔离，SSI) 沿用 Repeatable Read 的快照，额外追踪并发事务的读写依赖。排班例中，两笔事务都读到对方在岗，再各自关闭自己的值班。若按任一顺序串行执行，第二笔只会读到一人在岗。数据库会让其中一笔以 `40001` 失败。追踪依赖有开销，保守判定也可能中止原本可以串行解释的事务。失败方从头重试：
 
 ~~~mermaid
 sequenceDiagram
@@ -180,4 +186,5 @@ sequenceDiagram
 > - **隔离现象的定义、标准与 PostgreSQL 18 级别对照（Read Uncommitted 等同 Read Committed、Repeatable Read 不发生幻读）、Read Committed 每语句快照与等锁后重检、Repeatable Read 快照起点与 `40001`、Serializable 检测与整笔重试**（“各隔离级别……”“快照从什么时候开始？”“为什么稳定快照……”）：[PostgreSQL 18, Transaction Isolation](https://www.postgresql.org/docs/18/transaction-iso.html)，§13.2、Table 13.1，核对于 2026-11-12。
 > - **`COMMIT` 使改动对其他会话可见并按持久策略保留**（“ACID 各描述什么边界？”）：[PostgreSQL 18, COMMIT](https://www.postgresql.org/docs/18/sql-commit.html)；**报错后事务失败、须回滚**：[Transactions](https://www.postgresql.org/docs/18/tutorial-transactions.html)，§3.4，核对于 2026-11-12。
 > - **MVCC 快照可见性与 VACUUM 清理旧版本**（MVCC 说明）：[PostgreSQL 18, Introduction to MVCC](https://www.postgresql.org/docs/18/mvcc-intro.html)，§13.1；[Routine Vacuuming](https://www.postgresql.org/docs/18/routine-vacuuming.html)，§24.1.2，核对于 2026-11-12。
+> - **持锁读的等待、SSI 保留快照并追踪读写依赖、保守中止**（MVCC 与写偏差）：[PostgreSQL 18, Explicit Locking](https://www.postgresql.org/docs/18/explicit-locking.html#LOCKING-ROWS) §13.3.2；[Ports 与 Grittner, Serializable Snapshot Isolation in PostgreSQL](https://drkp.net/papers/ssi-vldb12.pdf)，PVLDB 2012，§2–§4。排班时序用于说明正确性，吞吐取决于争用和重试。
 > - **InnoDB 同名级别的快照读与锁定读**（“快照从什么时候开始？”的对照）：[MySQL 8.4, Transaction Isolation Levels](https://dev.mysql.com/doc/refman/8.4/en/innodb-transaction-isolation-levels.html)，§17.7.2.1，核对于 2026-11-12。

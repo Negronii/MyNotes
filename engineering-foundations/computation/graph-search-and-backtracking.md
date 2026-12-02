@@ -50,6 +50,8 @@ flowchart LR
 
 ## BFS：首次入队时全局标记
 
+只要找一条能到 Z 的路线，沿一条分支深入、走不通再回头的 DFS 就够了。假如路网多一条 B→Z，先走 A 的 DFS 仍可能先返回三跳的 S→A→T→Z，错过两跳的 S→B→Z。要求最少跳数时，要把按分支深入改为按距离分层，代价是要保存一批等待扩展的顶点。
+
 breadth-first search (BFS，广度优先搜索) 用先进先出队列按层扩展：先处理距 S 一条边的顶点，再处理两条边的。队列里的顶点按发现距离非递减排列，所以一个顶点第一次被发现时，就已经找到了它的最少边数路径。之后再从别的路线到达它，不可能更短，可以全局去重。
 
 用 `parent` 同时记录“已发现”和首个父节点，并在入队时就写入。如果等出队时才标记，同一个顶点可能被不同前驱重复排进队列。
@@ -144,7 +146,7 @@ allSimplePaths(routes, 'S', 'Z'); // [['S', 'A', 'T', 'Z'], ['S', 'B', 'T', 'Z']
 
 topological sort (拓扑排序) 回答“这些依赖能否排成一个执行顺序”。把边 u→v 读作“u 必须先于 v 完成”。若 T→S 也是依赖，S→A→T→S 就成环：既要求 S 先于 T，又要求 T 先于 S，不存在合法顺序。若 T→S 只是回程路线，就从依赖图中删去它，剩下的是 directed acyclic graph (DAG，有向无环图)。
 
-Kahn 算法为每个顶点维护尚未满足的入边数（入度）。入度为 0 表示现在可以执行；取出它后，每个后继解除一项依赖，归零的进入 ready 队列。删去 T→S 后：
+可以反复扫描还未输出的任务，从中挑出前驱已齐的任务。任务只有一条长链时，每次只有一项新就绪，反复扫描候选最坏要检查 O(V²) 项。Kahn 算法继续按依赖是否满足选择任务，把重复检查改成增量更新，为每个顶点维护剩余入度。入度归零就把它加进 ready 队列，取出后只更新它的后继。静态图只要求一个合法顺序时，带判环的 DFS 也可以在线性时间得到逆后序。若用 ready 队列实际调度，后继的入度要等前驱执行完成后才扣减。删去 T→S 后：
 
 | 操作 | ready 队列 | 输出 | 入度变化 |
 |---|---|---|---|
@@ -189,7 +191,9 @@ topologicalOrder(routes);       // null：T→S 使依赖成环
 
 回到路网本身（T→S 仍可走），给每条边加上非负耗时：S→A 为 1，S→B 为 4，A→T 为 6，B→T 为 1，T→S 为 2，T→Z 为 1。BFS 找到的 S→A→T→Z 只有 3 条边，代价却是 1 + 6 + 1 = 8；S→B→T→Z 代价 4 + 1 + 1 = 6。边数最少与代价最低是两个问题。
 
-Dijkstra 算法用最小堆，每次取出暂定距离最小、尚未定型的顶点，对它的每条出边做 relaxation (松弛)：若 `dist[v] + weight < dist[w]`，就更新 w 的距离和前驱，并把新距离压入堆。这里用“惰性”写法：不修改堆中的旧项，距离改善后旧项留在堆里成为过期项，弹出时若其距离不等于当前 `dist`，直接跳过；再用 `settled` 集合保证每个顶点只处理一次。
+Dijkstra 算法每次处理暂定距离最小、尚未定型的顶点。可以每轮遍历距离表取最小值，O(V² + E) 的扫描版适合小图，边接近 V² 时也值得考虑。稀疏图上，找下一个顶点的扫描可能比检查边更贵，所以下面把取最小值交给堆，距离更新规则照旧。
+
+对取出顶点的每条出边做 relaxation (松弛)，若 `dist[v] + weight < dist[w]`，就更新 w 的距离和前驱。这里用“惰性”写法，距离改善时把新距离压入堆，旧项留待弹出时跳过，再用 `settled` 集合保证每个顶点只处理一次。
 
 | 弹出 | 更新 | 堆中待处理（可能含过期项） | 说明 |
 |---|---|---|---|
@@ -271,6 +275,7 @@ Dijkstra 算法用最小堆，每次取出暂定距离最小、尚未定型的�
 
 > [!info]- 来源
 > - 邻接表遍历、BFS 按边数找最短路并在首次发现时记录父边：[Sedgewick 与 Wayne, *Algorithms*, 4th ed., §4.1 “Undirected Graphs”](https://algs4.cs.princeton.edu/41graph/)，作者实现 [BreadthFirstPaths.java](https://algs4.cs.princeton.edu/code/edu/princeton/cs/algs4/BreadthFirstPaths.java.html)；原理同样适用于本页的有向邻接表。
-> - DAG 才有拓扑序与队列版拓扑排序：[*Algorithms*, 4th ed., §4.2 “Directed Graphs”](https://algs4.cs.princeton.edu/42digraph/)，作者实现 [TopologicalX.java](https://algs4.cs.princeton.edu/code/edu/princeton/cs/algs4/TopologicalX.java.html)。本页采用 Kahn 入度实现。
+> - DAG 才有拓扑序，DFS 逆后序也能产生拓扑序：[*Algorithms*, 4th ed., §4.2 “Directed Graphs”](https://algs4.cs.princeton.edu/42digraph/)。本页采用 Kahn 入度实现，对照作者的 [TopologicalX.java](https://algs4.cs.princeton.edu/code/edu/princeton/cs/algs4/TopologicalX.java.html)。
 > - Dijkstra 的非负权前提、松弛与索引优先队列复杂度：[*Algorithms*, 4th ed., §4.4 “Shortest Paths”](https://algs4.cs.princeton.edu/44sp/)，作者实现 [DijkstraSP.java](https://algs4.cs.princeton.edu/code/edu/princeton/cs/algs4/DijkstraSP.java.html)；惰性重复入堆让堆项与边数同阶：[LazyDijkstraSP.java](https://algs4.cs.princeton.edu/44sp/LazyDijkstraSP.java.html)。
+> - 用线性扫描取最小距离、稠密图与稀疏图上的不同成本：[MIT 6.006, Spring 2020, Lecture 13 “Dijkstra’s Algorithm”](https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/d819e7f4568aced8d5b59e03db6c7b67_MIT6_006S20_lec13.pdf)，第 4 页，优先队列实现对照。
 > - 四个问题的状态表、负权反例与输出均按本页代码复算。

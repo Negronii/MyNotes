@@ -138,7 +138,7 @@ void refreshAndRecover(currentSort, controller.signal)
 
 ## 错误值怎样补上下文又不丢根因
 
-错误向上传播时，每层可能要补上自己的上下文。ES2022 起，`Error` 构造器支持 `cause` 选项：包装出带当前操作语义的新错误，同时保留根因。再加一个稳定的 `code` 字段，调用方可以按类别分支，不必解析消息文字：
+本层如果无需解释错误，直接重新抛出原值，就能保留诊断信息。但解码器只抛“金额字段类型不符”时，上层还需要知道失败的是哪个操作。直接换成一条“报表数据无法读取”的错误，又会让调试者失去原错误及其调用栈。ES2022 起，`Error` 构造器的 `cause` 选项可以在加上本层说明的同时保留原值。诊断端可以沿 `cause` 读到原值，应用也可另设稳定的 `code` 供调用方分支。
 
 ~~~javascript
 class ReportDecodeError extends Error {
@@ -215,7 +215,7 @@ React 错误边界在子组件渲染抛错时显示局部备用界面，但接�
 
 ## 完整例子：刷新报表的页面处理器
 
-用户点击刷新或改排序时，页面要做四件事：发起新请求，让旧请求停下，挡住没能停下的旧结果，并为本次请求显示唯一的错误提示和 loading 状态。三个工具各管一部分：
+只有一次刷新时，等待结果再写入当前列表即可。若用户先点 recent、又改成 oldest，旧请求的响应或行节点可能在新列表出现后才准备好，直接写共享列表就会把旧行混进当前结果。这里仍由同一个页面处理器管理加载与错误提示，但每次刷新有自己的身份、取消信号和列表：
 
 - **请求序号 `requestId`**：只有最新请求才能提交报表、摘要、权限、错误提示和 loading。它是一种按身份归属的守卫，共同原理见[异步结果按身份归属](../ui-state/server-state-and-optimistic-updates.md)。
 - **每次请求自己的 `AbortController`**：尽力停止支持取消的网络工作。
@@ -337,6 +337,7 @@ sequenceDiagram
 > - **“try 语句覆盖哪段控制流”：try/catch/finally 完成值优先级、async/await、`return` 与 `await`、Promise `catch` / `finally` 的结果传递、`Promise.all` 首个拒绝。** [ECMAScript 2026](https://tc39.es/ecma262/2026/)，正式版，§14.15、§15.8、§27.2.4.1、§27.2.5.1、§27.2.5.3。
 > - **“报表链路上的失败点”：Fetch 响应、正文与取消。** [Response](https://fetch.spec.whatwg.org/#response-class)、[Body mixin](https://fetch.spec.whatwg.org/#body-mixin)、[Main fetch](https://fetch.spec.whatwg.org/#main-fetch)、[Abort fetch](https://fetch.spec.whatwg.org/#abort-fetch) 与 DOM [AbortSignal](https://dom.spec.whatwg.org/#interface-AbortSignal)，Living Standards，核对日期 2026-11-12（Fetch 最近更新 2026-10-19，DOM 最近更新 2026-11-12）。HTTP 状态响应与网络错误、取消是不同结果；客户端取消不撤销服务端已发生的副作用。
 > - **“错误值怎样补上下文又不丢根因”：`cause` 与 `instanceof`。** [ECMAScript 2026](https://tc39.es/ecma262/2026/)，§20.5.1.1（`Error` 的 `cause` 选项）与 §7.3.21（`instanceof` 按右侧构造函数的 `prototype` 身份沿原型链检查）。
+> - 分层包装错误时保留原始错误的动机见 [TC39 Error Cause 提案](https://github.com/tc39/proposal-error-cause#motivation)。
 > - **“全局 error 和 unhandledrejection 只是诊断信号”。** [HTML runtime script errors](https://html.spec.whatwg.org/multipage/webappapis.html#runtime-script-errors)、[unhandled promise rejections](https://html.spec.whatwg.org/multipage/webappapis.html#unhandled-promise-rejections)、[HostPromiseRejectionTracker](https://html.spec.whatwg.org/multipage/webappapis.html#host-promise-rejection-tracker)，WHATWG HTML Living Standard（最近更新 2026-11-11），核对日期 2026-11-12：后补的拒绝处理器触发 `rejectionhandled`，静音经典脚本可跳过拒绝追踪。资源错误事件在元素上触发且不冒泡：[HTML 4.8.4.3.5 Updating the image data](https://html.spec.whatwg.org/multipage/images.html#updating-the-image-data)、[DOM event dispatch](https://dom.spec.whatwg.org/#concept-event-dispatch)。
 > - **“React 错误边界只接住渲染错误”。** [React Component reference：`componentDidCatch`](https://react.dev/reference/react/Component#componentdidcatch) 与 [Catching rendering errors with an Error Boundary](https://react.dev/reference/react/Component#catching-rendering-errors-with-an-error-boundary)，官方文档 v19.3，核对日期 2026-11-12。
 > - **运行核对。** 原稿在 Node.js v26.13.0 检查 `return promise` / `return await promise`、Promise `finally` 与拒绝链、任意抛出值、跨 realm Error、`Promise.all` 同组失败、计时器回调抛错与后补拒绝处理器的宿主事件；本次在 Node.js v26.13.1 重跑 `languageFinally`、两种 `return` 写法与 Promise `finally`，结果一致。Node 观测不外推为浏览器保证。

@@ -157,11 +157,11 @@ Flexbox 的 `order` 和 `flex-direction: row-reverse`、Grid 的放置规则、�
 修法是直接调换两个按钮在 HTML 里的顺序，让源码顺序就是想要的阅读顺序，再删掉 `order`。视觉移动只适合不改变阅读意义的场合，例如纯装饰元素。
 
 > [!info] 草案：`reading-flow` 与 `reading-order`
-> W3C CSS Display Level 4（Working Draft，2025-11-06）定义了 `reading-flow`（加在 flex、grid 等容器上）和 `reading-order`（加在项目上），让特定布局里的阅读与焦点顺序跟随视觉顺序。它们仍是草案，浏览器支持要按目标环境核对。本章的做法是先修源码顺序，不依赖它们。
+> 给这两个按钮调一次源码顺序就够了。如果同一组卡片在不同列数下采用不同的视觉顺序，固定 DOM 顺序就未必能对齐每种布局。CSS Display Level 4 草案提供 `reading-flow`（用于容器）与 `reading-order`（用于项目），由 CSS 指定阅读和顺序焦点导航的次序，DOM 结构仍在原位。Chrome 从 137 起提供支持，采用前要在目标浏览器和读屏环境核对，也要让忽略这两条属性时的源码顺序仍然可用。
 
 ### 焦点要看得见、不被盖住
 
-焦点顺序合理还不够，用户还得看见焦点在哪。不要只写 `outline: none` 去掉浏览器默认焦点框；需要自定义时，用 `:focus-visible` 给出清晰的样式：
+浏览器默认焦点框清楚时可以直接保留。如果要统一主题，用 `:focus` 能为所有焦点加样式，鼠标点按钮时也会出现。有些互动只需在用户需要位置提示时显示额外轮廓。这时可以用 `:focus-visible` 保留清晰的键盘提示，同时让浏览器决定其他情况下是否需要它：
 
 ~~~css
 #sort-controls button:focus-visible {
@@ -212,6 +212,7 @@ HTML 源码里的 `<` 和 `&` 有特殊含义，要显示它们本身就写 char
 > - 表格标题、`th scope`、行列标题关系、`rowspan`/`colspan` 格位：WHATWG HTML Living Standard §4.9，[Tables](https://html.spec.whatwg.org/multipage/tables.html)，检查于 2026-11-11。
 > - 顺序焦点导航与 `tabindex` 的 0、负数、正数取值：WHATWG HTML Living Standard §6.6.3，[The tabindex attribute](https://html.spec.whatwg.org/multipage/interaction.html#attr-tabindex)，检查于 2026-11-26。
 > - `order` 不影响非视觉媒体与顺序导航，以及 `reading-flow`、`reading-order`：W3C CSS Display Level 4，§3.1、§4，Working Draft（2025-11-06），[CSS Display Level 4](https://www.w3.org/TR/css-display-4/#reading-flow)；Flexbox 重排与可访问性：W3C CSS Flexible Box Layout Level 1 §5.4；Grid 放置：W3C CSS Grid Layout Level 2 §4，检查于 2026-11-11。
+> - Chrome 137 支持的 `reading-flow`、`reading-order` 与视觉重排的焦点问题见 [Chrome — Use CSS reading-flow for logical sequential focus navigation](https://developer.chrome.com/blog/reading-flow)，2025-05-01。
 > - landmark 区域与多个同类 landmark 用名称区分：W3C HTML Accessibility API Mappings 1.0（元素到 landmark 角色的映射），[HTML AAM](https://www.w3.org/TR/html-aam-1.0/)；WAI-ARIA Authoring Practices Guide，[Landmark Regions](https://www.w3.org/WAI/ARIA/apg/practices/landmark-regions/)，检查于 2026-11-26。
 > - `:focus-visible` 由浏览器按启发式判断是否匹配：W3C Selectors Level 4 §9.4，[The Focus-Indicated Pseudo-class](https://www.w3.org/TR/selectors-4/#the-focus-visible-pseudo)，检查于 2026-11-26。
 > - 焦点可见、焦点不被完全遮挡、状态不只用颜色：W3C WCAG 2.2，Success Criteria 2.4.7、2.4.11、1.4.1，Recommendation（2024-12-12），[WCAG 2.2](https://www.w3.org/TR/WCAG22/)，检查于 2026-11-11。

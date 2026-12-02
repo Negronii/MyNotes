@@ -1,15 +1,15 @@
 # 请求受理后，怎样保证任务最终被执行且不被两个 worker 同时推进？
 
-客户点下“提交”之后，服务要做到两件事：这项任务最终一定有人执行，而且任何时刻只有一个 worker 有权推进它。本章沿用[一次 AI 运行断线或崩溃后，凭什么恢复](run-identity-and-authoritative-state.md)中的退款案例，从客户的提交走到 `run-o73-1` 等待客户确认方案 `Q-204`，对应状态机总图中 `accepted → queued → running → awaiting_approval` 这一段，以及 worker 崩溃时由谁接手。
+客户点下“提交”之后，即使服务重启，仍要能找回已受理的任务，并确保同一时刻只有一个 worker 有权推进它。本章沿用[退款案例](run-identity-and-authoritative-state.md)，从提交走到 `run-o73-1` 等客户确认 `Q-204`，覆盖 `accepted → queued → running → awaiting_approval` 和 worker 崩溃后的接手过程。
 
 ## 客户的提交怎样变成唯一的 `runId`？
 
-客户端用 `POST /runs` 提交“订单 `O-73` 的商品坏了，请退款”，请求头带 `Idempotency-Key: cli-o73-1`。服务端把四样东西绑定在一起：调用者 `cust-55`、资源范围（订单 `O-73`）、键值 `cli-o73-1`，以及规范化请求内容的摘要 `request_digest`。之后的同一提交按这组绑定处理：
+若每次 `POST /runs` 都创建任务，服务已受理但 `202` 丢失时，客户重试就可能拿到第二个待审方案。客户端用 `Idempotency-Key: cli-o73-1` 标明同一次提交。服务核验客户对订单的权限，再用调用者和键定位持久去重记录，核对订单范围与原请求摘要 `request_digest`。
 
 | 再次到达的提交 | 服务端的处理 |
 |---|---|
 | 同一调用者、同一范围、同一键、同一摘要 | 返回原来的 `run-o73-1`，不新建运行 |
-| 同一键，但摘要不同（例如改了订单或诉求） | 返回冲突；不能借用旧运行，也不能新建第二个动作 |
+| 同一调用者、同一键，但范围或摘要不同（例如改了订单或诉求） | 返回冲突；不能借用旧运行，也不能新建第二个动作 |
 | 换了新键 | 可能创建第二个运行；去重只在客户端沿用原键时成立 |
 
 `request_digest` 只识别原始请求。之后客户确认的退款方案另有 `plan_digest`，两者不能互相代替：同一个请求可能先后生成不同版本的方案。
@@ -18,7 +18,7 @@
 
 ## 返回 `202 Accepted` 之前要存下什么？
 
-服务只在运行记录、请求摘要和待发布的 outbox 事件都持久化之后，才返回：
+只把任务放进内存就返回 `202`，进程退出后，客户手里的运行号就查不到任务。本例等数据库提交后再回执，在同一事务保存运行、请求摘要和写进 outbox (事务发件箱)的待发布事件。
 
 ```text
 202 Accepted
@@ -29,13 +29,15 @@ RFC 9110 中的 `202` 只表示请求已被接受处理，不表示处理完成�
 
 ## 运行记录写了，唤醒消息怎样保证发出去？
 
-运行记录在数据库里，队列消息在消息系统里，分两步写就可能在两步之间崩溃，留下一个永远没人唤醒的运行。这里用 transactional outbox (事务发件箱)：运行记录和待发布事件在同一事务里提交，发布器之后可以反复投递，直到确认送达；各崩溃时点会怎样，见[耗时任务怎样被持久受理，并保证一定会被唤醒？](../../engineering-foundations/services/durable-job-acceptance-and-outbox.md#数据库和消息代理之间的缺口怎样补上？)。
+如果写完 `run-o73-1` 才去发队列消息，两步之间崩溃就可能留下没人唤醒的运行。本例用[同事务写入的 outbox](../../engineering-foundations/services/durable-job-acceptance-and-outbox.md#数据库和消息代理之间的缺口怎样补上？)让发布器能补投，worker 要能处理重复消息。若直接[轮询数据库任务表](../../engineering-foundations/services/job-claims-leases-and-fencing.md#变体：直接把%20SQL%20表当队列)，可以省掉队列发布这一步。
 
-落到运行上有两条约定。发布器先把运行从 `accepted` 条件改为 `queued`，保留待发送事件，再投递消息，所以 worker 收到消息时不会遇到还没入队的 `accepted` 运行。发布器重复投递时，重复消息唤醒的是同一个 `queued` 运行，由下一节的条件领取保证只有一个 worker 能领到。发布确认和消费者确认各证明什么，见[发布确认、消费者确认和业务完成各证明什么？](../../engineering-foundations/services/queue-delivery-and-acknowledgement.md)。
+发布器先把运行从 `accepted` 条件改为 `queued`，再投递保存在 outbox 的唤醒。消息带 `runId` 和 worker 领取前应看到的代次，首次为 0。重复投递沿用同一运行与代次，下一节的条件领取只会成功一次。发布确认和消费者确认各证明什么，见[发布确认、消费者确认和业务完成各证明什么？](../../engineering-foundations/services/queue-delivery-and-acknowledgement.md)。
 
 ## worker 怎样领取运行，旧 worker 怎样被挡在外面？
 
-队列消息只负责唤醒，执行权由数据库里的条件领取、lease (租约) 和只增不减的代次决定。worker A 收到唤醒后，用一笔条件事务领取运行：只有运行仍是 `queued`、代次等于消息预期的值、且没有有效 lease 时，才把它改为 `running`，代次加一成为 attempt 1，并写入 lease 持有者和到期时间；重复消息只会让一个 worker 领取成功。代次就是 fencing token (栅栏令牌)：之后每次写入都以它为条件，旧 worker 怎样因此被挡在外面，见[扫描器一节的时序图](#扫描器怎样处理租约过期的运行？)。lease 到期不会杀死旧进程，lease 是否有效要在取得行锁之后按数据库的实际时间判断（PostgreSQL 中是 `clock_timestamp()`，不是事务开始时刻的 `CURRENT_TIMESTAMP`）；这些通用规则见[怎样保证一个任务同一时刻只由一个 worker 推进？](../../engineering-foundations/services/job-claims-leases-and-fencing.md)。
+短任务可持行锁做完整笔更新。拟退款方案却要等模型和网络，一直占锁会拖住接手或取消。可过期的租约让 B 接手卡住的 A，递增代次则让数据库拒绝 A 醒来后的提交。通用机制见[任务领取、租约与栅栏](../../engineering-foundations/services/job-claims-leases-and-fencing.md)。
+
+收到唤醒的 worker A 在一笔事务里核对三个条件。运行仍为 `queued`，代次符合消息所带的预期值，且没有有效的 lease (租约)。全部成立才把状态改为 `running`、代次加一成为 attempt 1，并登记 lease 的持有者和期限。判断期限要在取得行锁后读[数据库的实际时间](../../engineering-foundations/services/job-claims-leases-and-fencing.md#租约要用数据库的时钟判断)。代次充当 fencing token (栅栏令牌)，后续每次本地提交都要核对它，见[扫描器一节的时序图](#扫描器怎样处理租约过期的运行？)。
 
 运行在这套规则上多了两点。第一，attempt 1 每推进一次本地状态（保存观察、保存检查点、改状态），都要在一笔短事务里重新核验四件事：运行处在预期状态、当前代次仍是 1、lease 尚未过期、运行没有被取消。核验失败就回滚并停止，不再写任何记录。事务要短小，不能在持锁期间等模型或网络。第二，栅栏只挡本地写入，撤不回旧进程已经发出的远端请求，例如一次已经发出的退款；这类效果靠操作账本和对账收尾，见下文扫描器一节。
 
@@ -102,3 +104,4 @@ sequenceDiagram
 > [!info]- 来源
 >
 > - **`202 Accepted` 只表示接受处理；`POST` 不是幂等方法**（“返回 `202 Accepted` 之前要存下什么”“客户的提交怎样变成唯一的 `runId`”）。IETF，[RFC 9110: HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html)，2022，§9.2.2（幂等方法与失败后重试）、§15.3.3（`202 Accepted`），核对日期 2026-11-06。`POST /runs` 的幂等键是应用契约，不是该 RFC 提供的保证。
+> - **客户端重试标识、同键异参和写库后发布的失败窗口**（受理去重与 outbox）。AWS，[Making retries safe with idempotent APIs](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)，“Same client request ID, different intent”，以及 [Transactional outbox pattern](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html)，“Issues and considerations”。

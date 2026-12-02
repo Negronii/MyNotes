@@ -135,11 +135,11 @@ html { font-size: 16px; }
 
 徽标是 `48 × 48px`，加上右 margin 共占 `56px`，所以文字旁的行框宽 `360 − 48 − 8 = 304px`。段落的块盒本身仍是 `360px` 宽，只是行框被浮动挤窄。文字在 Chromium 中实测约 `162px` 宽，一行就放得下，于是普通块卡片的自动高度只有这一行的 `20px`，徽标在卡片背景下方露出 `48 − 20 = 28px`。
 
-把卡片改成 `display: flow-root`，它就成为一个 block formatting context (BFC，块格式化上下文) 的根。BFC 是一块独立的块级排版区域：根盒的内容在新的上下文里排版，根盒自己仍按外层上下文参与布局。BFC 根的高度为 `auto` 时，会延伸到本 BFC 内浮动后代的 bottom margin edge (底部外边距边缘)，所以卡片高度增至 `48px`，把徽标完整包住。若设了固定高度或最大高度，仍以这些限制为准。
+旧样式可以用下面的 clearfix，把一个流内辅助盒放到浮动下方，卡片背景就会跟上。如果只维护既有浮动布局且没遇到其他干扰，可以保留它。另一个做法是让卡片直接用 `display: flow-root` 创建 block formatting context (BFC，块格式化上下文)。根盒自己仍按外层上下文参与布局，内部依然可以让文字绕排。根高为 `auto` 时，会延伸到本 BFC 内浮动后代的 bottom margin edge (底部外边距边缘)，所以卡片高度增至 `48px`。代价是建立了新的排版边界，外部浮动和父子外边距的处理也会随之变化，见接下来两节。固定高度或最大高度仍会限制结果。
 
 ![普通块的自动高度不直接计入内部 float 的边缘；flow-root 根按本 BFC 浮动的底部 margin edge 扩展](resources/bfc-internal-float.svg)
 
-旧代码常用 clearfix 达到类似的视觉效果：
+clearfix 的辅助盒可以用伪元素生成。
 
 ~~~css
 .legacy-parent::after {

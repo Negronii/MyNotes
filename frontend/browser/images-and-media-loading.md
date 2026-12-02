@@ -41,7 +41,7 @@
 
 ## 什么时候开始请求？
 
-地址定了，下一步是请求时机。HTML 里图片默认立即获取；首屏之外的普通内容图片可以写 `loading="lazy"`，让浏览器推迟请求，直到图片接近视口。
+首屏摘要图适合默认的立即加载。首屏以下的趋势图如果也立即请求，慢网上可能与摘要图争带宽，即使用户从未滚到那里。可以用脚本在图片接近视口后设置 `src`。只需推迟普通图片的加载时，保留真实地址，用 `loading="lazy"` 把时机交给浏览器。用户快速滚到那里仍可能需要等图。
 
 ~~~html
 <img
@@ -81,7 +81,7 @@ LCP 怎样测、慢在哪一段，见[用户觉得慢时，怎样从指标走到
 
 ## 从多个候选里下载哪个文件？
 
-时机决定何时下载，`srcset` 和 `sizes` 决定下载哪个文件：
+只写一个 `src` 适合各设备所需尺寸相近的小图。下面的趋势图在宽屏主栏中需要更高的分辨率，若所有设备都下载同一张大图，窄屏也会接收用不上的像素。为同一画面提供几个尺寸，让浏览器按展示宽度和 device pixel ratio (设备像素比，DPR)选择。要准备多个文件，并让声明跟上布局。
 
 - `srcset` 列出候选文件。`640w`、`1280w` 是各文件本身的像素宽度。
 - `sizes` 告诉浏览器布局会给图片留多宽（CSS 像素）。浏览器在下载前还没排版，只能靠这个声明估算展示宽度。
@@ -108,7 +108,7 @@ LCP 怎样测、慢在哪一段，见[用户觉得慢时，怎样从指标走到
 ~~~
 
 > [!example] 理想文件宽度
-> device pixel ratio (设备像素比，DPR)是一个 CSS 像素对应几个设备像素。理想文件宽度 = 展示宽度 × DPR。
+> DPR 是一个 CSS 像素对应的设备像素数。理想文件宽度 = 展示宽度 × DPR。
 >
 > - 视口宽 `320px`，按 `sizes` 展示宽度是 `320px`；DPR 为 `2` 时目标是 `320 × 2 = 640` 像素，通常选 `640w`。
 > - 视口宽 `1024px`，展示宽度是 `640px`；DPR 为 `2` 时目标是 `640 × 2 = 1280` 像素，通常选 `1280w`。
@@ -118,9 +118,9 @@ LCP 怎样测、慢在哪一段，见[用户觉得慢时，怎样从指标走到
 两个常见错误：
 
 - **宽度描述符没写 `sizes`。** 浏览器按 `100vw` 估算。图片实际只占半屏时，它会下载过大的文件。
-- **以为 `sizes` 能自动跟随布局。** 普通 `sizes` 只是作者的声明。对 `loading="lazy"` 的图片，HTML 标准允许写 `sizes="auto, (max-width: 640px) 100vw, 640px"`：支持的浏览器在布局后用图片的实际宽度选文件，不支持的浏览器忽略 `auto`，使用后面的列表。各浏览器支持情况要按目标环境核验。
+- **以为 `sizes` 能自动跟随布局。** 如果图改到宽 320px 的侧栏，漏改 `sizes` 时上例在宽屏仍按 640px 估算。急需加载的图片继续让声明与布局配套。对 `loading="lazy"` 的图片，可以写 `sizes="auto, (max-width: 640px) 100vw, 640px"`，让支持的浏览器按布局后的实际宽度选文件。不支持的浏览器忽略 `auto`，仍要维护后面的尺寸。
 
-`srcset` 只在同一画面的不同分辨率之间选。窄屏如果需要不同裁切，用 `<picture>` 里带 `media` 条件的 `<source>`；没有 `<source>` 匹配时，浏览器使用 `<img>` 自己的候选。下例窄屏图是 `800 × 600`（4:3），宽屏图是 `640 × 360`（16:9）。`<source>` 上的宽高属性让浏览器按选中裁切的比例预留空间，前一节的 60px 跳动就不会发生：
+如果只是清晰度不同，继续给同一个 `<img>` 提供分辨率候选就够了。若宽图缩到手机后看不清关键趋势，单换分辨率仍保留相同的画面范围。这时可另外制作一份窄屏裁切，用 `<picture>` 里带 `media` 条件的 `<source>` 选择。无匹配项时用 `<img>` 自己的候选和同一份替代文本。下例两份裁切分别是 `800 × 600`（4:3）和 `640 × 360`（16:9），要分别声明宽高，让浏览器按对应比例留位：
 
 ~~~html
 <picture>
@@ -183,13 +183,11 @@ LCP 怎样测、慢在哪一段，见[用户觉得慢时，怎样从指标走到
 
 ## 需要自己控制时机时，怎样用 IntersectionObserver？
 
-`loading="lazy"` 把触发时机完全交给浏览器。下面几种情况需要自己控制，这时用 `IntersectionObserver` (相交观察器)：
+`loading="lazy"` 适合普通图片。若要在一个滚动容器内提前指定加载距离，可以监听滚动，逐张读取 `getBoundingClientRect()`。图片一多，每次滚动都要检查一批坐标，之前若刚写过样式，还可能触发同步布局。`IntersectionObserver` (相交观察器)让浏览器异步报告目标跨过阈值，业务仍负责设置地址、处理失败及结束观察。可以自行选择：
 
 - 观察范围是某个滚动容器，而不是视口；
 - 要指定提前多远开始加载，或可见到什么比例才触发；
 - 目标进入范围时，除了加载图片还要做别的事。
-
-如果唯一需求是“首屏外图片晚点加载”，优先用原生 `loading="lazy"`。
 
 下例由一个组件管理一批图片：查询限定在组件容器内，观察器只管这批图片。图片初始 `src` 是本地占位图；`data-src` 只是应用暂存的真实地址，浏览器不会去取它。
 
@@ -260,8 +258,8 @@ for (const image of imageBatch.querySelectorAll("img[data-src]")) {
 
 加载时机上：
 
-- `preload` 只表达对媒体数据的加载偏好，浏览器可以不照做。单写 `preload="none"` 也不保证 `poster` 封面图不被请求。
-- 在支持媒体懒加载的浏览器里，首屏外的播放器可以写 `loading="lazy"`。它推迟媒体数据请求，连 `poster` 也一起推迟，并且优先于 `preload` 生效。首屏的主要媒体不应延迟。
+- `preload` 只提示浏览器要不要预加载媒体数据。即使写 `preload="none"`，首屏下方几个播放器的 `poster` 仍可能立即下载。
+- 在支持媒体懒加载的浏览器里，`loading="lazy"` 把封面和媒体加载推迟到接近视口。恢复加载后，`preload` 仍是给浏览器的提示。首屏需要尽快显示的封面可以沿用默认加载时机。
 - `autoplay` 只是自动播放请求，可能被浏览器的自动播放策略拒绝。
 
 ~~~html
@@ -294,6 +292,7 @@ for (const image of imageBatch.querySelectorAll("img[data-src]")) {
 > - 图片与媒体 `loading` 的延迟条件（含脚本禁用时不延迟）、`preload` 优先级与 poster 延迟：WHATWG HTML Living Standard，[Lazy loading attributes](https://html.spec.whatwg.org/multipage/urls-and-fetching.html#lazy-loading-attributes)（最后更新于 2026-11-11）与 [Media elements](https://html.spec.whatwg.org/multipage/media.html#attr-media-loading)（最后更新于 2026-11-12）；`fetchpriority`：[Fetch priority attributes](https://html.spec.whatwg.org/multipage/urls-and-fetching.html#fetch-priority-attributes)，最后更新于 2026-11-11，核验于 2026-11-12。
 > - `picture`、`source`、`img`、宽高属性、`srcset`、`sizes`（含仅用于懒加载图片的 `sizes="auto"`）、图片默认立即获取与媒体元素：WHATWG HTML Living Standard，[Embedded content](https://html.spec.whatwg.org/multipage/embedded-content.html)、[Images / parsing a sizes attribute](https://html.spec.whatwg.org/multipage/images.html#parsing-a-sizes-attribute)、[Media elements](https://html.spec.whatwg.org/multipage/media.html)，均最后更新于 2026-11-12，核验于 2026-11-12。
 > - LCP 图片不宜延迟加载，高优先级提示只给少数关键资源：web.dev，[Optimize Largest Contentful Paint](https://web.dev/articles/optimize-lcp)，最后更新于 2025-03-31，访问于 2026-11-12。
+> - 图片按需请求如何替代手写脚本见 [Browser-level image lazy loading](https://web.dev/articles/browser-level-image-lazy-loading)。一张大图与多种分辨率的传输取舍见 [Serve responsive images](https://web.dev/articles/serve-responsive-images)。
 > - Chrome 媒体懒加载的版本与使用条件：[New in Chrome 148](https://developer.chrome.com/blog/new-in-chrome-148#lazy_loading_for_video_and_audio_elements)（发布于 2026-05-05）与 [Lazy-load video and audio](https://developer.chrome.com/docs/modern-web-guidance/guides/performance/lazy-load-video-and-audio)，访问于 2026-11-12。
 > - `root`、`rootMargin`、初始通知、阈值、异步通知与边缘相接时的 `isIntersecting`：W3C [Intersection Observer](https://www.w3.org/TR/intersection-observer/)，Working Draft 2023-10-18，§2.2–2.4、§3.2.2–3.2.5、§3.2.7–3.2.8；W3C 页面列为最新发布稿，核验于 2026-11-12。
 > - `aspect-ratio`：[CSS Box Sizing Module Level 4](https://www.w3.org/TR/css-sizing-4/#aspect-ratio)，Working Draft 2026-09-04；`object-fit`：[CSS Images Module Level 3](https://www.w3.org/TR/css-images-3/#the-object-fit)，Candidate Recommendation Draft 2023-12-18；`getBoundingClientRect`：[CSSOM View Module](https://www.w3.org/TR/cssom-view-1/)，Working Draft 2025-09-16。

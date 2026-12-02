@@ -103,7 +103,7 @@ try {
 
 ## 各宿主的“顶层”不同
 
-上表说的“脚本或模块顶层”，在不同宿主里外层环境不同，top-level `this`（顶层 `this`）也不总是全局对象。要在所有环境里拿到当前 Realm (执行域，一套独立的全局对象和内建对象)的全局对象，标准写法是 `globalThis`。
+只在浏览器页面运行的脚本可直接读 `window`。同一段代码进入 Worker 后就没有 `window`，放到 ECMAScript 模块里也不能靠 top-level `this`（顶层 `this`）取全局对象。需要跨宿主取当前 Realm (执行域，一套独立的全局对象和内建对象)的全局入口时，使用 `globalThis`。如果要访问页面独有的 DOM，则仍需确认这段代码在窗口里运行。
 
 | 运行方式 | 顶层声明 | 顶层 `this` | 全局对象入口 |
 | --- | --- | --- | --- |
@@ -169,7 +169,7 @@ const counter = createCounter(5);
 
 闭包保留绑定，所以在循环里保存回调、稍后再调用时，关键是这些回调读同一份绑定还是每轮各一份。
 
-`var` 循环变量在整个函数（顶层则是整个脚本或模块）只有一份绑定，每轮只是重新赋值；带 `let` 的 `for` 循环每轮提供新绑定。下面的代码各存三个回调，循环结束后再调用：
+循环体当场用索引时，一份反复赋值的 `var` 绑定就够了。但如果登记三个回调，等循环结束才调用，它们都会读到最终的 3。兼容旧环境时，可以每轮调用一个函数，用它的形参保存当时的索引。带 `let` 的 `for` 循环直接为每轮提供新绑定，回调仍按原来的作用域规则读取。
 
 ~~~javascript
 const fromVar = [];
@@ -200,7 +200,7 @@ callbacks.map(fn => fn()); // [0, 1, 2]
 
 ## 工厂函数和延后执行的回调
 
-工厂函数把一次调用的参数绑定留在闭包里，返回一个更专用的函数。`add(5)` 返回后 `x` 仍可读；它之后没有被赋值，看起来像“捕获了值 5”，其实只是没人改它。
+一次相加直接传两个数即可。后续调用只知道第二个参数，或者需要把固定加 5 的操作交给只传一个参数的回调接口时，可以用工厂函数把已知参数留在闭包里。`add(5)` 返回后，返回的函数仍能读 `x`。这里的 `x` 之后没有被赋值，所以每次都读到 5。
 
 ~~~javascript
 function add(x) {
@@ -230,7 +230,7 @@ sortButton.dispatchEvent(new MouseEvent("click"));
 // 控制台输出："Clicked: sort"
 ~~~
 
-`requestAnimationFrame` 的回调也是延后执行。每次调用 `animate` 都建立 `element`、`from`、`to`、`duration`、`start` 这几份绑定，之后不再赋值；每一帧的 `update` 都读同一次 `animate` 调用的这些绑定，算出当前位置，再决定是否请求下一帧。`performance.now()` 返回毫秒时间戳，所以 `duration` 也以毫秒计，且必须大于 `0`。
+只有起点、终点和时长时，可以用 [CSS 过渡](../html-css/transitions-and-animations.md#先按状态模型选机制)。脚本要逐帧计算位置时，可用 [`requestAnimationFrame` 将回调交给渲染更新](../browser/event-loop-tasks-and-rendering.md)。每次 `animate` 都建立 `element`、`from`、`to`、`duration`、`start` 这几份绑定。每一帧的 `update` 用它们按实际经过的时间算位置，再决定是否请求下一帧。`duration` 以毫秒计，须大于 `0`。
 
 ~~~javascript
 function animate(element, from, to, duration) {
@@ -301,7 +301,7 @@ const thirdReport = service.onReport({ title: "May" });
 
 ## 严格模式改变 this 的第二步
 
-strict mode (严格模式)把一些历史上静默出错的写法变成异常，也改变普通函数使用 `this` 初值的方式。经典脚本或函数体开头写 `"use strict"` 启用它；ES 模块和 class 内的代码自动严格。
+旧的非严格代码允许给未声明的名字赋值，拼错名字也可能悄悄留下一个新全局属性。strict mode (严格模式)让这种问题在赋值处抛错，也改变普通函数使用 `this` 初值的方式。ES 模块和 class 自动严格。经典脚本可在开头写 `"use strict"`，也可以只给某个函数启用。迁移时要核对旧回调是否依赖裸调时的全局接收者。
 
 strict function (严格函数)原样使用初值。sloppy function (非严格函数)把 `null` 或 `undefined` 换成函数所属 Realm 的全局 `this`，并把数字、字符串、布尔值、BigInt、Symbol 接收者装箱成对象：
 
@@ -338,7 +338,7 @@ try {
 
 ## call、apply 与 bind 显式指定接收者
 
-除了调用形式，还可以用函数自带的 `call`、`apply`、`bind` 指定接收者。三者的第一个参数都是 `thisArg`，原样交给目标，再由目标按上一节的模式规则处理；区别在何时执行、实参从哪来：
+手上有服务对象时，直接写 `service.onReport(report)` 可以保住接收者。把刚才的 `detached` 交给别处裸调时，接收者就丢了。可以显式用 `call` 或 `apply` 当场提供接收者，或用 `bind` 为后续调用固定它。第一个参数都是 `thisArg`，由目标按上一节的模式规则处理。实参来自哪里、函数何时运行，见下表。
 
 | 方法 | 目标何时执行 | 实参来源 |
 | --- | --- | --- |
@@ -394,7 +394,7 @@ try {
 
 ## 箭头函数读外层的 this
 
-arrow function (箭头函数)没有自己的 `this`、`arguments`、`super` 和 `new.target`，读的是定义处外层的 lexical `this`（词法 `this`）。`call`、`apply`、`bind` 能传参或预填参数，但换不掉这个 `this`。箭头函数也不能用 `new` 构造，且没有自有的 `prototype` 属性。
+回调应从调用对象取状态时，用普通方法。若回调要用的其实是外层函数这次收到的 `this`，普通函数得先在外层存一份，移交回调时也能显式用 `bind`。arrow function (箭头函数)可以直接读外层的 lexical `this`（词法 `this`）。它也没有自己的 `arguments`、`super` 和 `new.target`。`call`、`apply`、`bind` 仍能传参或预填参数，但换不掉这个 `this`。箭头函数不能用 `new` 构造，也没有自有的 `prototype` 属性。
 
 ~~~javascript
 function makePanel(title) {
@@ -498,6 +498,7 @@ try {
 > - 名称查找沿词法环境链（“名称沿函数定义处的环境链查找”）：[ECMAScript 2026 Execution Contexts](https://tc39.es/ecma262/2026/multipage/executable-code-and-execution-contexts.html#sec-execution-contexts)、[Environment Records](https://tc39.es/ecma262/2026/multipage/executable-code-and-execution-contexts.html#sec-environment-records)、[GetIdentifierReference](https://tc39.es/ecma262/2026/multipage/executable-code-and-execution-contexts.html#sec-getidentifierreference)、[NewFunctionEnvironment](https://tc39.es/ecma262/2026/multipage/executable-code-and-execution-contexts.html#sec-newfunctionenvironment)；函数对象的 `[[Environment]]`：[ECMAScript Function Objects](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ecmascript-function-objects)（§10.2）。
 > - `var` / `let` / `const` 的绑定建立、初始化与声明限制（“声明方式决定绑定建在哪里、何时可读”）：[ECMAScript 2026 FunctionDeclarationInstantiation](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-functiondeclarationinstantiation)、[Source Text Module Record InitializeEnvironment](https://tc39.es/ecma262/2026/multipage/ecmascript-language-scripts-and-modules.html#sec-source-text-module-record-initialize-environment)、[Let and Const Declarations](https://tc39.es/ecma262/2026/multipage/ecmascript-language-statements-and-declarations.html#sec-let-and-const-declarations)、[Variable Statement](https://tc39.es/ecma262/2026/multipage/ecmascript-language-statements-and-declarations.html#sec-variable-statement)。
 > - 各宿主的顶层与全局（“各宿主的‘顶层’不同”）：[WHATWG HTML The `script` element](https://html.spec.whatwg.org/multipage/scripting.html#the-script-element)、[Workers: The global scope](https://html.spec.whatwg.org/multipage/workers.html#the-global-scope)（Living Standard，核对日期 2026-11-12）；Node.js [CommonJS module wrapper](https://nodejs.org/api/modules.html#the-module-wrapper) 与 [ECMAScript modules](https://nodejs.org/api/esm.html)（官方文档 26.13.1，实际回放 Node.js 26.13.0）。
+> - 跨宿主的全局入口见 [ECMAScript 2026 `globalThis`](https://tc39.es/ecma262/2026/multipage/global-object.html#sec-globalthis)。
 > - `for (let ...)` 每轮复制绑定再更新（“循环里的回调各读哪份绑定”）：[ECMAScript 2026 ForBodyEvaluation](https://tc39.es/ecma262/2026/multipage/ecmascript-language-statements-and-declarations.html#sec-forbodyevaluation)、[CreatePerIterationEnvironment](https://tc39.es/ecma262/2026/multipage/ecmascript-language-statements-and-declarations.html#sec-createperiterationenvironment)。
 > - 延后回调示例的宿主 API（“工厂函数和延后执行的回调”）：[Document.body](https://html.spec.whatwg.org/multipage/dom.html#dom-document-body)、[WHATWG DOM `dispatchEvent`](https://dom.spec.whatwg.org/#dom-eventtarget-dispatchevent)、[`addEventListener`](https://dom.spec.whatwg.org/#dom-eventtarget-addeventlistener)、[WHATWG HTML `requestAnimationFrame`](https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#dom-animationframeprovider-requestanimationframe)（Living Standard，核对日期 2026-11-12）；[W3C High Resolution Time `performance.now()`](https://www.w3.org/TR/hr-time-3/#dom-performance-now)（Level 3）；[CSS Positioned Layout Level 3 `position: relative`](https://drafts.csswg.org/css-position-3/#valdef-position-relative)（Editor’s Draft，2026-05-14）。
 > - 调用形式提供接收者、严格与非严格函数的 `this` 转换（“普通函数的 this 由调用形式提供”“严格模式改变 this 的第二步”）：[ECMAScript 2026 Function Calls](https://tc39.es/ecma262/2026/multipage/ecmascript-language-expressions.html#sec-function-calls)、[EvaluateCall](https://tc39.es/ecma262/2026/multipage/ecmascript-language-expressions.html#sec-evaluatecall)、[OrdinaryCallBindThis](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinarycallbindthis)（§10.2.1.2）、[Strict Mode Code](https://tc39.es/ecma262/2026/multipage/ecmascript-language-source-code.html#sec-strict-mode-code)。

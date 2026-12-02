@@ -14,6 +14,8 @@ CSS 有两种让样式随时间变化的机制：transition (过渡) 在某个�
 
 ## transition：在两个状态之间插值
 
+只靠 `:hover` 和 `:focus-visible` 设置两套颜色，按钮会在状态变化时立刻换色，适合需要即时反馈或减少动效的界面。若希望指针移过时颜色平滑变化，保留同样的状态与终点颜色，只声明浏览器如何在它们之间插值。这里用 180 ms 过渡，按钮动作仍立即响应。
+
 ~~~css
 button[data-sort] {
   background-color: #17324d;
@@ -26,7 +28,7 @@ button[data-sort]:focus-visible {
 }
 ~~~
 
-`transition` 是四个子属性的简写：
+`transition` 是下列子属性的简写：
 
 | 属性 | 作用 |
 | --- | --- |
@@ -34,6 +36,7 @@ button[data-sort]:focus-visible {
 | `transition-duration` | 插值持续时间 |
 | `transition-timing-function` | 把时间进度映射为值进度的曲线，如 `ease-out`、`cubic-bezier(...)` |
 | `transition-delay` | 开始前等待的时间 |
+| `transition-behavior` | `allow-discrete` 允许离散属性参与过渡，见[面板的 display 过渡](hiding-content-and-focus.md#display%20怎样参与离散过渡) |
 
 每个子属性都可以写逗号列表，按位置一一对应。下例中 `transform` 用 300 ms、`ease-out`、无延迟，`opacity` 用 200 ms、`linear`、延迟 100 ms：
 
@@ -63,6 +66,8 @@ button[data-sort]:focus-visible {
 
 ## @keyframes：规定多个时间点
 
+用两端的样式和过冲缓动，就能让面板越过终点再回落。若要求位移与透明度在同一时刻达到指定值，例如在第 132 ms（240 ms 的 55%）恰好越过终点 2px 并完全显现，可以用关键帧把两个值一起写在该时刻。
+
 ~~~css
 @keyframes panel-enter {
   0%   { transform: translateY(8px); opacity: 0; }
@@ -80,7 +85,7 @@ button[data-sort]:focus-visible {
 }
 ~~~
 
-给面板加上 `.is-entering` 就启动动画：面板从下方 `8px` 处淡入上移，在 55% 处越过终点 `2px`，最后回到原位。只要简单过冲的话，上一节的过冲缓动也能做到；写出 55% 关键帧是为了精确控制越界发生的时刻。
+给面板加上 `.is-entering` 就启动动画：面板从下方 `8px` 处淡入上移，在 55% 处越过终点 `2px`，最后回到原位。
 
 `animation` 简写包含这些子属性：
 
@@ -157,7 +162,7 @@ transform 只改变绘制结果：`translate` 移动，`rotate` 改变朝向，`
 
 ## 小例子：无缝循环的图片条带
 
-装饰用的图片条带需要不停循环，要用 `infinite` 关键帧动画。思路是把同一组图片复制一份接在后面，动画移动正好一组的距离后重新开始。下面的例子按理想 CSS px 演算：条带水平、从左到右；视窗宽 `320px`；原组三张加复制组三张共六张，每张与视窗同宽。
+单次浏览或由用户切图，一组图片就够了。如果用同一组做连续条带，位移归零时最后一张会直接跳回第一张。要让接点前后是同一幅画面，可以复制一组拼在后面，让动画移动正好一组的距离再重来。它保留了原图顺序，同时多出一组图像元素，需要保持两组尺寸一致。下例用宽 `320px` 的视窗，原组和复制组各有三张与视窗同宽的图。
 
 ~~~html
 <div class="strip-window" aria-hidden="true">
@@ -239,7 +244,7 @@ transform 只改变绘制结果：`translate` 移动，`rotate` 改变朝向，`
 
 动画的每一帧都可能触发样式计算、布局、绘制、栅格化或合成，具体做哪些取决于动画的属性、元素内容和浏览器实现（管线各阶段见[DOM 改动后浏览器重做了什么，读几何值为什么会卡住脚本？](../browser/rendering-pipeline-and-forced-layout.md)）。`transform` 和 `opacity` 通常不影响周围布局，满足浏览器的合成条件时可以跳过逐帧的布局和绘制；但只凭属性名不能断定动画一定在合成线程或 GPU 上执行，要在目标页面上测量。
 
-`will-change` 只是预告某个属性将要变化，不是强制创建 GPU 图层的开关。浏览器可以据此提前优化，做法各不相同。如果被提示的属性本身会建立堆叠上下文或包含块，提示会提前产生这些效果，还可能占用额外内存。只在测量确认有收益时，对少量元素短时间使用，变化结束后移除。`translateZ(0)` 同理，也不是通用的加速开关。
+默认让引擎自行安排合成。若翻牌的首帧卡在图层准备，可以用 `will-change` 提前提示浏览器哪项属性将变化，再用同样的操作复测。提示可能增加内存占用，也可能提前建立堆叠上下文或包含块。确有改善时，只给少量即将变化的元素加提示，动画结束后移除。
 
 > [!info] 在 Chrome DevTools 里检查未合成的动画（核对于 2026-11-12）
 > Performance 面板的 Animations 轨道会标出未合成的动画，选中后可以查看未合成的原因。

@@ -1,6 +1,8 @@
 # Next.js App Router 怎样把服务端渲染、缓存和客户端交互分开？
 
-前几章的路由和数据读取都在浏览器里发生。Next.js App Router 把一部分工作移到服务端：页面默认在服务端渲染、在服务端取数，只把需要交互的部分作为客户端代码发给浏览器。本章是一个综合实例，沿报表页从文件路由走到首屏、排序、Back 和失败重试，回答四个问题：哪段代码在哪一侧运行；首屏怎样从服务端结果变成可交互的页面；哪些等待可以分块显示；缓存存在哪一层。读者需要知道[路由怎样把 URL 变成已提交的数据](routing-and-loaders.md)，以及 React 的 render/commit 与 key 身份（见 [React 更新模型](react-update-model.md)）。
+前几章的报表由浏览器在导航时读取。要让用户直达时就能看到报表，Next.js Pages Router 可以用 `getServerSideProps` 在服务器取数，再把 props 交给页面组件。若它要等行列表，已经就绪的摘要也得等。浏览器还要下载页面组件代码，用同样的 props 为 HTML 接上交互，这一步叫 hydration (水合)。
+
+App Router 可以让摘要和列表分别等待，把只负责展示的服务端组件留在服务器。本章沿报表页从文件路由走到首屏、排序、Back 和失败重试，追踪代码在哪里运行、HTML 怎样接上交互、等待如何分块以及缓存存在哪里。读者需要知道[路由怎样把 URL 变成已提交的数据](routing-and-loaders.md)，以及 React 的 render、commit 与 key 所标识的组件身份，见 [React 更新模型](react-update-model.md)。
 
 主例采用 Next.js 16.4.6 App Router，按官方建议同时开启 Cache Components (组件缓存)与 Partial Prefetching (部分预取)，核对于 2026-11-12。
 
@@ -25,6 +27,8 @@
 
 ## 文件约定把路径落到页面与布局
 
+两套路由都用文件确定 URL，动态段都写在方括号里。在 Pages Router 里，报表列表和详情可以通过 `_app` 和各页的 `getLayout` 共用导航栏，每加一页都要接入这套布局。App Router 把这层共享关系放进目录结构。
+
 App Router 用 `app/` 下的特殊文件组成路由：
 
 - `app/reports/[reportId]/page.tsx` 对应 `/reports/:reportId`；方括号是动态段，`42` 通过 `params` 交给页面。
@@ -35,6 +39,8 @@ App Router 用 `app/` 下的特殊文件组成路由：
 Cache Components 要求 Node.js runtime，不支持 Edge，也不支持路由段里的 `runtime` 导出。托管平台可以把 Node.js 服务打包成 serverless function (无服务器函数)；运行时与托管形态是两个独立的选择。
 
 ## params 与 searchParams 都是 Promise
+
+旧版 App Router 把 `params`、`searchParams` 作为同步值交给页面。Next.js 15 开始把这类接口改成异步，让框架能够在收到请求前先生成无需读取请求的内容。本例的固定标题可以先生成，读取排序参数的子树再等本次请求。
 
 Next.js 16 中，页面收到的 `params` 和 `searchParams` 都是 Promise，要 `await` 或用 React `use` 解包。`searchParams` 解包后是普通对象，不是 `URLSearchParams`：`?sort=recent` 得到字符串，重复的 `?sort=recent&sort=oldest` 得到字符串数组。
 
@@ -56,7 +62,7 @@ layout 和 page 默认是 Server Component (服务端组件)：可以在服务�
 
 ## 首屏：RSC payload → HTML → hydration
 
-首次打开文档时，服务端结果经过三种表示才变成可交互的页面：
+浏览器需要把服务器生成的报表内容与搜索组件接成同一棵树。首次打开文档时，Next.js 分三步交付可交互的页面。
 
 1. **RSC payload (React Server Component Payload，服务端组件载荷)。** Server Component 先渲染成一份载荷，里面有服务端组件的渲染结果、Client Component 的位置占位与 JavaScript 文件引用，以及传给客户端组件的 props。
 2. **初始 HTML。** Next.js 用这份载荷加上 Client Component 生成 HTML。这一步是 SSR (服务端渲染)，给首次文档可显示的标记，不会因此把 Server Component 的代码发给浏览器。
@@ -68,11 +74,11 @@ layout 和 page 默认是 Server Component (服务端组件)：可以在服务�
 
 图的右栏是后续导航：用户先在搜索框输入 `April`，再点“最早优先”。客户端导航不重新下载整份 HTML，而是请求新的 RSC payload 合进现有组件树。`ReportSearch` 若仍在同一树位置，就保留本地的 `query = "April"`，并继续过滤新列表；它若被卸载、key 改变或整页重载，没写进 URL 的 `query` 不会恢复。
 
-服务器的第一次渲染和浏览器的第一次渲染必须得到同样的结果，否则会出现 hydration mismatch (水合不匹配)。时间、随机数、地区设置和浏览器专属值都是常见来源：需要浏览器值时，先渲染稳定的占位，再在首次提交后的 Effect 里读取。这类问题的更多处理见[紧急更新与延后更新](urgent-and-deferred-updates.md)。
+服务器生成的 HTML 要与客户端首轮渲染一致，否则会出现 hydration mismatch (水合不匹配)，常见原因和处理见[水合时怎样保持首轮输出一致](urgent-and-deferred-updates.md#hydration：客户端首轮必须和服务端%20HTML%20一致)。
 
 ## 用 Suspense 分块等待
 
-页面里有三件事要等：本次请求的参数、摘要、行列表。它们彼此独立，没必要互相等。本例的嵌套方式是：
+页面先拿到请求参数，再同时读取摘要和列表。若两份数据必须一起解读，可以在页面顶层用 `Promise.all` 等齐。下文的本地回放给列表设置了 700 ms 延迟，按这个等待方式，从发起读取到能够显示摘要也至少要等 700 ms。本例保留并行读取，把呈现拆到各自的等待边界。
 
 1. 外层 `ReportPage` 立即返回标题 `<h1 id="summary">`，并把**尚未解包**的 `params`、`searchParams` Promise 交给 Suspense 里的 `ReportContent`；参数没到时显示“正在读取排序…”。
 2. `ReportContent` 解包参数、决定 `sort`，然后**同时**启动 `getRows("42", sort)` 和 `getSummary("42")`，各自把 Promise 交给一个局部 Suspense。
@@ -82,7 +88,7 @@ layout 和 page 默认是 Server Component (服务端组件)：可以在服务�
 
 嵌套顺序有实质作用。如果 Page 在返回 JSX **之前**就 `await searchParams`，Page 自己创建的 Suspense 此时还不存在，保护不了这次等待；这时必须有外部的祖先边界（例如同段的 `loading.tsx`）。本例把读取放进子组件，标题就成了可以先返回的静态外壳。
 
-Suspense 只处理等待，读取失败会向错误边界传播。实际哪个 fallback 先被看到，取决于完成顺序和传输是否被缓冲；边界存在不意味着每次都能看见它。
+每块要有自己的加载占位，画面何时更新还受传输缓冲影响。本地回放观察了分块时摘要先出现，整页等待版本没有做时延对照。读取失败由错误边界处理。
 
 这条数据链路与 React Router 的浏览器 loader 不同：这里是 Next 服务端访问外部上游，不是浏览器访问同源 `/api/...`。两种路由器的数据加载位置和导航协议不能互换。
 
@@ -227,6 +233,8 @@ Suspense 只处理等待，读取失败会向错误边界传播。实际哪个 f
 
 ## 缓存存在哪一层
 
+把整页按请求生成，每次都会渲染固定标题。把整页预先生成，则得等客户端脚本运行后再取当前排序的行。Cache Components 允许预先生成标题和可复用的内容，本次请求的数据由服务端流式填入等待边界。需要为动态内容划定边界，并决定哪些数据可以缓存。
+
 “页面变快了”可能来自几层完全不同的缓存，它们存的东西、失效方式和陈旧风险都不同：
 
 | 层 | 存什么 | 本例怎样配置 |
@@ -235,7 +243,7 @@ Suspense 只处理等待，读取失败会向错误边界传播。实际哪个 f
 | 函数或组件结果 | `use cache` 标记的取数函数或组件的返回值；输入和捕获的可序列化值参与缓存键 | 未使用。允许陈旧一段时间的数据可以用它，并用 `cacheLife` 写明生命周期 |
 | 浏览器里的 RSC 页面载荷 | 客户端路由器保存的已访问路由结果 | 框架管理；Back 可能直接复用，也可能重新请求 |
 
-Cache Components 的作用是让静态外壳先返回，把只有本次请求才知道的数据留在等待边界里；它并没有把所有数据自动变成跨请求可复用。`fetch` 的 `force-cache` 在开启 Cache Components 后仍然有效，但它缓存的是 fetch 响应，与 `use cache` 的函数/组件结果缓存是两回事。与身份有关的数据，还要把权限范围纳入缓存设计，不能把一个用户的结果共享给另一个用户。
+开启 Cache Components 后，`fetch` 的 `force-cache` 仍然有效，控制的是表中的 fetch 响应缓存。缓存与身份有关的数据时，缓存键要纳入权限范围。
 
 `no-store` 约束的只是那次 fetch，不能迫使每次 Link 或 Back 都重跑服务端。选择缓存时要说清：缓存的是哪一层、能陈旧多久、变更后怎样失效；不能因为页面变快就推断数据仍然正确。浏览器自身的 HTTP 缓存是另一层，语义见[一份 HTTP 响应什么时候可以直接复用，什么时候必须回源确认？](../../engineering-foundations/services/http-caching-and-conditional-requests.md)；静态资源的哈希发布策略见[发布新版本时，怎样让缓存和还开着的旧页面都不出错？](../delivery/hashed-release-and-caching.md)。
 
@@ -249,6 +257,8 @@ Cache Components 的作用是让静态外壳先返回，把只有本次请求才
 > 官方要求开启 `cacheComponents` 时显式设置 `partialPrefetching`，不设会输出警告，因为 Cache Components 的首个版本不含部分预取；只有迁移更早采用 Cache Components 的应用时才暂设为 `false`。官方计划在下一个大版本默认启用二者并移除这两个选项。维护未开启 Cache Components 的旧项目时，按上一缓存模型理解：动态页面的默认 fetch 在请求时执行，静态页面可能在构建时读取；`dynamic`、`revalidate` 等路由段选项不能原样套到新模型。开发模式的 HMR (Hot Module Replacement，热模块替换)可能复用部分 `no-store` 结果，实际缓存契约要在生产运行中检验。
 
 ## 等待与失败各有自己的边界
+
+只替换摘要区域时，可以在组件里处理等待和失败。若报表详情及其子页都要用同一套等待与错误界面，Next.js 的文件约定可以让路由段统一提供。
 
 `app/reports/[reportId]/loading.tsx` 会自动在该段的 Page 及其后代外建立一个 Suspense 边界，子树没准备好时显示整段的等待壳。它不包住同目录的 `layout.tsx`，也不捕获读取失败；layout 自己若要等未缓存的数据，需要在对应位置另设等待边界。本例 Page 能立即返回标题，并把等待放进更小的边界，所以段级 loading 是否真的可见取决于导航和完成时序。
 
@@ -282,11 +292,15 @@ Cache Components 的作用是让静态外壳先返回，把只有本次请求才
 
 ## Server Action 不是私有接口
 
-若之后要加“标记已读”这样的变更，可以用 Server Action (服务端动作)处理表单：它是一个用 `"use server"` 标记的 Server Function (服务端函数)，客户端通过 POST 调用。它在网络上就是一个可以被直接请求的端点，按钮隐藏了、action ID 不好猜，都不能让它变成私有接口。每次调用都要重新认证调用者、授权这次操作、校验输入。需要给其他消费者提供独立 HTTP API 时，用 Route Handler。
+加“标记已读”时，可以用表单或 `fetch` 提交到 Route Handler，再由页面处理等待、错误和刷新。端点要供移动端或外部系统使用时，这种显式 HTTP 契约很合适。只有本页表单会调用时，可以把表单提交与界面更新接到同一个 Server Action。
+
+Server Action (服务端动作)是用于变更的 Server Function (服务端函数)，用 `"use server"` 标记，客户端通过 POST 调用。它依赖 React 和 Next.js 的调用约定，在网络上仍是可以直接请求的端点。每次调用都要重新认证调用者、授权这次操作、校验输入。
 
 ## 排序、Back 与取消
 
-点“最早优先”时，`<Link>` 做客户端过渡。Partial Prefetching 可以预取可复用的外壳和等待状态，需要当前请求数据的部分仍由导航时的新载荷补全：服务器按 `oldest` 取得 April、May，浏览器把新载荷合进现有组件树。期间看到旧内容还是等待界面，取决于预取到了什么和完成时序，不能从一次点击推出固定的 URL 更新时点。这一点与 React Router Data Mode“PUSH 等 loader 结算后才改地址”的确定规则不同。
+报表若同时放出 recent 和 oldest 两个链接，按链接预取可能各发一次请求。本例启用部分预取后，两者可以共用一个报表外壳，默认在导航时才解析目标 URL 的参数。预取仍会提前用掉网络流量，少有人点的链接可用 `prefetch={false}` 关闭。
+
+点“最早优先”后，服务器按 `oldest` 取得 April、May，浏览器把新的 RSC 载荷合进现有组件树。期间看到旧内容还是等待界面，取决于预取到了什么和完成时序。此处 URL 更新的时点也随导航时序变化。
 
 Back 把地址恢复成 `sort=recent`，但可能复用客户端已有的路由结果，也可能重新请求载荷；不能断言一定发生了上游读取，也不保证恢复某个旧数据快照。数据没变时顺序仍是 May、April；URL 固定的只是排序条件。
 
@@ -316,6 +330,8 @@ App Router 把一次页面请求分成三条线：服务端组件读数据、决
 
 > [!info]- 来源
 > 版本：Next.js 16.4.6（[v16.4.6 release](https://github.com/vercel/next.js/releases/tag/v16.4.6)，2026-11-09 发布），官方文档核对于 2026-11-12。
+> - Pages Router 的页面级取数与共享布局做法，以及 App Router 迁移路径见 [getServerSideProps — Behavior](https://nextjs.org/docs/pages/building-your-application/data-fetching/get-server-side-props#behavior)、[Pages and Layouts — Per-Page Layouts](https://nextjs.org/docs/pages/building-your-application/routing/pages-and-layouts#per-page-layouts)、[App Router Migration](https://nextjs.org/docs/app/guides/migrating/app-router-migration)。请求 API 改成异步的动机见 [Next.js 15 — Async Request APIs](https://nextjs.org/blog/next-15#async-request-apis-breaking-change)。
+> - 并行启动多个读取与逐块显示的区别见 [Fetching Data — Parallel Data Fetching](https://nextjs.org/docs/app/getting-started/fetching-data#parallel-data-fetching) 和 [React 18 Working Group — New Suspense SSR Architecture](https://github.com/reactwg/react-18/discussions/37)。部分预取范围与显式关闭见 [partialPrefetching](https://nextjs.org/docs/app/api-reference/config/next-config-js/partialPrefetching) 与 [Link — prefetch](https://nextjs.org/docs/app/api-reference/components/link#prefetch)。
 > - 文件约定、动态段、layout/page 共享、Route Handler 的方法导出（“文件约定把路径落到页面与布局”）：[Project Structure](https://nextjs.org/docs/app/getting-started/project-structure)、[Dynamic Segments](https://nextjs.org/docs/app/api-reference/file-conventions/dynamic-routes)、[Route Handler](https://nextjs.org/docs/app/api-reference/file-conventions/route)。
 > - `params` 与 `searchParams` 的 Promise 形状、重复查询参数变数组、共享 layout 不接收 `searchParams`（“params 与 searchParams 都是 Promise”）：[page.js — Props](https://nextjs.org/docs/app/api-reference/file-conventions/page#props)；运行时 API 置于 Suspense 之下与参数 Promise 下传：[Uncached data was accessed outside of Suspense](https://nextjs.org/docs/messages/blocking-route#params-and-searchparams)。
 > - `"use client"` 模块边界、children 插槽、序列化 props，以及 RSC payload → HTML → hydrate 的顺序（“分界线”“首屏”）：[Server and Client Components — How they work](https://nextjs.org/docs/app/getting-started/server-and-client-components#how-do-server-and-client-components-work-in-nextjs)；水合一致性与 Effect 只在客户端运行：[React hydrateRoot](https://react.dev/reference/react-dom/client/hydrateRoot)、[React useEffect](https://react.dev/reference/react/useEffect)。

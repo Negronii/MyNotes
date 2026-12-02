@@ -41,7 +41,7 @@ $$
 | `2` | K 和 V 各一份 | 2 |
 | `L` | 层数 | 32 |
 | `T` | 缓存的词元数 | 8,192 |
-| `H_kv` | 实际存储的 K/V 头数（GQA 下小于 query 头数） | 8 |
+| `H_kv` | 实际存储的 K/V 头数 | 8 |
 | `d_h` | 每头宽度 | 128 |
 | `b` | 每个元素的字节数 | 2（BF16） |
 
@@ -54,13 +54,13 @@ $$
 
 ![一位置 K 和 V 各含 8 个头、每头 128 维；32 层、8192 个位置形成每请求 1 GiB KV 载荷，32 个无共享请求形成 32 GiB。](resources/llm-serving-kv-payload.svg)
 
-公式里的每个因子都对应一种压缩办法。Grouped-query attention (分组查询注意力，GQA)在模型结构上减少 `H_kv`，[逐词元计算一章](next-token-computation.md)讲了它怎样让多个 query 头共享一组 K/V。KV 量化减少 `b`。两者可以叠加。量化另带缩放参数、精度损失和内核支持条件，所以存储减半不等于吞吐翻倍。
+32 条全长请求的 BF16 载荷超过了 24 GiB 的缓存池。[Grouped-query attention (分组查询注意力，GQA)](next-token-computation.md#多个%20Q%20头共享%20K/V%20时省下什么？) 在模型结构上减少 `H_kv`。也可以量化 KV，把每个数的字节数 `b` 从 2 降到 1。这会把每条请求的数据载荷从 1 GiB 降到 0.5 GiB，32 条合计 16 GiB。实际用量还要加量化的缩放参数，速度和任务质量也要单独验证。BF16 已满足容量目标时，可以省去量化。
 
 直接乘 `L` 的前提是每层各存一份全长、同形状的逐头 K/V。滑动窗口层只保留最近若干位置。DeepSeek 的 MLA 把每个位置压成一条低维 latent，V4 预览版还按层混用压缩和窗口。Kimi Delta Attention 用一张固定大小的矩阵代替随长度增长的缓存。这些结构要按各份状态的实际形状核算，见 [DeepSeek 怎样压缩长上下文的注意力状态](deepseek-compressed-attention.md) 和 [Kimi Delta Attention 怎样用一张固定矩阵读写历史](kimi-delta-attention-state.md)。
 
 ### 数有几份独立存储的 K/V
 
-多层读取同一份缓存时，载荷只计一次。Cross-Layer Attention (跨层注意力，CLA) 让相邻层成组，由组内第一层投影并追加 K/V。组内各层仍分别生成 Q、执行注意力，但都读这一份历史。每份缓存的形状、长度、精度相同时，用实际存储的组数代替公式里的 `L`。
+GQA 共享的是单层内的 K/V 头，32 层仍各存一份历史。Cross-Layer Attention (跨层注意力，CLA) 让相邻层成组，由第一层生成 K/V。组内各层仍分别生成 Q、执行注意力，但后续层只能读组内同一份 K/V。各份缓存的形状、长度、精度相同时，用实际存储的组数代替公式里的 `L`。
 
 > [!example] 32 层，两层一组
 > 沿用 8,192 个位置、8 个 K/V 头、头宽 128 和 BF16。一份缓存每位置占 4 KiB，整段占 32 MiB。逐层独立存 32 份，共 **1 GiB**。若按 CLA2 每两层只存一份，则有 16 份，共 **0.5 GiB**。即使只存一份，两层各自执行注意力时仍可能分别从显存读取。
@@ -69,9 +69,11 @@ $$
 
 ![DCA 相邻两层各存 K/V，CLA2 两层共读一份。相同 K/V 形状、精度与长度下，32 层的载荷分别是 1 GiB 和 0.5 GiB。](resources/kv-cache-layer-sharing.svg)
 
-You Only Cache Once（YOCO）从前半段（self-decoder）的输出生成一份全局 K/V，供后半段（cross-decoder）的所有层读取。前半段自己的滑动窗口或递归状态还要另算。
+CLA 论文的调参对照中，头宽同为 128 的 multi-query attention (多查询注意力，MQA) 模型改成两层一组后，载荷减半。验证困惑度越低越好，约 1B 参数时从 12.39 升到 12.43，约 3B 时从 9.52 降到 9.34。上面 GQA 算例只推算了载荷。若已有模型的缓存放得下，可以保留逐层独立的 K/V。
 
-DeepSeek-V4.1-Flash 的 Compressed Sparse Attention 2 (第二版压缩稀疏注意力，CSA2) 在指定层之间共享全局主 KV 和用于筛选的索引 key。共享这些缓存后，有些层仍重新选候选条目，有些层直接沿用先前选出的 ID。每层各有自己的窗口 KV。报告中的 **890 字节/词元**是常驻显存的全局 KV，来自跨层共享、压缩和 FP4 (4 位浮点) 等改动的叠加。
+两层一组仍会为长输入保存多份历史，还得把各位置逐层算到下一组的 K/V 生产层。You Only Cache Once（YOCO）从前半段（self-decoder）的输出生成一份全局 K/V，供后半段（cross-decoder）的所有层读取。提示预填充时，后半段可以只为最后一个位置做预测计算。前半段自己的滑动窗口或递归状态仍要另算，模型也必须按这条路径构建和训练。
+
+[DeepSeek-V4 预览版的压缩稀疏注意力（CSA）](deepseek-compressed-attention.md#每一层读什么？) 压缩后仍由各层独立保存摘要和索引，并各自筛选候选。DeepSeek-V4.1-Flash 的 Compressed Sparse Attention 2 (第二版压缩稀疏注意力，CSA2) 让组内多层共享全局主 KV 和索引用的 key。共享层可用自己的查询重选候选，也可沿用上游的选择来省一次筛选。每层仍算自己的 Q 和窗口 KV。报告给出的 **890 字节/词元**约为等长输入下 V4-Flash 全局 KV 载荷的四分之一，只计常驻显存的全局状态。这个数字包含跨层共享、压缩和 FP4 (4 位浮点) 等多项改动。
 
 若同一层还会运行多轮，要看每轮留下哪些历史条目，见[循环层组的 KV 布局](recurrent-depth-transformers.md#每轮产生哪些%20KV，要留到什么时候？)。
 
@@ -90,7 +92,7 @@ DeepSeek-V4.1-Flash 的 Compressed Sparse Attention 2 (第二版压缩稀疏注�
 
 ## 权重本身放不下时怎么办？
 
-上面假设权重已经装进单卡。如果放不下，KV 的分页和压缩都帮不上忙，要先处理权重：
+单卡部署直接在同一块设备上放权重、缓存和工作区，无需卡间传输。如果权重本身就超出可用显存，请求还没开始便无法加载模型。此时应先缩小权重，或让多张卡一起容纳它：
 
 - **权重量化**：用更低精度存权重。先确认量化后的质量仍过任务门槛，再看目标硬件上是否真有高效内核。
 - **tensor parallelism (张量并行)**：把同一层的矩阵或注意力头分给多张卡，每层都要在卡间交换或汇总结果，依赖互连带宽。
@@ -102,22 +104,24 @@ DeepSeek-V4.1-Flash 的 Compressed Sparse Attention 2 (第二版压缩稀疏注�
 
 这两个名字常被一起提起，管的却是不同时间尺度的显存。
 
-**FlashAttention 管一次注意力运算内部的临时数据。** 直接实现会把完整的注意力分数矩阵写进 HBM (high-bandwidth memory，高带宽显存)再读回来做 softmax。FlashAttention 把 Q/K/V 分块搬进片上存储，在线合并各块的 softmax 统计量，从不落盘完整分数矩阵，于是减少一次运算的显存读写和临时占用。它仍然计算所有有效的 query-key 对，结果在浮点舍入上可能与直接实现略有差异。FlashAttention-4 进一步针对 Blackwell GPU 的异步矩阵乘和流水线重叠做优化；选哪个内核要看 GPU、张量形状和引擎版本。
+直接实现会把完整的注意力分数矩阵写进 HBM (high-bandwidth memory，高带宽显存)，再读回来做 softmax。以 8,192 个词元为例，若按 BF16 分配完整方阵，即使只算一个头也要 128 MiB。**FlashAttention 管这一次注意力运算的临时数据。** 它把 Q/K/V 分块搬进片上存储，在线合并各块的 softmax 统计量，省去完整分数矩阵的显存读写。它仍然计算所有有效的 query-key 对，分块实现还得协调块大小与片上空间，舍入结果可能与直接实现略有差异。输入很小或要直接查看分数矩阵时，也可以用普通实现。
 
-**PagedAttention (分页注意力)管跨多个 decode 步一直存在的 KV 状态。** 每条请求的 KV 按词元顺序填进一个个逻辑块；块表把逻辑块映射到显存里不必相邻的物理块。支持分页的注意力内核按块表读取历史 K/V，服务端按需分配和回收物理块。
+FlashAttention-4 延续分块和在线 softmax，优化的是 Blackwell 上的内核调度。例如矩阵乘已经很快，指数运算相对跟不上时，它用一部分普通浮点运算近似指数，让不同硬件单元一起分担 softmax。是否比已有内核快要看 GPU、张量形状和引擎版本。
+
+如果按最大长度给每条请求预留连续 KV，本章的一条请求一开始就要占 1 GiB，即使它只填完 4,096 个位置，后半部分也腾不出来接别的请求。**PagedAttention (分页注意力)管跨多个 decode 步一直存在的 KV 状态。** 它保留词元顺序，但把 KV 填进逐步分配的逻辑块，再用块表映射到可以互不相邻的物理块。注意力内核按块表读历史 K/V。
 
 > [!example] 块大小为 4 时的分页
 > 原论文的例子里每块放 4 个词元。7 个提示词元占逻辑块 0 和 1，分别映射到物理块 7 和物理块 1；逻辑块 1 还空一格。下一次 decode 处理位置 8 时填满这一格；处理位置 9 时才申请新的物理块。
 
 ![块大小为 4 的分页示例：逻辑块 0 映射到物理块 7，逻辑块 1 映射到物理块 1，第二块还空一格。](resources/llm-serving-paged-kv-blocks.svg)
 
-分页的好处是缓存按实际长度增长，不必给每条请求预留一整段连续的最大长度区域，所以同样的池能驻留更多请求、组成更大的批。代价是最后一块的空位，以及块表带来的间接访问。原论文的吞吐和时延结论属于它 2023 年的工作负载和对照系统；现代引擎保留了分页思想，计算后端则按模型、GPU 和引擎版本另选，vLLM 已把最初的 CUDA 分页内核文档标为历史说明。
+分页让同样的池能按实际长度驻留请求、组成更大的批，代价是块尾空位和访问块表。长度固定、并发低且不需要共享前缀时，连续存放可以省掉间接访问。原论文的吞吐和时延结论对应 2023 年的工作负载和对照系统。现代引擎的实际计算后端按模型、GPU 和版本另选，vLLM 已把最初的 CUDA 分页内核文档标为历史说明。
 
 请求因 EOS、长度上限或取消而结束时，调度器撤销它对各块的引用。只有不再被任何请求引用的物理块才能回收。多条请求共享同一段前缀时可以引用同一批物理块；若两个分支要往同一个共享块写不同内容，用 copy-on-write (写时复制)隔开。跨请求怎样找到并复用这些共享块，是[前缀复用](prefix-reuse-and-prompt-caching.md)一章的内容。
 
 ## 哪一段没达标，该调哪一个杠杆？
 
-先拆开测量时延落在哪一段，再选改动。每个改动都有代价，要和它一起验证。
+先拆开测量时延落在哪一段。静态批处理要等整批结束才能补入新请求，先结束的请求会留下空位。continuous batching (连续批处理) 在两次迭代之间换入请求，但一次插入太长的 prefill 仍可能拖慢已有请求的 decode。请求长度相近且批次已装满时，固定批次也能维持利用率。
 
 | 观察到的限制 | 优先尝试 | 一起检查什么 |
 | --- | --- | --- |
@@ -127,21 +131,21 @@ DeepSeek-V4.1-Flash 的 Compressed Sparse Attention 2 (第二版压缩稀疏注�
 | 重复的长提示首词元慢 | 把稳定模板和文档放在共同前缀，启用引擎前缀缓存 | 实际复用的词元数；缓存要匹配词元序列、模型和适配器，见[前缀复用](prefix-reuse-and-prompt-caching.md) |
 | 活跃序列经常碰到显存上限 | 限制最大活跃长度和并发；比较支持的 KV 精度、换模型或加设备 | 实际 KV 占用、抢占和重算次数 |
 | 显存不够但能容忍更慢的长请求 | CPU offload (卸载)：把部分 KV 换出到主存 | 换入换出的传输让长请求尾时延变差 |
-| 短请求吞吐低，GPU 利用不足 | continuous batching (连续批处理)：每个 decode 步之间补入新请求、移出已完成请求 | 排队时间和 p95 首词元时延；批越大，单条请求可能等得越久 |
+| 短请求吞吐低，GPU 利用不足 | 连续批处理 | 排队时间和 p95 首词元时延；批越大，单条请求可能等得越久 |
 | Decode 词元间隔长 | 按输出长度和活跃数分桶测显存带宽，再比较量化或[推测解码](speculative-decoding.md) | 推测解码要测每轮平均接受的候选数、每轮目标计算、草稿成本、峰值暂存 KV 和拒绝比例 |
 
-表中 chunked prefill 和 continuous batching 两个杠杆改的都是多条请求怎样分享同一串 GPU 步。Continuous batching 的思想来自 Orca 的迭代级调度；chunked prefill 把一个长 prefill 拆进多个步。下图用三条示意请求对比：
+上半图沿用 Orca 的迭代级调度，`R1` 结束后，下一个迭代就能补入 `R3`。下半图接着比较两种入批办法。若 `R3` 的 24 个提示词元一次入批，已有请求要等这个长步结束。分块预填充把它拆成三次，每步处理 8 个。
 
 ![上：静态批处理等整批结束才补入 R3，连续批处理在 R1 结束后的下一步就补入；下：不分块时 24 个提示词元占一个长步，拉长 R1、R2 的词元间隔，按每步 8 个词元分块后 decode 每个短步都出词元，R3 的首词元更晚](resources/kv-serving-batching-chunked-prefill.svg)
 
-分块没有减少 R3 的 prefill 计算，只是把它拆成几段，与正在进行的 decode 交错：正在 decode 的请求不再被一个长步卡住，长提示自己的首词元则来得更晚。
+图中的分块让 `R1`、`R2` 更早交出下一个词元，`R3` 则要等三步做完才出首词元。若没有正在生成的请求需要避让，可以一次处理完提示。
 
 > [!info] 实例：vLLM 的 chunked prefill（核对于 2026-11-12）
 > vLLM V1 把大型 prefill 切成小块，与 decode 混合调度，并优先安排排队中的 decode。每步的词元预算决定 TTFT 与 ITL 之间的取舍，应按自己的流量测试。
 
 ## 分块之后 prefill 仍拖慢 decode，怎么办？
 
-Prefill 和 decode 抢同一组 GPU，分块只能缓解。若仍不达标，可以评估 prefill/decode disaggregation (预填充与解码分池)：一组 worker 只做 prefill，另一组只做 decode，两边容量可以分别调整。代价是每条请求的 KV 要从 prefill worker 传到 decode worker，这段传输和排队都计入 TTFT 和吞吐。
+分块限制了单步的 prefill 工作量，两类计算仍共用 GPU 容量。如果词元间隔或首词元时延仍超标，可以评估 prefill/decode disaggregation (预填充与解码分池)。两阶段交给不同执行池，各自调容量。代价是要交接提示的 KV。在本章配置下，每 8,192 个已缓存位置就是 1 GiB，实际传输量还取决于分片和前缀复用。共池已能达标时，可以省去这笔交接。
 
 DistServe 论文在特定工作负载、互连和 TTFT/TPOT (time per output token，每输出词元时延)目标下，优化的是 goodput：满足时延目标的请求处理速率。它的结果不能直接当作当前引擎的性能保证。vLLM 当前的分离式 prefill 仍标为实验功能，文档写明现有实现本身不提升吞吐（核对于 2026-11-25）。
 
@@ -165,10 +169,10 @@ DistServe 论文在特定工作负载、互连和 TTFT/TPOT (time per output tok
 > - **因果缓存、prefill 与 decode 的分工与瓶颈（“一条请求为什么先慢一次，再慢很多次？”）。** Hugging Face，[Transformers 缓存说明](https://huggingface.co/docs/transformers/main/en/cache_explanation)；Agrawal et al.，[Sarathi-Serve](https://arxiv.org/abs/2403.02310)，§§2–4。
 > - **滑动窗口的可见范围与滚动缓存（“一条请求的 KV 占多少显存？”末段的对照）。** Jiang et al.，[Mistral 7B](https://arxiv.org/html/2310.06825#S2)，arXiv v1，§2，Figures 1–3。
 > - **GQA 与 KV 量化（“一条请求的 KV 占多少显存？”）。** Ainslie et al.，[GQA](https://aclanthology.org/2023.emnlp-main.298/)，EMNLP 2023，§2；Liu et al.，[KIVI](https://arxiv.org/abs/2402.02750)，§3；vLLM，[KV cache 配置](https://docs.vllm.ai/en/latest/api/vllm/config/cache/)，核对于 2026-11-12。
-> - **独立存储组数与跨层共享。** *Reducing Transformer Key-Value Cache Size with Cross-Layer Attention* v1（2024-05-21），§§2.2–2.3、图 1–2 对应生产层、共享组与读取量。*You Only Cache Once* v2（2024-05-09），§§2.1–2.2、图 2 对应共享全局 KV 和 self-decoder 状态。[CLA 论文](https://arxiv.org/html/2405.12981v1#S2) · [YOCO 论文](https://arxiv.org/html/2405.05254v2#S2)。
+> - **独立存储组数与跨层共享。** *Reducing Transformer Key-Value Cache Size with Cross-Layer Attention* v1（2024-05-21），§§2.2–2.3、图 1–2 对应生产层、共享组与读取量，表 3、5 给出约 1B、3B 模型调参后的缓存载荷与验证困惑度。*You Only Cache Once* v2（2024-05-09），§§2.1–2.3、图 2 与表 1 对应共享全局 KV、self-decoder 状态和只在末位置执行后半段的推理路径。[CLA 论文](https://arxiv.org/html/2405.12981v1#S2) · [YOCO 论文](https://arxiv.org/html/2405.05254v2#S2)。
 > - **CSA2 的独立窗口、跨层缓存和索引复用。** *DeepSeek-V4.1-Flash Technical Report* v1（2026-09-17），摘要给出 890 字节/词元的全局载荷，§§2.2–2.4、图 4 对应跨层共享、索引模式和 FP4。[V4.1-Flash 报告](https://arxiv.org/html/2609.19969v1)。
 > - **权重切分（“权重本身放不下时怎么办”）。** vLLM，[Parallelism and Scaling](https://docs.vllm.ai/en/latest/serving/parallelism_scaling/)，核对于 2026-11-12。
-> - **FlashAttention 内核。** Dao et al.，[FlashAttention](https://arxiv.org/abs/2205.14135)，§3；[FlashAttention-4](https://arxiv.org/abs/2603.05451)，2026。
+> - **FlashAttention 内核。** Dao et al.，[FlashAttention](https://arxiv.org/abs/2205.14135) §3 分析分块前后的显存访问。[FlashAttention-4, v1, §§2–3](https://arxiv.org/html/2603.05451v1) 说明 Blackwell 的流水线与 softmax 指数计算瓶颈。
 > - **分页缓存、引用回收与写时复制。** Kwon et al.，[PagedAttention](https://arxiv.org/html/2309.06180v1)，arXiv v1，§§4.2–4.5、§§6–7（逻辑块、物理块、共享与性能边界；块大小 4 的例子）；vLLM，[Automatic Prefix Caching 设计的 Free/Eviction 段](https://docs.vllm.ai/en/latest/design/prefix_caching/#free)；vLLM，[原 PagedAttention 内核说明](https://docs.vllm.ai/en/latest/design/paged_attention/)，已标为历史文档。核对于 2026-11-12。
 > - **连续批处理的迭代级调度。** Yu et al.，[Orca](https://www.usenix.org/conference/osdi22/presentation/yu)，OSDI 2022；不表示当前引擎使用同一实现或获得相同性能。
 > - **Chunked prefill。** vLLM，[Optimization: Chunked Prefill](https://docs.vllm.ai/en/latest/configuration/optimization/#chunked-prefill)，核对于 2026-11-12。

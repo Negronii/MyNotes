@@ -13,7 +13,7 @@ ECMAScript 不规定垃圾回收算法，也不承诺一个不可达对象何时
 - 循环引用本身不阻止回收。两个对象互相引用，只要从根到不了它们，它们就都可以回收。
 - “业务上没用了”不等于“不可达”。只要还有一条从根出发的强引用路径，对象就必须保留。
 
-所以排查内存问题，要找的是**保留路径**，而不是“有没有环”。V8 的 Orinoco 回收器（分代布局，加上并行、增量、并发标记）是一个实现例子，它的算法和时机由引擎决定，不是 ECMAScript 对所有运行时的承诺。
+所以排查内存问题要找出**保留路径**。以 V8 为例，旧回收器在主线程停住脚本后串行处理，待扫描对象多时，这段停顿也占用了浏览器本可用来响应输入的时间。Orinoco 仍按可达性处理对象，但将许多工作并行、增量或并发执行，因此需要协调回收工作与运行中的程序，仍可能停顿。这些安排由引擎决定。
 
 ## 报表关闭后，谁还保留着 r-104？
 
@@ -68,7 +68,7 @@ releaseReport = null;
 
 ## 怎样用堆快照找到保留者？
 
-怀疑“打开再关闭报表会留下对象”时，用两份 heap snapshot (堆快照)对比：
+怀疑“打开再关闭报表会留下对象”时，可以先看内存曲线，确认多轮后关闭状态的占用是否一直攀升。但曲线讲不出多出来的对象是哪些、谁还持有 r-104。用两份 heap snapshot (堆快照)比较同一业务状态，再沿对象引用找所有者。采集本身也有时间和内存开销。
 
 1. 打开报表，切到固定的筛选条件，正常关闭。等页面回到关闭且稳定的状态，取第一份快照作基线。
 2. 按完全相同的顺序重复“打开、切筛选、关闭”数次，再回到同样的关闭状态，取第二份快照。
@@ -81,7 +81,7 @@ releaseReport = null;
 
 ## WeakMap：按对象身份附加数据，但不拥有键
 
-报表界面要给某一行附加“已选中”这样的状态，又不想因为这份附加数据让行对象一直留在内存里。`WeakMap` (弱映射)就是为这个场景设计的：条目按键的身份查找，而这条关联本身不会让键继续存活。
+报表界面要给某一行附加“已选中”这样的状态。用 `Map` 能按对象身份保存它，也能在关闭报表时集中删除。若元数据由另一个模块管理、收不到行退出的通知，漏删一个键就会继续保留那行及其负责人。`WeakMap` (弱映射)保留按身份查找的方式，但这条关联本身不会让键继续存活。
 
 再沿用[JavaScript 的值有哪些类型，“相等”又有几种？](./values-types-and-equality.md)里的 `retry`：重试请求返回的同一行，业务 id 也是 `r-104`、金额 120，但它是另一个对象。
 
@@ -109,7 +109,7 @@ console.log(rowMetadata.has(retry));              // false：业务 id 相同，
 
 ## 哪些值能作弱键？
 
-对象是最常见的弱键。从 ECMAScript 2023 起，非注册的 `Symbol` (符号)也可以作弱键；用 `Symbol.for` 得到的注册 `Symbol` 不行。
+如果键由应用定义，用普通对象表示一次操作的身份就能存进 `WeakMap`。但如果接口已经把非注册的 `Symbol` (符号)当作令牌，旧版要改传能匹配身份的对象，或者用会强持有令牌的 `Map` 并负责删除。从 ECMAScript 2023 起可以直接用非注册的 `Symbol` 作弱键，用 `Symbol.for` 得到的注册 `Symbol` 仍不行。
 
 区别在于身份能否被重新取得。每次调用 `Symbol("row metadata")` 都创建一个新符号，描述相同也是不同的身份；而 `Symbol.for("shared")` 总是从全局注册表取回同一个符号，它永远可以被重新拿到，弱持有它没有意义。
 
@@ -130,7 +130,7 @@ try {
 
 ## WeakSet：只标记成员身份
 
-`WeakSet` (弱集合)按身份弱持有对象或非注册 `Symbol`，只有 `add`、`has`、`delete`，没有遍历和 `size`。它适合标记“别处拥有的这个对象已经处理过”：
+若要统计、列出处理过的行，普通 `Set` 合适，但只要集合和条目还在，它就会一直持有记录。只检查“别处拥有的这个对象是否处理过”时，`WeakSet` (弱集合)保留按身份判定，对象或非注册 `Symbol` 不再被其他代码持有时可以被回收。它提供 `add`、`has` 和 `delete`，省去了遍历和 `size`。
 
 ```javascript
 const processedRows = new WeakSet();
@@ -150,7 +150,7 @@ console.log(processedRows.has(retry)); // false：仍按对象身份区分
 
 ## WeakRef.deref 拿到的目标能活多久？
 
-`WeakMap` 和 `WeakSet` 只能拿已有的键去查。`WeakRef` (弱引用)直接持有一个对目标的弱引用，目标可以是对象或非注册 `Symbol`。`deref()` 在目标还存活时返回它，否则返回 `undefined`。
+`WeakMap` 和 `WeakSet` 只能拿已有的键去查。如果手上只有业务标识，却需要按标识顺手复用内存里的行对象，可以用 `Map` 保存行。只要条目没删，行就会一直被保留。若未命中时本来就可以重新加载或重建，把条目的值换成 `WeakRef` (弱引用)可以让目标自然回收。目标可以是对象或非注册 `Symbol`，调用方要处理 `deref()` 返回 `undefined` 的情况。必须保留的数据仍应由所有者显式持有和清理。
 
 返回了目标以后，它还能保证存活多久？规范维护一张临时保活列表（kept objects）：构造 `WeakRef` 时和 `deref()` 返回目标时，都把目标加进这张列表。浏览器在微任务检查点结束时清空它，而不是一遇到 `await` 就清空。因此可以依赖的窗口是：**当前这段同步执行期间，目标不会被回收**。宿主也许保留得更久，但代码不能依赖。
 
@@ -188,7 +188,7 @@ readAfterRefresh(makePendingRowRef()).then(id => {
 
 ## FinalizationRegistry 能承诺什么？
 
-`FinalizationRegistry` (最终化注册表)让程序在目标被回收之后**可能**收到一次回调。`register(target, heldValue, token)` 的三个参数受到不同的对待：
+能在关闭报表时找到并删除缓存条目，就直接清理。如果用 `WeakRef` 做可重建的缓存，可以在发现 `deref()` 为 `undefined` 时删除失效条目。但之后从未再访问的标识仍可能留在索引里。`FinalizationRegistry` (最终化注册表)让程序在目标被回收之后**可能**收到一次回调，可用来补做这类清理。正常的删除路径仍要保留。`register(target, heldValue, token)` 的三个参数受到不同的对待：
 
 | 参数 | 注册表怎样持有 | 作用 |
 | --- | --- | --- |
@@ -243,6 +243,7 @@ console.log(registry.unregister(unregisterToken)); // true：取消了这条注�
 > - **监听器列表与移除**（“报表关闭后，谁还保留着 r-104”）：WHATWG DOM Living Standard §2.7 [EventTarget](https://dom.spec.whatwg.org/#interface-eventtarget)：回调加入 event listener list，`removeEventListener` 按 type / callback / capture 移除。核验于 2026-11-12。
 > - **堆快照方法**（“怎样用堆快照找到保留者”）：Chrome DevTools [Record heap snapshots](https://developer.chrome.com/docs/devtools/memory-problems/heap-snapshots) 的 Take a snapshot（取快照前执行 GC）、Comparison view、Retainers；[Memory terminology](https://developer.chrome.com/docs/devtools/memory-problems/get-started)（控制台与断点会保留对象，建议清空后再取快照）。访问于 2026-11-12。Node.js v26.13.1 [`v8.writeHeapSnapshot()`](https://nodejs.org/api/v8.html#v8writeheapsnapshotfilenameoptions)：同步阻塞、约两倍堆内存开销，读取于 2026-11-12。
 > - **WeakMap / WeakSet 的弱键关系、无枚举、弱键资格**（“WeakMap”“哪些值能作弱键”“WeakSet”）：ECMAScript 2026 §24.3–24.4 [Keyed Collections](https://tc39.es/ecma262/2026/multipage/keyed-collections.html)、[`CanBeHeldWeakly`](https://tc39.es/ecma262/2026/multipage/executable-code-and-execution-contexts.html#sec-canbeheldweakly)；非注册 Symbol 的资格在 [ECMAScript 2023 §9.14](https://tc39.es/ecma262/2023/multipage/executable-code-and-execution-contexts.html#sec-canbeheldweakly) 已纳入。`Symbol()` 每次构造新身份、`Symbol.for` 查共享注册表：ECMAScript 2026 §20.4.1.1、§20.4.2.2 [Symbol](https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-symbol.for)。
+> - 保持 `Symbol` 作为身份令牌的用法，同时允许其参与弱引用关系，见 [TC39 Symbols as WeakMap keys 提案](https://github.com/tc39/proposal-symbols-as-weakmap-keys)。
 > - **WeakRef 与临时保活列表**（“WeakRef.deref 拿到的目标能活多久”）：ECMAScript 2026 §26.1.1.1 [WeakRef target](https://tc39.es/ecma262/2026/multipage/managing-memory.html#sec-weak-ref-target)、§26.1.3.2 [`deref`](https://tc39.es/ecma262/2026/multipage/managing-memory.html#sec-weak-ref.prototype.deref)、§9.10 [`ClearKeptObjects`](https://tc39.es/ecma262/2026/multipage/executable-code-and-execution-contexts.html#sec-clearkeptobjects)、§9.11 [`AddToKeptObjects`](https://tc39.es/ecma262/2026/multipage/executable-code-and-execution-contexts.html#sec-addtokeptobjects)；浏览器在微任务检查点末清空 kept objects：WHATWG HTML §8.1.7.3 [perform a microtask checkpoint](https://html.spec.whatwg.org/multipage/webappapis.html#perform-a-microtask-checkpoint)，核验于 2026-11-12。
 > - **FinalizationRegistry 的参数与取消**（“FinalizationRegistry 能承诺什么”）：ECMAScript 2026 §26.2.3.2–3 [register / unregister](https://tc39.es/ecma262/2026/multipage/managing-memory.html#sec-finalization-registry.prototype.register)、§9.12 [`CleanupFinalizationRegistry`](https://tc39.es/ecma262/2026/multipage/executable-code-and-execution-contexts.html#sec-cleanup-finalization-registry)。
 > - **本地重放**：原稿在 Node.js v26.13.0 / V8 14.6.202.34-node.40（2026-11-12）运行弱键资格、同值 `heldValue` 异常和跨 `await` 局部强引用示例；本章示例在 Node.js v26.13.1 上重新运行，输出一致。这些运行不触发 GC，也不推断最终化时序。

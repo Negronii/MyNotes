@@ -37,7 +37,7 @@ sleep(100).then(() => console.log(Date.now() - start)); // 约 100 ms 或更久
 
 ## 超时包装只停止等待
 
-下面的 `timeLimit` 让一次调用与计时器竞速，先结束的一方决定调用方看到的结果：
+直接 `await` 请求，会等它完成或失败，应用没有给这次等待设定上限。可以让原工作与计时器竞速，用先结算的一方决定调用方看到的结果。下面的 `timeLimit` 保留原调用的参数和接收者，给等待加一个时间预算。
 
 ~~~javascript
 function timeLimit(fn, millis) {
@@ -72,7 +72,7 @@ function timeLimit(fn, millis) {
 > - 函数同步抛错时，拒绝立刻传播，计时器被清除，不必等满预算。
 > - 函数同步占用 80 ms，再返回一个已履行的 Promise。80 ms 里计时器无法抢占 JavaScript；同步代码让出后，`work` 的处理器是微任务，先于已到期的计时器任务运行，所以这次调用成功。50 ms 不是硬实时截止线。
 
-要让超时真正停止支持取消的工作，超时触发时应调用控制器的 `abort()`，或者直接把 DOM 标准提供的 `AbortSignal.timeout(ms)` 交给 Fetch：它到时自动中止，`reason` 是名为 `TimeoutError` 的 `DOMException`。
+如果超时后还要停止 Fetch，可以设一个计时器，到期调用 `controller.abort()`，请求先结束则清理计时器。只需要超时信号时，可直接把 `AbortSignal.timeout(50)` 传给 Fetch，超时原因是名为 `TimeoutError` 的 `DOMException`。这里的 50 ms 按活动时间计，例如文档进入往返缓存时会暂停计时。需要主动中止或指定中止原因时，仍应保留自己的控制器。
 
 > [!info] TypeScript 的 this 参数不改变运行时调用
 > 可以用显式 this 参数写出包装函数的调用类型；它在编译时擦除，不是实际传入的第一个参数。运行时仍要用普通 function 接住调用上下文，再用 `fn.apply(this, args)` 调用原函数。
@@ -144,7 +144,9 @@ function createPageTasks(reportId, sort) {
 
 ## 有界并发池：五页明细，同时最多两页
 
-本例要求同时进行的任务不超过两个。`2` 是案例给定的资源限制，不是通用最佳值。任务池 `runBounded(tasks, limit, options)` 接收一个同步 iterable，其中每项都是任务工厂；它最多同时运行 `limit` 个工厂调用，调用时传入 `{ signal, index }`。
+本例要求同时等待的任务不超过两个。可以每两项一批，等本批都结算再开下一批。按下文的合成时钟，若失败后仍要读后续页，第 2 页在 10 ms 就空出槽位，但分批要等第 1 页到 30 ms 才能启动耗时 20 ms 的第 3 页，最后到 50 ms。空槽即补位则在 10 ms 启动第 3 页，到 30 ms 等齐。若业务本就要等整批结果再决定下一批，分批更直接。
+
+任务池 `runBounded(tasks, limit, options)` 接收一个同步 iterable，其中每项都是任务工厂。它保留上限，改为逐个补位，因此要跟踪活动槽位、输入位置与停止条件。下文设 `limit = 2`，各工厂调用收到 `{ signal, index }`。
 
 调度过程如下：
 
@@ -382,7 +384,7 @@ for (const [index, result] of results.entries()) {
 
 ## 小例子：LazyMan 链式任务队列
 
-并发池管“同时最多几个”；有时需要的是“严格一个接一个”，且每项何时完成由任务自己说了算。报表页里没有自然的场景，所以换一个独立的合成例子 LazyMan：调用者一口气写完三条命令，希望之后依次看到吃水果、等待后醒来、吃面包。
+已经知道要先吃水果、等 10 ms 再吃面包，直接顺序调用，中间写 `await sleep(10)` 即可。下面换一个教学场景：调用者想在同一条表达式里登记三条命令，登记完再执行。LazyMan 因此改用串行队列，保留执行顺序，但每项必须在自己完成时通知队列继续。
 
 ~~~javascript
 new LazyMan("Ada").eat("fruit").sleep(10).eat("bread");

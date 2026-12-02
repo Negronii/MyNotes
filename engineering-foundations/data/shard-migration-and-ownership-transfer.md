@@ -2,7 +2,9 @@
 
 上一章的容量算例决定把 `acct-17` 从节点 B 搬到新节点 D。搬迁期间 B 和 D 都存着这个账户的数据，难点是任何时刻都只能有一个库接受它的业务写入：两个库同时开放，同一个幂等键可能在两边各生效一次，两边的数据从此分叉。本章给出一套教学用的搬迁协议，说明每一步保证什么、出错时能不能退回旧库。
 
-它用的是[栅栏原理](../services/job-claims-leases-and-fencing.md)：给写权限一个只增不减的代次，并在**提交处**检查代次，旧代次的写入就无法生效。原理的权威说明在主线四的任务领取章；这里只讲分片搬迁特有的部分——数据怎样无缝追平、源端怎样冻结、目录怎样切换、何时可以回退。
+能接受维护窗口时，可以先停掉账户的写入并排空在途事务，完整复制并核验后让 D 接手。这样只需复制一份静止的数据。若单次复制就可能用掉整个停写预算，可以在 B 仍接受写入时先复制，最后只为排空、追平末尾变更和切换留出停写窗口；代价是维护一条变更流，并证明切换时 D 已包含 B 的全部提交。
+
+即使目录已切到 D，旧路由缓存和在途请求也可能把写入送回 B，因此两个库都要在提交处校验[写权限的代次栅栏](../services/job-claims-leases-and-fencing.md#栅栏：怎样挡住醒来的旧%20worker？)。
 
 ## 搬迁的四步与两个要分开的问题
 
@@ -113,7 +115,7 @@ consistent snapshot (一致快照) S 包含源端截至 S 的一致数据；从�
 追平的日志位置里可能夹着别的账户的事件，但这次只应用 `acct-17` 的数据。这要求应用的事务以账户为边界：若一笔源事务原子地改了多个账户，协议把它拆开应用后，那笔事务的原子性就丢了，需要重新设计事务边界或改用能保留原子性的协调方案。
 
 > [!info] 实例：PostgreSQL 18 的逻辑解码（核对于 2026-11-13）
-> logical decoding (逻辑解码) 的复制槽可以导出一个与变更流衔接的一致快照；日志位置用 LSN (log sequence number，日志序列号) 表示，是 WAL 中的位置。槽会保留后续所需的 WAL，但崩溃重启后可能重发变更，消费者要自己去重。UPDATE 与 DELETE 能否带出旧行的列，取决于表的 replica identity (复制标识) 设置。这些只是快照与日志衔接的一种实现；账户目录、账户过滤和代次栅栏不是 PostgreSQL 自带的迁移功能。
+> 若先导出快照、再独立启动捕获，两步之间的提交可能两边都没记录。除了停写后取得一致起点，也可以用 PostgreSQL 18 的 logical decoding (逻辑解码)，通过流复制接口创建逻辑复制槽时导出配套快照。变更位置用 LSN (log sequence number，日志序列号) 表示。复制槽要保留仍需的预写日志，崩溃重启后也可能重发。UPDATE 和 DELETE 带出哪些旧行列，取决于 replica identity (复制标识)。
 
 ## 冻结源端：同一行上的兼容锁与冲突锁
 
@@ -192,7 +194,7 @@ B/7 在第 3 步之前已经冻结，所以切换前后会有一小段时间**�
 ![目录切换与目标开门分开提交；安全回退取决于目标是否已有业务提交](resources/i7-owner-cutover-rollback.svg)
 
 > [!info] 实例：Vitess 24.0 的重分片流程（核对于 2026-11-13）
-> Vitess 的稳定文档把重分片拆成创建工作流、监控、用 VDiff 核对数据、`SwitchTraffic` 切流和完成清理，也支持反向切流。产品可能接管复制、路由、写缓冲或验证中的不同部分；本章的所有权行、CAS 条件和零提交回退规则是教学协议，不是 Vitess 的同名 API。采用产品流程时，仍要按版本确认每一步实际保证的状态。
+> 手工重分片要自行跟踪复制、核对数据并修改路由。Vitess 24.0 把这些步骤放进工作流，提供 VDiff 核对数据。旧流程要分别切读和写，`SwitchTraffic` 可以按 tablet（数据库实例）的角色切换，也可以一次切换全部流量。操作者仍要确认复制进度和回退条件。本章的所有权行、CAS 条件和零提交回退规则属于教学协议。
 
 ## 单写者搬迁是栅栏原理的一个实例
 
@@ -202,5 +204,5 @@ B/7 在第 3 步之前已经冻结，所以切换前后会有一小段时间**�
 > - 快照与逻辑复制流衔接、复制槽保留 WAL 并可能在崩溃后重发、消费者去重：[PostgreSQL 18, Logical Decoding Concepts](https://www.postgresql.org/docs/18/logicaldecoding-explanation.html)，§47.2；UPDATE/DELETE 旧行列取决于 replica identity：[Logical Decoding](https://www.postgresql.org/docs/18/logicaldecoding.html)，§47 开篇；LSN 与 WAL 位置：[WAL Internals](https://www.postgresql.org/docs/18/wal-internals.html)，§28.6；复制进度跟踪：[Replication Progress Tracking](https://www.postgresql.org/docs/18/replication-origins.html)，§48。核对于 2026-11-13。
 > - 事务性逻辑消息 `pg_logical_emit_message(true, …)`：[System Administration Functions](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-REPLICATION)，§9.28.6；`pgoutput` 需启用 `messages` 选项才输出这类消息：[Logical Streaming Replication Protocol](https://www.postgresql.org/docs/18/protocol-logical-replication.html)，§54.5。核对于 2026-11-13。
 > - 行级锁阻塞冲突的更新直到持锁事务结束、`FOR SHARE` 与更新冲突：[PostgreSQL 18, Explicit Locking](https://www.postgresql.org/docs/18/explicit-locking.html)，§13.3.2；Read Committed 下等待后返回并重检更新后的行版本：[Transaction Isolation](https://www.postgresql.org/docs/18/transaction-iso.html)，§13.2.1。核对于 2026-11-13。
-> - Vitess 重分片、VDiff、切流与反向切流：[Vitess 24.0, Reshard](https://vitess.io/docs/24.0/reference/vreplication/reshard/)，核对于 2026-11-13。
+> - Vitess 重分片、VDiff、替换 `SwitchReads` / `SwitchWrites` 的 `SwitchTraffic` 及反向切流：[Vitess 24.0, Reshard](https://vitess.io/docs/24.0/reference/vreplication/reshard/)，“Workflow options”下的操作说明。
 > - 所有权表、状态转换、本地提交账本、目录 CAS 与回退规则是本章定义的教学协议，不是 PostgreSQL 或 Vitess 的功能；B/7、D/8、C8、K8、L、op-9 为本章合成标识。

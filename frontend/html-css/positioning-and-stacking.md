@@ -63,7 +63,7 @@
 
 ## 让未知尺寸的浮层居中
 
-弹窗要盖在页面上，不能留在流里，所以不能直接用[流内居中](./flex-and-grid-layout.md#对齐与流内居中)。两种做法都先让遮罩层用 `position: fixed; inset: 0` 铺满视口。设视口 `1120 × 700px`、弹窗 `320 × 160px`，视口中心在 `(560, 350)`，弹窗左上角应在 `(560 − 160, 350 − 80) = (400, 270)`。
+尺寸固定时，可以先把弹窗左上角放在视口中心，再减去已知的半宽、半高。内容换行后高度会变，写死偏移就会偏心。这里仍让遮罩用 `position: fixed; inset: 0` 铺满视口，把居中交给 Grid 对齐或元素自身的百分比位移。只有无需覆盖页面的内容才留在原位置[流内居中](./flex-and-grid-layout.md#对齐与流内居中)。设视口 `1120 × 700px`、弹窗 `320 × 160px`，视口中心在 `(560, 350)`，弹窗左上角应在 `(560 − 160, 350 − 80) = (400, 270)`。
 
 **遮罩法：** 遮罩本身是 Grid 容器，弹窗作为普通网格项目由对齐属性居中。
 
@@ -105,6 +105,8 @@
 两种做法都依赖遮罩铺满视口。若某个祖先为 `fixed` 后代建立了包含块（见上一节），遮罩就只铺满那个祖先。原生 `<dialog>` 用 `showModal()` 打开时进入 top layer，不受这个问题影响，见[z-index 为什么还在下面](#z-index%20为什么还在下面)。
 
 ## sticky 为什么没有贴住
+
+普通流里的工具条随报表滚走。若工具条应常驻整个页面，固定定位就够了。若只应在所属报表区出现，用 fixed 还要另留占位，并在区块滚走时解除。sticky 保留普通流的位置，由 CSS 把贴边限制在所属区块内。
 
 `sticky` 在要粘住的轴上至少需要一个非 `auto` 的偏移，例如 `top: 0`。它相对最近滚动容器的可视区域贴边，但不能移出自身包含块（通常是父元素）的范围。没贴住，通常是下面两个原因之一。
 
@@ -151,7 +153,7 @@
 > [!info] 常见的堆叠上下文创建条件
 > 定位盒配非 `auto` 的 `z-index`；`fixed` 或 `sticky`（即使 `z-index: auto`）；Flex/Grid 项目配非 `auto` 的 `z-index`；非 `none` 的 `transform`、`perspective` 或 `filter`；小于 `1` 的 `opacity`；`isolation: isolate`；`contain: layout` 或 `contain: paint`。`will-change` 只有在它指向的属性本来就会产生这些效果时，才提前建立包含块或堆叠上下文。这些条件不都会建立包含块：例如 `opacity` 只建堆叠上下文。
 
-以上比较都发生在普通文档内部。原生 `<dialog>` 调用 `showModal()` 后进入图顶部的 top layer (顶层)，显示的 popover 也进入 top layer。顶层内容不受祖先包含块和堆叠上下文影响，文档里任何 `z-index` 都盖不住它们。做模态弹窗时，这通常比和 `z-index` 较劲更可靠。
+若浮层只需覆盖同一张卡片，调整所属堆叠上下文即可。若要盖过整个页面，把浮层挪到文档根部可以避开局部上下文，却还要集中协调各浮层的层级和交互。原生 `<dialog>` 调用 `showModal()` 和显示 popover 都会进入图顶部的 top layer (顶层)，绕开祖先裁切与堆叠限制，浏览器按顶层顺序绘制。模态对话框会限制背景交互。仍要让页面可操作的浮层可以用非模态 popover。应用仍需决定浮层何时打开、怎样命名和从哪里关闭。
 
 ## 排查位置与重叠问题先看哪一层
 
@@ -175,3 +177,4 @@
 > - **`transform`、`perspective`、`contain` 建立包含块与堆叠上下文**（“包含块”与堆叠条件 callout）：W3C CSS Transforms Module Level 1，Candidate Recommendation 2019-02-14，§3，<https://www.w3.org/TR/css-transforms-1/>；CSS Transforms Module Level 2，Working Draft 2021-11-09，§8，<https://www.w3.org/TR/css-transforms-2/>；CSS Containment Module Level 2，Working Draft 2022-09-17，§§3.2、3.4，<https://www.w3.org/TR/css-contain-2/>。
 > - **`filter`、`will-change`、`opacity`、`isolation`**（同上）：W3C Filter Effects Module Level 1，Working Draft 2018-12-18，§5，<https://www.w3.org/TR/filter-effects-1/>；CSS Will Change Module Level 1，Candidate Recommendation Draft 2022-05-05，§2，<https://www.w3.org/TR/css-will-change-1/>；CSS Color Module Level 4，Candidate Recommendation Draft 2026-11-03，§3.3，<https://www.w3.org/TR/css-color-4/>；Compositing and Blending Level 1，Candidate Recommendation Draft 2024-03-21，§3.4.2，<https://www.w3.org/TR/compositing-1/>。
 > - **`showModal()` 与 popover 进入 top layer**（“z-index 为什么还在下面”“让未知尺寸的浮层居中”）：WHATWG HTML Living Standard，更新于 2026-11-11，§4.11.4，<https://html.spec.whatwg.org/multipage/interactive-elements.html#dom-dialog-showmodal>；The popover attribute，<https://html.spec.whatwg.org/multipage/popover.html#the-popover-attribute>。
+> - 对话框的模态交互与 popover 的非模态交互见 [WHATWG HTML — Modal dialogs and inert subtrees](https://html.spec.whatwg.org/multipage/interaction.html#modal-dialogs-and-inert-subtrees) 和 [MDN — Popover API](https://developer.mozilla.org/en-US/docs/Web/API/Popover_API)。

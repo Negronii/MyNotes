@@ -1,6 +1,6 @@
 # LangGraph 能恢复什么，又不替应用记住什么？
 
-前几章用运行表、操作账本和队列实现了退款运行的恢复。很多团队会改用 LangGraph 这样的有状态图框架来编排同样的流程。本章以 LangGraph Python 为实例回答：它的检查点和中断能恢复哪些东西，哪些仍然必须由应用的运行记录和操作账本负责。案例仍是[一次 AI 运行断线或崩溃后，凭什么恢复](run-identity-and-authoritative-state.md)中的退款 `R-204`。文档核对基于 LangGraph Python `1.2.20`，下面的代码实际运行于 LangGraph `1.2.19`、Python `3.11.13`。
+固定的[退款流程](run-identity-and-authoritative-state.md#退款助手的一笔退款停在了哪里？)可按运行记录恢复。若多个分支分别等待输入，只存“等待中”就分不清该向客户确认金额，还是问退哪件商品。LangGraph Python 把编排写成图，用检查点保存图状态和恢复位置。应用要维护图、线程和持久化后端，仍由自己的账本核验授权和退款结果。文档对照 LangGraph Python `1.2.20`，示例实跑环境为 `1.2.19`、Python `3.11.13`。
 
 ## 图状态、检查点和 `thread_id` 各管什么？
 
@@ -14,9 +14,11 @@ LangGraph 把运行过程表示成一张有状态的节点图。三个概念要�
 
 ## `interrupt()` 恢复时为什么会重跑节点？
 
-`interrupt()` 让图在某个节点里暂停，等外部输入（本例是客户确认）；之后用 `Command(resume=...)` 恢复。恢复时，LangGraph 从**该节点的开头**重新执行，而不是从 `interrupt()` 那一行接着往下。所以，写在 `interrupt()` 之前的副作用会在恢复时再执行一次。LangGraph 文档因此要求：中断之前调用的副作用必须是幂等的。
+固定的审批可[凭待审方案恢复](accepting-queuing-and-claiming-runs.md#一步做完后，先写检查点还是先确认消息？)。图中多处都可能等待用户时，`interrupt()` 保存当前进度并返回待答内容。收到答复后，应用核对它对应的方案，用原 `thread_id` 和 `Command(resume=...)` 继续。
 
-本例的做法是把远端写入放进确认节点之后的单独节点。这样确认节点重跑时不会再发退款请求。但这只避开了一个窗口，没有消除另一个：提供方已经创建退款、写入节点却在返回之前崩溃时，检查点里没有回执，恢复后写入节点会再执行一次。能否不产生第二笔退款，取决于接收方是否兑现“同键同参返回同一结果”的契约，这正是[退款请求超时后，怎样查清结果而不重复扣款](external-writes-and-reconciliation.md)中重放前提的第一条。框架没有提供 exactly-once (恰好一次)保证。
+恢复时，LangGraph 从**该节点的开头**重新执行，所以放在 `interrupt()` 前的代码也会再跑。框架文档要求这些代码若产生副作用，必须可幂等执行。
+
+本例把远端写入放在确认之后的单独节点，避免确认节点重跑时发退款。若支付方创建了退款、写入节点却在记录回执前崩溃，恢复时还会重新执行写入节点。接收方的去重契约才能让这两次调用指向同一笔退款，真实系统须核对[同键重放的全部前提](external-writes-and-reconciliation.md#同键重放要满足哪些前提？)。
 
 ## 用一段可运行代码看边界
 
@@ -149,7 +151,7 @@ LangGraph 把运行过程表示成一张有状态的节点图。三个概念要�
 
 ## middleware、`StateGraph` 和 Deep Agents 不在同一层
 
-LangChain 生态里有三个容易混用的名字，它们属于不同的包和层次：
+已有模型—工具循环只需加日志或重试时，middleware (中间件)就够了。应用需要自定义等待点与分支时，可以使用显式图。框架和通用执行层怎样分工，见[固定图、单主循环和 harness 可以分层共存](../actions/multi-stage-orchestration.md#固定图、单主循环和%20harness%20可以分层共存)。
 
 | 名字 | 所在包与入口 | 它是什么 | 什么时候选 |
 |---|---|---|---|
@@ -167,6 +169,6 @@ LangGraph 的检查点能恢复图状态和已完成的步骤，`interrupt()` �
 >
 > - **图状态与 reducer**（“图状态、检查点和 `thread_id` 各管什么”）。LangGraph，[Define and update state](https://docs.langchain.com/oss/python/langgraph/graph-api-state)，“State”“Reducers”；对照 LangGraph Python [1.2.20](https://pypi.org/project/langgraph/1.2.20/) 文档核对。
 > - **中断恢复时节点从头重跑、中断前的副作用须幂等**（“`interrupt()` 恢复时为什么会重跑节点”）。LangGraph，[Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts)，“Rules of interrupts”“Side effects called before interrupt must be idempotent”。
-> - **checkpointer 与 store、内存 saver 的限制**（“示例没有替你做什么”）。LangGraph，[Persistence](https://docs.langchain.com/oss/python/langgraph/persistence)，“Checkpointer vs. store”及内存实现说明。
-> - **可运行示例的环境**（“用一段可运行代码看边界”）。原稿示例在 LangGraph 1.2.20、Python 3.11.13 上运行；本章改写为退款案例后，在 LangGraph 1.2.19、Python 3.11.13 上实跑，输出如上。模拟提供方的去重契约与应用账本是本文明确声明的假设。
+> - **按线程保存节点进度、故障续接与持久化后端**（章首、“图状态、检查点和 `thread_id` 各管什么？”和“示例没有替你做什么？”）。LangGraph，[Checkpointers](https://docs.langchain.com/oss/python/langgraph/checkpointers)，“Why use checkpointers”“Fault tolerance”与后端说明，以及 [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) 对 checkpointer 和 store 的分工。
+> - **可运行示例的环境**（“用一段可运行代码看边界”）。LangGraph 1.2.19、Python 3.11.13。模拟提供方按同键同参返回原退款 ID，应用账本和检查点保存在同一个进程中。
 > - **middleware 与 Deep Agents 的层次与入口所属包**（“middleware、`StateGraph` 和 Deep Agents 不在同一层”）。LangChain，[Middleware overview](https://docs.langchain.com/oss/python/langchain/middleware/overview)，“Agent loop”“Use middleware inside a LangGraph workflow”；Deep Agents，[Overview](https://docs.langchain.com/oss/python/deepagents/overview) 与 [Quickstart](https://docs.langchain.com/oss/python/deepagents/quickstart)，截至 2026-11-09 核对。

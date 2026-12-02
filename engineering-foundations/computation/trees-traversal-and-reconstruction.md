@@ -20,7 +20,7 @@ depth-first search (DFS，深度优先搜索) 沿一个分支走到底再回头�
 
 ## 用显式栈取 BST 中第 k 小
 
-BST 的中序就是从小到大，所以第 k 小就是中序第 k 个节点。用显式栈做中序：先把从当前节点出发的整条左链压栈，弹出栈顶即下一个最小值，再转到它的右子树重复。
+BST 的中序就是从小到大。若还需要完整有序列表，可以把每个节点收集到数组，再取第 k 项。只取一次且 k 很小时，收集整个数组会扫描很多用不到的节点。下面保留中序访问顺序，改为由显式栈记录尚未访问的祖先，弹出第 k 个节点就结束。每次先把从当前节点出发的整条左链压栈，弹出栈顶即下一个最小值，再转到它的右子树重复。
 
 ```javascript
 function kthSmallest(root, k) {
@@ -58,7 +58,7 @@ function kthSmallest(root, k) {
 
 ## 遍历一般树：递归、显式栈与 head 下标 BFS
 
-DOM (Document Object Model，文档对象模型) 这类一般树每个节点有任意多个孩子。下面三个函数都接收一个 `childrenOf(node)`，它返回该节点孩子的**一份数组快照**：对分类树是 `n => [...n.children]`，对 DOM 是 `n => Array.from(n.childNodes)`。
+DOM (Document Object Model，文档对象模型) 这类一般树每个节点有任意多个孩子。遍历时若只读，可以直接迭代子节点。若回调删掉当前访问的子节点，live `childNodes` 的下一个元素会移到当前下标，按下标前进可能跳过它。下面三个函数都接收 `childrenOf(node)`，在开始遍历这一组孩子前复制一份数组，固定本轮的访问顺序。代价是每组都要分配空间。分类树用 `n => [...n.children]`，DOM 用 `n => Array.from(n.childNodes)`。
 
 ```javascript
 function dfs(root, visit, childrenOf) {
@@ -107,7 +107,7 @@ function bfs(root, visit, childrenOf) {
 
 本例的输入契约：每行是普通数据记录；`id` 是互不重复的正安全整数（0 留作根标记）；恰好一行 `parentId = 0`；其余行的父 ID 都必须存在。
 
-转换分两趟，因为读到子行时父行可能还没出现：
+若保证父行先到，一趟就可以边建索引边挂接。这里收入行先于根出现，当场挂接会找不到父节点。每接一个孩子就回原表扫描找父节点，可以支持乱序，但 n 行可能扫出 O(n²) 的总成本。下面保留输入的父 ID 和同父兄弟顺序，额外存一张索引，把转换分成两趟：
 
 1. **建索引。** 为每行建一个浅拷贝节点，带空的 `children`，按 `id` 放进 `Map`；遇到重复 ID 就报错。
 2. **接父子。** 再按行序读一遍：`parentId = 0` 的是根；其余用 `Map.get(parentId)` 找到父节点，把节点引用追加到父的 `children`。找不到父节点、出现第二个根都报错。
@@ -188,7 +188,7 @@ function treeToArray(root) {
 
 ## 森林不变量：子节点列表表示要多查什么
 
-另一种常见表示把父子关系记在父节点上：`rootIds` 列出顶层节点及其顺序，`nodes` 按 ID 索引，每个节点的 `children` 只存孩子的 ID。页面编辑器的文档就是这样建模的，见[页面编辑器怎样建模文档、编辑会话和发布快照？](../practice/page-editor-data-model.md)。分类树写成这种形式是：
+若继续用 `parentId` 行，按父 ID 就能还原归属。需要频繁调整兄弟次序时，还要移动行或另存顺序字段。一种适合这类编辑的表示把顺序记在父节点上：`rootIds` 列出顶层节点及其顺序，`nodes` 按 ID 索引，每个节点的 `children` 只存孩子的 ID。页面编辑器还要在改动时核对各父节点的列表是否冲突，见[页面编辑器怎样建模文档、编辑会话和发布快照？](../practice/page-editor-data-model.md)。分类树写成这种形式是：
 
 ```javascript
 const doc = {
@@ -332,7 +332,7 @@ function validateForest(doc) {
 这些都是跨节点的整图约束，JSON Schema 这类逐节点的结构描述表达不了，需要应用代码检查；页面编辑器在每次提交命令和发布前调用的正是这组检查。
 
 > [!info] 实例：React Fiber 为什么把树节点链接起来（2026-11-11 核对）
-> React 内部的工作树不用 `children` 数组，而是每个 Fiber 节点用 `child` 指向第一个孩子、`sibling` 指向下一个兄弟、`return` 指向父节点。结构上仍是一棵树，只是同级孩子串成了链表。这样 reconciler (协调器) 处理完一个节点后，只要记住“下一个工作单元”是谁，就能暂停后再从这里继续，不必像递归 DFS 那样把进度留在调用栈里。
+> 小树可以用同步递归遍历，进度自然保存在调用栈上。若一次遍历太长，紧跟着的点击或输入就得等它返回。React 的 reconciler (协调器) 仍沿树安排访问，但把节点分成可单独推进的工作单元。以 React 19.2.0 源码为例，Fiber 节点用 `child` 指向第一个孩子、`sibling` 指向下一个兄弟、`return` 指向父节点。协调器显式保存下一个工作单元，可以放下当前执行栈，在之后继续。节点需要保存这些链接，调度器也可能需要放弃并重做部分渲染。
 >
 > 能暂停的只有 render 阶段，而且自 React 18 起只在使用 transition 等并发特性时才会让位给更紧急的更新；DOM 变更在 render 完成后的 commit 阶段一次性应用。Fiber 的字段布局是 React 的内部实现，应用代码应依赖公共 API。一次更新怎样走过 render 与 commit，见[React 怎样把一次用户操作变成界面更新？](../../frontend/ui-state/react-update-model.md)。
 
@@ -348,5 +348,5 @@ function validateForest(doc) {
 > - `Map`/`Set` 只要求平均次线性访问（各节成本）：[ECMAScript 2026, §24.1、§24.2](https://tc39.es/ecma262/2026/multipage/keyed-collections.html)；本章按首章的期望 O(1) 模型计。
 > - 防原型键（“三步检查”）：[ECMAScript 2026, `Object.hasOwn`](https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-object.hasown) 只判断自有属性。
 > - JSON Schema 的关键字作用于单个实例的结构（“两种表示的分工”）：[JSON Schema Draft 2020-12 Validation, §6](https://json-schema.org/draft/2020-12/json-schema-validation)，2026-11-12 核对。
-> - React 阶段与并发（“实例：React Fiber”）：[Render and Commit](https://react.dev/learn/render-and-commit)；[React v18.0](https://react.dev/blog/2022/03/29/react-v18)，2022-03-29，并发渲染只在使用并发特性时启用；Fiber 字段见 [ReactInternalTypes.js](https://github.com/facebook/react/blob/main/packages/react-reconciler/src/ReactInternalTypes.js)，2026-11-11 核对。
+> - React 阶段与并发（“实例：React Fiber”）：[Render and Commit](https://react.dev/learn/render-and-commit)；[React v18.0](https://react.dev/blog/2022/03/29/react-v18)，见 “What is Concurrent React?”；React 19.2.0 的 Fiber 字段与可让出的工作循环见 [ReactInternalTypes.js](https://github.com/facebook/react/blob/v19.2.0/packages/react-reconciler/src/ReactInternalTypes.js)、[ReactFiberWorkLoop.js](https://github.com/facebook/react/blob/v19.2.0/packages/react-reconciler/src/ReactFiberWorkLoop.js)。
 > - kth 栈表、分类树的三种遍历次序、四行还原与反向输出、断开环的报错、森林改坏表：本页代码在 Node.js v26.13.1 上运行复算。

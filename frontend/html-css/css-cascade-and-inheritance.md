@@ -50,6 +50,8 @@ flowchart TD
 
 报表页的表格只有两行，看不出计数差别，这里换一个独立的小表：`tbody` 里有一行组标题，加上数据 A、B、C 三行。
 
+数据行连续时，`:nth-child(even)` 就能交替着色。中途插入一行组标题，后面的数据行就会错一位。加上 `of .data-row`，仍按兄弟顺序着色，但只给带这个类的数据行计数。
+
 ~~~html
 <table>
 <tbody>
@@ -179,7 +181,7 @@ CSS Cascading Level 6 在第 5、6 步之间又加了一步：作用域接近度
 
 ## 用 @layer 让层序代替权重竞赛
 
-上一节的例子说明，靠提高权重来覆盖，会让后来的规则越写越重。cascade layer 把 reset、第三方组件、业务组件和工具类分到不同的层，由层顺序而不是权重决定胜负。层叠的第 4 步排在权重之前，所以在不同层之间，权重再高也没用。
+自己维护的一组低权重选择器，可以靠声明顺序调好优先级。如果第三方组件用 ID 写了颜色，后加载一个普通工具类还是盖不住。提高工具类的权重，又会把它留给下一条更重的覆盖规则。cascade layer 把 reset、组件和工具类的优先级定在层之间，层内仍按选择器权重和声明顺序比较。迁移时要把应受控制的样式都放入层，尤其要检查未分层声明和 `!important`。
 
 层的比较规则：
 
@@ -218,7 +220,7 @@ CSS Cascading Level 6 在第 5、6 步之间又加了一步：作用域接近度
 
 ### revert-layer 回滚到哪里
 
-后三段演示 `revert-layer`。它不是“改用上一条规则”。它让浏览器重新计算这个属性，仿佛**当前层的声明，以及优先级排序中位于当前层“普通级位置”和“重要级位置”之间的所有声明**都不存在。
+工具层若只是有意改用某个固定颜色，直接声明即可。若一个变体希望关闭工具层的颜色覆盖、恢复组件当前颜色，照抄具体色值会在组件主题更新后变旧。后三段演示 `revert-layer`，它让浏览器重新计算这个属性，仿佛**当前层的声明，以及优先级排序中位于当前层“普通级位置”和“重要级位置”之间的所有声明**都不存在。
 
 下图把第 1 步的来源与重要性和第 4 步的层序合成一条完整的梯子，标出本例每条 `color` 声明所在的位置，再用括号画出后三段的 `revert-layer` 各自略去哪一段区间、露出哪个值：
 
@@ -229,6 +231,8 @@ CSS Cascading Level 6 在第 5、6 步之间又加了一步：作用域接近度
 - **第四段**：区间相同，但没有 `.has-reset`，作者来源里已经没有可用的声明，于是退回前一来源：先看用户样式，没有用户样式就露出浏览器默认颜色。
 
 ## @scope 让更近的作用域胜出
+
+可以把作用范围写进每条后代选择器，例如 `#report-42 .status`。单个容器这样写很清楚。再为里面的 `.status-group` 写一条规则时，外层的 ID 会把权重抬高，里面的状态即使离得更近也未必能覆盖。若希望范围与权重分别控制，可以把外层限定移到作用域根，里面继续写原来的目标选择器。要靠“谁更近”决定颜色，两条规则仍须先在层和权重上持平。
 
 `@scope (根选择器) { … }` 把内部规则限定在根元素的子树里。CSS Cascading Level 6 为它在层叠里加了一步 scope proximity (作用域接近度)，位置在选择器权重之后、声明顺序之前：权重持平时，作用域根到目标元素之间隔的代数或兄弟数（跳数）少的规则胜出；没有作用域根的规则视为隔了无限跳。
 
@@ -350,6 +354,7 @@ shorthand property (简写属性) 展开成一组 longhand (长属性) 声明，
 > [!info]- 来源
 > - 声明过滤、来源与重要性的八级顺序、非 CSS 表现提示的来源（§6.5）、封装上下文、元素附加样式、层排序、声明顺序，以及 `revert` / `revert-layer` 的回滚范围（“current cascade layer—or between its normal and important levels”）：W3C CSS Cascading and Inheritance Level 5，§5–7.3.5，Candidate Recommendation Snapshot（2022-01-13），[CSS Cascade Level 5](https://www.w3.org/TR/css-cascade-5/)，检查于 2026-11-26。
 > - `@scope` 接近度位于权重之后、声明顺序之前，跳数含代际与兄弟，无作用域根视为无限跳，根选择器不计入内部规则权重：W3C CSS Cascading and Inheritance Level 6，§2.1、§2.5.1，Working Draft（2024-09-06），[CSS Cascade Level 6](https://www.w3.org/TR/css-cascade-6/)，检查于 2026-11-26。
+> - 用长后代选择器约束作用范围时的结构与权重耦合，以及作用域接近度见 [Chrome for Developers — How to use @scope to limit the reach of your selectors](https://developer.chrome.com/docs/css-ui/at-scope)。
 > - 结构伪类计数、`of S` 筛选、选择器权重与 `:is()`/`:not()`/`:has()`/`:where()` 的权重规则：W3C Selectors Level 4，§13.3–13.4、§15，Working Draft（2026-01-22），[Selectors Level 4](https://www.w3.org/TR/selectors-4/)，检查于 2026-11-11。
 > - `::before`、`::after` 的生成位置与被替换元素限制：W3C CSS Pseudo-Elements Level 4 §4.1，Working Draft（2025-06-27），[CSS Pseudo-Elements](https://www.w3.org/TR/css-pseudo-4/#generated-content)；`content: normal` 在这两个伪元素上计算为 `none`：W3C CSS Generated Content Level 3 §1，Working Draft（2025-12-04），[CSS Generated Content](https://www.w3.org/TR/css-content-3/)；`display: none` 不生成盒子：W3C CSS Display Level 3 §2.5，Candidate Recommendation Draft（2026-06-05），[CSS Display](https://www.w3.org/TR/css-display-3/#box-generation)，检查于 2026-11-12。
 > - 生成内容用于装饰的条件，以及旧失败技术 F87 已标为过时：W3C WAI WCAG 2.2 Technique C9（2026-01-12 更新）、[C9](https://www.w3.org/WAI/WCAG22/Techniques/css/C9)、[F87（Obsolete）](https://www.w3.org/WAI/WCAG22/Techniques/failures/F87)，检查于 2026-11-11。

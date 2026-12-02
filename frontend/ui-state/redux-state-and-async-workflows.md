@@ -20,7 +20,7 @@
 - **预览状态与结果** 进同一个 slice (状态切片)：工具栏和预览区共用，而且勾选一变，预览就要在同一次更新里作废。
 - **弹层开关** 这类只影响一个组件的值，留在组件本地。
 
-只有一个组件用的值留在组件里；两个相邻组件共享时，先考虑提升到最近的共同父组件。多个相距较远的部分共享、并且需要统一可追踪的更新时，再评估 Redux。若预览结果可以按选择集合缓存复用，查询缓存可能更合适；本例只保留“当前选择”的一份预览，所以用 slice 演示。
+只有相邻组件共用时，把状态提升给最近的共同父组件就够了。若行、工具栏、预览区各管一部分，例如选项已从一行变两行，旧预览还显示“1 行”，修正就要让两个更新入口协调。可以由共同父级的 reducer 一次改两份值。还需要多处订阅、跨区域派发和追踪先后顺序时，再把同一组更新规则交给 Redux。代价是要维护 store、action 与订阅。若预览结果本就按选择集合缓存复用，查询缓存可能更合适。本例只保留当前选择的一个预览槽。
 
 store 默认只在本次运行期间保存勾选；本例没有把勾选写进 URL，也没有持久化，刷新后就清空。
 
@@ -36,7 +36,7 @@ store 默认只在本次运行期间保存勾选；本例没有把勾选写进 U
 
 reducer 算出 `selectedIds=["r-103"]`，并在同一次计算里把旧预览清空；store 通知订阅者，各组件的 selector (选择器)重新检查：April 行的 selector 得到 `true`，工具栏读到新的数组引用。行 ID 不随排序改变，所以不要用数组下标代替它。
 
-Redux Toolkit 的 `createSlice` 把初始状态、reducers 和自动生成的 action creator 放在一起。reducer 里可以写 `push`、`splice` 这种看似原地修改的代码：Immer 把它们记录为对 draft (草稿副本)的修改，再产出新的不可变 state，并没有改动 store 已发布的对象。reducer 只计算状态，不能在里面发请求、启动计时器或取消请求。
+手写 reducer 时，可以复制 `selectedIds`、建立新预览对象，再返回新 state。少数平坦的更新这样很清楚。结构变深时，每层都得正确复制，漏一层就会改到订阅者正在读的旧对象。`createSlice` 保留不可变更新的约定，把复制交给 Immer，并把初始状态、reducers 和自动生成的 action creator 放在一起。`push`、`splice` 写在 Immer 提供的 draft (草稿副本)上才具有这个效果。reducer 仍只同步计算状态。
 
 ## 异步工作插在 dispatch 的路径上
 
@@ -46,7 +46,7 @@ thunk middleware 让 `dispatch` 能接受一个函数。这个函数（thunk）�
 
 DevTools 能看到所有派发过的 action 和 state，所以不要把凭证放进去，也不要把 `AbortController`、Promise 这类运行时对象存进 Redux state。
 
-`createAsyncThunk` 为常见的请求生命周期生成 action：正常启动时先派发 `pending`，再调用 payload creator (载荷函数)执行请求，完成后派发 `fulfilled` 或 `rejected`。slice 用 `extraReducers` 响应它们。这套生命周期是 `createAsyncThunk` 提供的，手写的普通 thunk 不会自动派发。若工作需要响应**后续**的 action 或状态变化，再评估 listener middleware；普通按钮触发的请求不必手写异步中间件。
+单个简单请求可以用手写 thunk，显式派发开始、成功和失败。多处都要处理生命周期和乱序时，每个 thunk 再分别生成请求 ID、带上各态信息，容易漏掉某条路径。`createAsyncThunk` 生成这些 action，正常启动先派发 `pending`，再调用 payload creator (载荷函数)执行请求，完成后派发 `fulfilled` 或 `rejected`。slice 仍要用 `extraReducers` 决定怎样更新和认领结果。自动生成的请求 ID 只给应用用来比较。若工作要响应**后续**的 action 或状态变化，再评估 listener middleware。
 
 ## 用 requestId 守住唯一的预览槽
 
@@ -98,7 +98,7 @@ flowchart TD
 
 ## 接进 React：类型化 Hook 与 selector 引用
 
-把 reducer 映射传给 `configureStore`，它组合出根 reducer；根状态类型和 dispatch 类型再从 store 推导。React-Redux 自 9.1.0 起提供 `.withTypes()`，让带类型的 Hook 复用这两个类型。应用根节点用 `<Provider store={store}>` 提供 store。`hooks.ts` 只导入 store 的**类型**，不产生反向的运行时依赖：
+把 reducer 映射传给 `configureStore`，它组合出根 reducer。根状态类型和 dispatch 类型再从 store 推导。可手写一对带类型的 Hook，避免每个 selector 单独标 `RootState`，或让默认 dispatch 的类型漏掉 thunk。React-Redux 自 9.1.0 起提供 `.withTypes()`，把这层类型绑定写在 Hook 上。运行时仍由 `<Provider store={store}>` 提供 store。旧版的手写类型化 Hook 也可继续使用。`hooks.ts` 只导入 store 的类型，避免运行时反向依赖：
 
 ~~~ts
 // app/store.ts

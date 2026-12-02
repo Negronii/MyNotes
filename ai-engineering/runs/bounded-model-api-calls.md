@@ -10,7 +10,7 @@
 
 ## 一次尝试要过哪几道边界？
 
-报表问题进入系统时，先记下 absolute deadline (绝对截止时间)`D`。`D` 用事件循环的 monotonic clock (单调时钟)表示，不会因为系统日历时间被校正而倒退。之后每个阶段能用的时间都是剩余量 `D - now`。
+客户端超时从调用 SDK 才开始计时。报表若先要跟索引争用队列和并发槽，等待已经发生，SDK 却还没开始计时。应用在入口就用事件循环的 monotonic clock (单调时钟)记下 absolute deadline (绝对截止时间) `D`，让各阶段共用剩余的 `D - now`。只关心单次直接调用的耗时时，可用客户端自己的超时设置。
 
 ![同步模型 API 从共享队列到配额、并发槽、发送前检查与 SDK 传输层](resources/model-api-attempt-boundaries.svg)
 
@@ -49,17 +49,17 @@
 
 ## 怎样让所有等待共用一个截止时间？
 
-在报表请求的入口创建 `D`，然后把这个绝对值沿着队列、额度等待、并发槽、连接池、网络调用、退避、解析和交付一路传下去，每个等待阶段只用剩余量 `D - loop.time()`；不能在出队或每次重试时重新加 30 秒，否则总等待会随重试次数增长。timeout 与 deadline 的区别和沿调用链传播的一般规则，见[写请求超时后，怎样查清结果并安全重试？](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#timeout%20和%20deadline%20各限定什么？)。
+报表总预算为 150 ms，若排队耗了 100 ms，出队后只剩 50 ms。再给 SDK 完整的 150 ms，单是排队加调用就可能用掉 250 ms。额度、并发槽、连接池、网络、退避和交付都按同一 `D` 计算剩余时间，见[timeout 和 deadline 各限定什么？](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#timeout%20和%20deadline%20各限定什么？)。
 
 SDK 自己的阶段超时是另一份契约。传输层通常分别限制建连（connect）、等待响应或请求体的下一个数据块（read/write）和从池中取连接（pool）。它们限制的是单个阶段，不是整项业务的等待；应用队列和退避更是在它们之外。所以 SDK 默认超时再大，也替代不了应用的 `D`。
 
-Python 3.11 可以用 `asyncio.timeout_at()` 按单调时钟的绝对时点限制当前任务中的等待。它不像 `asyncio.wait_for()` 那样为被等待的协程另包一个 Task；直接 `await` 也让外部取消与请求完成的边界更清楚。不过取消是协作式的：底层若接住取消去做清理，调用方仍可能在 `D` 之后才恢复执行。因此返回前还要再核对一次是否已超时，迟到的内容不能算按时交付。如果界面必须在 `D` 准时结束等待，外层等待方就要能在 `D` 独立返回，被追踪的工作方继续完成本地清理，并禁止迟到交付。
+Python 3.11 的 `asyncio.wait_for()` 接收相对时长，`asyncio.timeout_at(D)` 则用绝对时点约束当前 Task 中的一段操作。两种方式都依赖协作式取消，清理可能持续到 `D` 之后，交付前要再次核对时限。若界面必须在 `D` 停止等待，就让外层独立返回，由受追踪的后台任务清理并丢弃迟到结果。
 
 任何本地 timeout 都不能证明服务端已经停止。远端对账有自己的生命周期，不会延长这一次用户等待。
 
 ## 哪些错误值得重试？
 
-错误先分类，再决定恢复方式：
+临时限流的 HTTP 429 可以等一等再试。OpenAI 也可能用 429 表示余额耗尽，此时重试只会耗掉报表预算。应用先认清错误和端点的副作用，再决定要不要退避重试。
 
 | 错误类别 | 对本次调用的处理 |
 |---|---|
@@ -135,22 +135,22 @@ OpenAI Python SDK `v3.49.0`（2026-11-10 发布）的默认超时对象是 `http
 
 ### 离线向量任务何时改用 Batch？
 
-普通 Embeddings 是同步创建接口：`POST /v1/embeddings` 接收一个或多个输入并返回向量。合并输入能减少请求数，但不减少这些输入消耗的词元，仍要按目标模型的单条和整批输入上限切批。
+想尽快拿到 40 个手册块的向量时，可用同步的 `POST /v1/embeddings` 合批，减少请求数，仍须遵守单条和整批的词元上限。若同步任务占着在线报表也要用的本地槽，离线工作长时排队就需要另行调度。
 
-Batch API 适合 40 个可延后的索引输入。它的 JSONL 文件每行是一项端点请求，各带唯一的 `custom_id`；一行 Embeddings 请求可以含多个输入。提交后先保存返回的 `batch_id`，再查询作业状态；完成后用 `output_file_id` 下载成功结果，用 `error_file_id` 检查失败行。`custom_id` 属于一行请求，不会给行内每个输入单独分配身份：若请求行 `ci-part-a` 的输入依次是 `chunk-17`、`chunk-18`，返回 `response.body.data[].index=0` 的向量属于 `chunk-17`，`index=1` 属于 `chunk-18`；输出行的排列顺序不决定块的身份。
+Batch API 用异步作业处理同样的向量输入。应用要制作 JSON Lines (JSONL)文件，保存 `batch_id` 以查作业状态，再用 `output_file_id` 和 `error_file_id` 分别读取成功结果和失败记录。每行是一项请求，带本作业内唯一的 `custom_id`，用来配对可能乱序的结果。一行 Embeddings 请求仍可含多个输入。例如 `ci-part-a` 的输入依次是 `chunk-17`、`chunk-18`，该行返回的 `response.body.data[].index=0` 对应 `chunk-17`，`index=1` 对应 `chunk-18`。
 
-Batch 有独立于同步端点的速率池和待处理词元限制，官方完成窗口为 24 小时，所以它能吸收离线积压，却替不了一条短时限的报表回答。如果创建 Batch 的响应丢了，作业仍可能存在；没有 `batch_id` 就不能按 ID 查询或取消。应用可以在提交前保存上传的 `input_file_id` 与任务标记，把标记写进 Batch 的 `metadata`，之后列举作业按文件和标记对账。这些字段不是供应商承诺的唯一键或幂等键，暂时没找到也不证明没创建；确认之前不要盲目补交整个批次。取消要用 `batch_id` 调用取消端点，状态可能停在 `cancelling` 最多 10 分钟，等在途请求结束才变成 `cancelled`；已完成的行仍要从输出和错误文件核对。
+Batch 有独立于同步端点的速率池和待处理词元限制，当前完成窗口为 24 小时，过期时未完成的请求会取消。如果创建 Batch 的响应丢了，作业仍可能存在。应用可以事先保存上传的 `input_file_id`，把任务标记写进 Batch 的 `metadata`，之后按文件和标记列举作业对账。这些字段只提供查找线索，暂时查不到时应继续核实。取消要用 `batch_id` 调用取消端点，状态可能停在 `cancelling` 最多 10 分钟。已完成的行仍要从输出和错误文件核对。
 
 ### Responses 的读取、取消与续流
 
-只要已知 `response_id`，且该 Response 按项目设置仍被保留，就可以用读取端点查询，包括被保留的同步 Response；读取不要求 `background=true`。同步响应通过终止连接来取消；只有 `background=true` 的后台 Response 适用 `/v1/responses/{response_id}/cancel`，它在 `queued` 或 `in_progress` 时可继续轮询。用户等待到期时，若已知 ID，仍可只读查询状态；是否完成、是否计费要依据端点状态和计量资料核对。
+短时限的报表可以直接用同步响应。只要响应仍被保留，断线后就可凭 `response_id` 读取。若预计生成要几分钟，且需要独立于连接查询或取消，可以用 `background=true`。应用保存同一个 `response_id`，用它轮询状态或调用 `/v1/responses/{response_id}/cancel`，并自行管理用户等待时限。同步响应通过终止连接请求取消。
 
 后台 Responses 还提供断点续流，但创建时须同时设置 `background=true, stream=true`。文档提醒后台模式的首词元时延可能高于同步响应，轮询和续流也依赖项目的存储设置，response ID 不是永久保存的保证。创建流的 `response.created` 事件携带 `event.response.id`；应用持久化这个 ID，并逐步保存最后处理过的事件 `sequence_number`（keepalive 事件不推进游标）。断线后用 `stream=true&starting_after=<最后处理序号>` 继续读。交付层也要持久化自己已呈现到哪个事件，避免恢复时重复显示。普通同步响应没有这个续流契约。
 
 ## 可选：用假客户端复算应用尝试和截止边界
 
 > [!example]- 完整可运行的异步假客户端（CPython 3.11.13 实跑）
-> 代码只演示应用级的有限尝试、固定绝对截止、单次调用上限、迟到拒收和取消传播；没有实现真实 HTTP、队列、RPM/TPM 准入、连接池或 SDK 内部重试。单次传输超时时，它保守地返回 `OutcomeUnknown` 并停止，不实现按端点契约安全重放的分支。传输适配器要先把有效的 `Retry-After` 规范化成非负秒数，缺失或无效时传 `None`；代码不解析 HTTP 日期格式。
+> 假客户端演示应用级尝试上限、绝对截止、取消传播和迟到拒收，复算时用很短的退避并关闭抖动。单次传输超时会抛出 `OutcomeUnknown` 并停止。`Retry-After` 由适配器解析成非负秒数，缺失或无效时传 `None`。真实传输、准入和 SDK 重试取决于接入的客户端。
 >
 > ~~~python
 > import asyncio
@@ -430,3 +430,4 @@ Batch 有独立于同步端点的速率池和待处理词元限制，官方完�
 > - **Batch 创建响应丢失后的对账线索**（同上）。OpenAI，[Create Batch](https://developers.openai.com/api/reference/resources/batches/methods/create) 与 [List Batches](https://developers.openai.com/api/reference/resources/batches/methods/list)，核对于 2026-11-12；创建接受 `input_file_id` 与 `metadata`，列表返回这些字段。用它们匹配应用任务是本文的对账设计，不是 API 的去重承诺。
 > - **Responses 的读取、后台取消与续流**（“实例：Responses 的读取、取消与续流”）。OpenAI，[Background mode](https://developers.openai.com/api/docs/guides/background)、[Retrieve response](https://developers.openai.com/api/reference/resources/responses/methods/retrieve)、[Cancel response](https://developers.openai.com/api/reference/resources/responses/methods/cancel)、[Conversation state](https://developers.openai.com/api/docs/guides/conversation-state)，核对于 2026-11-12；读取已保留的 Response 不限后台模式，后台取消端点只适用于 `background=true`，`background=true, stream=true` 可按事件序号续流，keepalive 不推进游标，保留取决于项目存储设置。
 > - **`Retry-After` 字段**（“哪些错误值得重试”）。IETF，[RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3)，2022；定义服务端给出的最早等待时间。
+> - **阶段超时遗漏端到端开销、重试放大与退避**（“怎样让所有等待共用一个截止时间”“重试为什么只能由一处负责”）。AWS，[Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/)，“Timeouts”“Retries and backoff”“Jitter”。150ms 是本章的教学时限。

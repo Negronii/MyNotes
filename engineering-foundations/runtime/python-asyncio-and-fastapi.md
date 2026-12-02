@@ -91,17 +91,19 @@ Starlette 用 AnyIO 运行同步路由、同步依赖和它自己的部分内部
 在默认的 CPython 构建里，Global Interpreter Lock (全局解释器锁，GIL) 使多个普通 Python 线程通常不能同时执行 Python 字节码。所以把 CPU 密集的纯 Python 函数放进 `asyncio.to_thread()`，只是不再直接占住事件循环，通常得不到多核并行；这类工作更适合交给进程池或独立的 worker 进程。
 
 > [!info] 版本说明：free-threaded 构建
-> CPython 3.13 起提供可选的 free-threaded (自由线程) 构建，3.14 起进入正式支持阶段（PEP 779），但仍需单独选择，默认构建依然带 GIL。某些扩展模块可能在 free-threaded 构建里重新启用 GIL；实际收益和线程安全要按所用解释器和依赖逐一验证。本章示例使用默认构建的 CPython 3.11。
+> 默认构建要并行执行纯 Python 代码，可以把任务分给进程，但大对象要跨进程传输。CPython 3.13 起提供可选的 free-threaded (自由线程) 构建，3.14 起进入正式支持阶段（PEP 779）。它允许同一进程中的线程同时执行 Python 代码，改用它要检查依赖和共享可变状态。某些扩展可能重新启用 GIL，实际收益需要用目标负载验证。只是等待 I/O、依赖只支持默认构建，或需要独立故障边界时，仍可用已有的线程或进程方案。本章示例使用默认构建的 CPython 3.11。
 
 ## 怎样显式并发，会话怎样隔离？
 
-回到分页：`await fetch_page(...)` 写在循环里，仍是一页一页顺序读取，`await` 不会自动创建并发任务。要并发查询多个页面，必须显式创建子 Task：`asyncio.create_task()`，或 Python 3.11 引入的 TaskGroup (任务组) 的 `create_task()`。创建者负责收集结果、等待子任务结束；TaskGroup 会在退出 `async with` 块之前等待组内任务全部完成。不要留下无人管理的后台 Task。
+回到分页，`await fetch_page(...)` 写在循环里，仍是一页一页读取。下一页依赖上一页的游标时，只能按这个顺序推进。若已知几段独立范围，且有空闲连接，才可以并发发出查询，减少串行等待。
+
+可以用 `create_task()` 启动独立查询，也可以用 `asyncio.gather()` 一起等待。默认的 `gather()` 会向调用方传播第一处失败，其他任务却可能继续，用着调用方正准备释放的资源。Python 3.11 的 TaskGroup (任务组) 为同一份结果收集子任务。遇到非取消异常时，它取消剩余任务，等它们退出后才离开作用域。代价是组内任务的失败会联动。若业务要收集每项独立的成功或失败，可用 `gather(return_exceptions=True)`，逐项处理结果。
 
 并发的 Task 不能共用同一个 SQLAlchemy `AsyncSession`：会话不是并发安全的，每个 Task 要有自己的会话；请求和 worker 的每次 attempt 也应各自持有短生命周期的会话。会话借出连接的时长怎样决定连接池的容量，见[ORM 会话怎样借用连接，连接池为什么会耗尽？](../data/orm-sessions-and-connection-pools.md)。
 
 ## 吞掉 CancelledError 会怎样？
 
-客户端断开、超时或停机时，正在运行的 Task 会被取消。`Task.cancel()` 只是发出取消请求：事件循环在下一次调度这个 Task 时，向协程内部抛入 `CancelledError`。正确的处理方式是在 `finally` 里关闭游标、会话或临时文件，然后让 `CancelledError` 继续向外传播，使调用方按“已取消”处理。
+超时和停机逻辑可以请求取消 Task。客户端断开也可能带来取消，例如流响应的实现检测到断连并停止生成器时。`Task.cancel()` 请求事件循环在下一次调度时向协程抛入 `CancelledError`。在 `finally` 里关闭游标、会话或临时文件，再让异常继续传播，调用方就能据此按取消处理。
 
 如果捕获 `CancelledError` 后正常返回，取消就被吞掉了，后果是三处判断同时出错：
 
@@ -158,7 +160,7 @@ CPython 3.11.13 输出 `cleanup done, cancellation swallowed`、`timeout scope e
 
 ## yield 依赖应该何时释放资源？
 
-取消之外，资源还有“何时关闭”的问题。带 `yield` 的依赖适合把资源的打开和清理写在一起：`yield` 之前打开数据库会话或游标，`yield` 之后（通常在 `finally` 里）清理。清理时点由依赖的作用域决定：
+资源只在路由函数里用时，可以在函数内打开并在返回前关闭。如果路由返回的是 CSV 生成器，函数先返回，生成器仍要读游标，关闭得太早就会留下半份响应。带 `yield` 的依赖把打开和清理集中到一处，再按最后一个使用者决定清理时点。FastAPI 0.118.0 恢复了在正文发送后清理的默认行为，0.121.0 起也允许在函数返回后主动提前释放：
 
 - 默认 request scope (请求作用域)：FastAPI 调用路由前打开资源，在应用发送完响应正文后清理。“发送完”指 ASGI 的最后一个 `http.response.body` 事件（`more_body=False`）已经发出，不代表客户端已经收齐所有字节。
 - `Depends(scope="function")`（FastAPI 0.121.0 起支持）：function scope (函数作用域)，在路由函数返回之后、响应发送之前清理。
@@ -224,7 +226,7 @@ async def stream_rows(store: Annotated[Store, Depends(get_store)]):
 本主线接下来回到 Node 的导出流水线，看[流怎样把“慢下来”传回源头](stream-backpressure-and-partial-output.md)。对 Python 对象模型本身（名字绑定、生成器、`with`、描述符与 MRO）有疑问的读者，可以先读支线[Python 的名字、对象和属性按什么规则工作](python-object-model.md)。
 
 > [!info]- 来源
-> - `async def` 返回协程、Task 等待 Future 时挂起、事件循环一次运行一个 Task；TaskGroup：[Python 3.11, Coroutines and Tasks](https://docs.python.org/3.11/library/asyncio-task.html#coroutines)，§Coroutines、§Task Object、[§Task Groups](https://docs.python.org/3.11/library/asyncio-task.html#task-groups)，2026-11-12 核对；调度示例于 CPython 3.11.13 重放。
+> - `async def` 返回协程、Task 等待 Future 时挂起、事件循环一次运行一个 Task：[Python 3.11, Coroutines and Tasks](https://docs.python.org/3.11/library/asyncio-task.html#coroutines)，§Coroutines、§Task Object。对照 [Task Groups](https://docs.python.org/3.11/library/asyncio-task.html#task-groups) 与 [Running Tasks Concurrently](https://docs.python.org/3.11/library/asyncio-task.html#running-tasks-concurrently) 的失败和取消规则。原调度示例于 CPython 3.11.13 重放。
 > - `asyncio.timeout()` 通过取消当前 Task 实现，`asyncio.to_thread()` 在独立线程运行：[Python 3.11, Coroutines and Tasks, §Timeouts、§Running in Threads](https://docs.python.org/3.11/library/asyncio-task.html#timeouts)；已开始运行的 Future 不能被 `cancel()` 终止：[concurrent.futures, `Future.cancel()`](https://docs.python.org/3.11/library/concurrent.futures.html#concurrent.futures.Future.cancel)，2026-11-12 核对；阻塞超时分支与吞掉 `CancelledError` 的对照示例于 CPython 3.11.13 运行。
 > - `to_thread()` 使用默认线程执行器，CPU 工作可用进程池：[Python 3.11, Event Loop, Executing code in thread or process pools](https://docs.python.org/3.11/library/asyncio-eventloop.html#executing-code-in-thread-or-process-pools)，2026-11-12 核对。
 > - 不能强杀已运行线程，`threading.Event` 作停止信号：[Python 3.11, threading, Event objects](https://docs.python.org/3.11/library/threading.html#event-objects)；AnyIO 工作线程的 `from_thread.check_cancelled()`：[AnyIO, Working with threads, Reacting to cancellation in worker threads](https://anyio.readthedocs.io/en/stable/threads.html)，2026-11-12 核对。

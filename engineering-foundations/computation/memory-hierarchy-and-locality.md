@@ -116,12 +116,12 @@ uint64_t sum_events(struct event_node *head) {   /* 假设无环、尾节点 nex
 | 行遍历与列遍历 | C 按行优先存放二维数组，按最后一维顺序扫描地址连续；按列扫描是跨距读取，缓存利用率更低 |
 | false sharing (伪共享) | 多个核心访问同一缓存行、且至少一方写入时，彼此独立的字段也会引起一致性流量；纯并发读取不构成伪共享。Linux 的 `perf c2c` 可定位被争用的行，再对照结构布局 |
 | B-tree 与红黑树 | B-tree 的一页存放许多键，一次页读取排除大量候选；指针式红黑树逐节点追逐。以 PostgreSQL 为例，B-tree 叶页还用右兄弟链接支持有序范围扫描；数据库侧见[约束与索引章](../data/constraints-and-indexes.md) |
-| 扁平与节点式哈希表 | 扁平表（如 Abseil Swiss Tables）把元数据密集存放、分组探测；节点式表把值放在独立节点，较易保持元素地址稳定，但查找多一次间接访问 |
+| 扁平与节点式哈希表 | 节点式表把值放在独立节点，访问元素时要多读一次指针。当查找是瓶颈且调用方无需稳定的元素地址时，Abseil 的扁平 Swiss Table 将元素存入槽位，并用密集元数据成组筛选候选。节点式 Swiss Table 也能成组筛选，仍用间接访问保留地址稳定性。扩容时扁平表的元素地址会变 |
 | 无分支代码与可预测分支 | 去掉分支可能增加无效工作或数据依赖；分支预测稳定时，保留分支也可能更快 |
 
 ## 侵入式链表：把节点嵌进对象之后，生命周期由谁管？
 
-链表有时是对的选择。Linux 内核为此用了一种不同的链表写法，值得单独看它省掉了什么、又把哪些责任留给了调用者。
+要让同一个工作项同时进待处理队列和审计队列，可以为两种关系各分配一个指回工作项的包装节点。关系经常建立和撤销时，会反复分配这两个节点。Linux 内核的侵入式链表沿用双向链接，把两个钩子嵌进工作项，省去独立的包装节点。代价是对象要预留钩子，并由调用方保证对象的地址和生命周期。节点属于容器、关系很少变化时，直接由容器持有节点也容易管理。
 
 **钩子嵌在对象里。** `struct list_head` 只含 `next`、`prev` 两个指针。把它作为成员嵌进业务对象，通用链表代码只修改这些指针，不必为对象参加的每种关系另外分配一个包装节点。表头本身也是一个 `list_head`，充当环形双向链表的哨兵；空表时它的两个指针都指向自己。
 
@@ -153,7 +153,7 @@ struct work_item {
 - **“钩子自指”判断未入链，只在同一把锁下成立。** 初始化或 `list_del_init` 后钩子自指，入链后指向邻居，所以可以用 `list_empty(&item->ready_link)` 防止重复挂入；前提是所有插入和摘除都持同一把锁。它也回答不了“这个对象在哪张表里”。
 - **safe 迭代不等于并发安全。** `list_for_each_entry_safe` 预先保存下一个游标，让循环体可以删除当前项；它不防并发修改，也不保证保存的下一个节点在被别人释放后仍可访问。所有读写要由同一把合适的锁保护；mutex 可睡眠，不能用在中断上下文。
 - **链表不管对象的生命周期。** 释放对象前，要摘掉它所有仍挂着的钩子，并确认没有别的读者或引用者。只从 ready 摘下、仍在 audit 里的工作项不能释放；锁也不会替还在等锁的参数保活，需要调用者的所有权或引用计数。
-- **RCU 摘除后的钩子在宽限期内不能复用。** 读多写少时，RCU (read-copy-update，读-复制-更新) 让读者在 `rcu_read_lock()`/`rcu_read_unlock()` 之间用 `list_for_each_entry_rcu()` 遍历而不持写者的锁，写者之间仍须串行，读者可能短暂看到刚删除的项。`list_del_rcu()` 摘除后保留 `next` 供在途读者继续前进（`prev` 被标为 poison），所以不能立刻 `INIT_LIST_HEAD`、重新插入或释放；要等 `synchronize_rcu()` 返回，或 `call_rcu()` 登记的回调在宽限期后执行，才能回收或复用。要保持尾插顺序用 `list_add_tail_rcu()`（`list_add_rcu()` 插在表头之后）。
+- **RCU 摘除后的钩子在宽限期内不能复用。** 读写都持同一把互斥锁时，一次长遍历可能推迟其他读者和写者。竞争小、或读者需要与写入严格互斥时，沿用这把锁更直接。允许在途读者短暂看到刚删除的项时，RCU (read-copy-update，读-复制-更新) 让读者在 `rcu_read_lock()`/`rcu_read_unlock()` 之间用 `list_for_each_entry_rcu()` 遍历而不持写者的锁。写者之间仍须串行。代价在回收处，`list_del_rcu()` 摘除后要保留 `next` 供在途读者继续前进（`prev` 被标为 poison）。等 `synchronize_rcu()` 返回，或 `call_rcu()` 的回调在宽限期后执行，才能重新初始化或插回这个钩子。释放所属对象也要等在途读者退出，并遵守上面的生命周期规则。要保持尾插顺序用 `list_add_tail_rcu()`（`list_add_rcu()` 插在表头之后）。
 
 **什么时候划算，以及它不解决什么。** 对象由当前模块拥有、入链期间地址稳定、要参加多种频繁更新的关系，且省掉包装节点的分配有实际价值时，侵入式链表很合适。但它不会把对象放进连续内存：相邻节点可能相隔很远，遍历仍要先取 `next` 再去下一处，指针追逐一点没少。它简化的是关系表示和已知节点的更新，不是缓存局部性；主要操作是顺序扫描时，仍应先考虑数组。
 
@@ -175,4 +175,4 @@ struct work_item {
 > - `std::vector`（非 `bool`）连续保证与 `std::list` 操作契约：[C++ 工作草案 vector.overview](https://eel.is/c++draft/vector.overview)、[list.overview](https://eel.is/c++draft/list.overview)，2026-11-11 核对；GCC 15.2.0 的 list 节点用对齐存储保存 T：[libstdc++ `stl_list.h`](https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/libstdc%2B%2B-v3/include/bits/stl_list.h)。
 > - JavaScript `Array` 的语言级索引语义与 `TypedArray` 对 `ArrayBuffer` 的视图：[ECMAScript 2026 Indexed Collections §23.1–23.2](https://tc39.es/ecma262/2026/multipage/indexed-collections.html)、[Structured Data §25.1](https://tc39.es/ecma262/2026/multipage/structured-data.html)；V8 元素种类：[V8 “Elements kinds”](https://v8.dev/blog/elements-kinds)，2025-02-28 更新。
 > - PostgreSQL 18 B-tree 的索引页、叶页与有序范围扫描：[B-Tree Indexes §65.1.4.1](https://www.postgresql.org/docs/18/btree.html)、[nbtree README（REL_18_STABLE）](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/access/nbtree/README)；只适用于 PostgreSQL。
-> - 扁平与节点式哈希表的布局与地址稳定性：[Abseil Swiss Tables Design Notes](https://abseil.io/about/design/swisstables)，2026-11-11 核对。
+> - 扁平与节点式哈希表的元数据、分组匹配、元素位置与地址稳定性：[Abseil Swiss Tables Design Notes](https://abseil.io/about/design/swisstables)、[Abseil Container Guide, Hash Tables](https://abseil.io/docs/cpp/guides/container#hash-tables)。

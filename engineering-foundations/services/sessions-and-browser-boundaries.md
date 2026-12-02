@@ -4,7 +4,7 @@
 
 沿用[主线四的报表读取案例](http-semantics-and-transport.md#案例：账户报表服务里的一次读取)，本章补充三个标识：
 
-- IdP（Identity Provider，身份提供方）的固定签发者是 `https://idp.identity.test`，BFF 在它那里登记的 client ID 是 `reports-bff-client`。
+- IdP（Identity Provider，身份提供方）的固定签发者是 `https://idp.identity.test`。服务于报表页面的后端（Backend for Frontend，BFF）在它那里登记的 client ID 是 `reports-bff-client`。
 - IdP 签发的 ID Token 里，`iss` 是 `https://idp.identity.test`，代表这个人的 `sub` 是 `idp-user-4821`；应用把 `(iss, sub)` 映射到本地账户 `user-17`。
 - `https://legacy.example.test` 是同一可注册域下的旧子域，由不可信的一方控制，用来检验“同站”是否等于可信。
 
@@ -12,16 +12,16 @@
 
 ### 登录涉及的四种凭据
 
-一次 OIDC（OpenID Connect）登录会产生几种凭据，它们由不同的一方持有，发给不同的接收方，回答不同的问题：
+独立的报表站点可以验证本地密码后建会话。几个应用想共用一套身份时，分别维护密码和认证策略会重复劳动。OAuth 2.0 的 Access Token (访问令牌) 用于访问 API，登录应用还需要一份发给自己的认证结果。OIDC（OpenID Connect）在授权流程中加入 ID Token (身份令牌)，应用用它验证 IdP 的认证结果、绑定本地账户，再建立会话。接入后要维护这份绑定，登录也依赖 IdP 可用。
+
+在本例经 [BFF](#BFF%20还是浏览器内客户端) 完成的 OIDC 登录中，四种凭据发给不同的接收方：
 
 | 凭据 | 谁持有、发给谁 | 接收方验证什么 | 证明什么，不证明什么 |
 | --- | --- | --- | --- |
 | 会话 Cookie | 浏览器发给 `reports.example.test` | BFF 用不透明 ID 查找仍有效的服务端会话 | 让 BFF 找到本地会话；不证明任何 API 权限 |
-| ID Token (身份令牌) | IdP 的 Token Endpoint 发给 BFF；可选的 IdP 退出时，作为提示随浏览器顶层请求发回 IdP | 签发者、受众是本 client、时效、本次登录的 `nonce` | 把 IdP 的认证结果交给登录客户端；不替 API 授权 |
+| ID Token (身份令牌) | IdP 的 Token Endpoint 发给 BFF；可选的 IdP 退出时，作为提示随浏览器顶层请求发回 IdP | 签名、签发者、受众是本 client、时效、本次登录的 `nonce`（随机值） | 把 IdP 的认证结果交给登录客户端；不替 API 授权 |
 | Access Token (访问令牌) | BFF 用 `Authorization: Bearer …` 发给 API | 签名或状态、签发者、API 受众、时效、scope | 取得调用 API 的资格；不替代 API 对账户和报表的本地授权 |
 | Refresh Token (刷新令牌) | BFF 只发给 IdP 的 Token Endpoint 和撤销端点 | client、grant、有效期、轮换或绑定状态 | 换取新的 Access Token；永不进入浏览器或 API |
-
-本例选 BFF 架构：Access Token 和 Refresh Token 都留在服务端，浏览器日常只持有一个不透明的会话 Cookie。
 
 ### 服务端会话 Cookie 怎样设计
 
@@ -51,7 +51,7 @@ Set-Cookie: __Host-session=<random-opaque-id>; Path=/; Secure; HttpOnly; SameSit
 
 ### Bearer 令牌：不透明令牌与 JWT
 
-bearer token (持有者令牌) 是可重放的凭据：谁拿到，谁就能在有效期内使用。Access Token 有两种常见形态，撤销后多久被 API 察觉也不同：
+bearer token (持有者令牌) 可以被持有人拿来向 API 发请求，是否准许仍由 API 校验。用不透明令牌时，要靠状态查询确认它是否仍有效。若频繁查询的往返和对 IdP 的依赖难以接受，且允许撤销延迟，可以改用 API 能本地验证的签名令牌。
 
 - **不透明令牌**：API 调 introspection（令牌状态查询）询问 IdP。API 往往缓存查询结果；缓存越久，撤销后令牌仍被接受的窗口越长。
 - **JWT（JSON Web Token）**：API 离线验证签名和声明，不必每次回 IdP。验证项包括受信密钥、允许的算法、`iss`、`aud`、令牌用途、有效期和 scope。代价是已撤销的 JWT 通常会一直被接受到过期，除非 API 另做撤销查询或拒绝列表。
@@ -60,13 +60,13 @@ JWT 是一种声明格式，不是“已验证身份”的同义词。签名只�
 
 ### BFF 还是浏览器内客户端
 
-BFF 让令牌留在服务端。它用会话 Cookie 找到该用户的令牌集合，再把 Access Token 附到固定的 API 请求上。BFF 必须限制可代理的主机、路径和方法，否则调用方可以让它把用户令牌带到任意目标。`HttpOnly` 让脚本读不到 Cookie，却挡不住页面里的恶意脚本借浏览器会话向 BFF 发请求，所以 BFF 仍须防 XSS 和 CSRF。
+页面脚本可以直接拿令牌调用报表 API。它是 public client (公开客户端)，在用户设备上无法保守静态密钥，须采用[授权码与 PKCE 校验](#授权码登录：每一步防什么)。同源恶意脚本可从 `localStorage` 读走 bearer 令牌，并带出浏览器使用。改存内存能减少持久暴露，但恶意脚本仍可能借应用发起请求。若 IdP 签发 Refresh Token，须把它绑定到客户端实例持有的密钥，或每次使用时轮换。
 
-另一种做法是让浏览器里的脚本直接当 OAuth 客户端。它是 public client (公开客户端)：代码在用户设备上运行，藏不住静态密钥，必须用授权码加 PKCE。把 Access Token 放进 `localStorage` 这类脚本可读的存储，一次 XSS 就能把它读走并外传。授权服务器若给公开客户端发 Refresh Token，必须用发送者约束或每次使用后轮换，以便检测重放。
+本例让 BFF 保存 Access Token 和 Refresh Token。浏览器带会话 Cookie，BFF 查会话后才把 Access Token 附到固定的 API 请求上。API 沿用原来的验证和授权规则。这样页面脚本拿不到令牌，每个 API 请求则多经一次转发。BFF 还要维护会话、刷新令牌，并限制可代理的主机、路径和方法。恶意同源脚本仍可借会话发请求，基于 Cookie 的会话也需要 CSRF 防护。若只能托管静态页面，且 API 支持浏览器直连，也可以采用公开客户端，但要评估令牌暴露的风险。
 
 ### 授权码登录：每一步防什么
 
-OAuth 2.0 是授权框架；只有请求 `openid` scope 并按 OIDC 规则验证 ID Token，客户端才得到身份断言。本例的 BFF 是 confidential client (机密客户端)，API 是资源服务器，IdP 是固定的信任方。
+早期浏览器应用用 implicit grant (隐式授权) 从授权回调直接取得 Access Token，省去向 Token Endpoint 兑换的往返。令牌若从浏览器泄露，在有效期内就可能被重放。授权码流程保留浏览器跳转，回调返回短期、一次性的授权码（code），令牌在兑换时才交付。公开客户端没有静态密钥，授权码若泄露，也必须能验证兑换来自本次发起者。PKCE（Proof Key for Code Exchange）让客户端在发起时提交随机值的摘要，兑换时再出示原值。应用因此要维护这份短期登录状态。公开客户端须采用 PKCE，本例的 BFF 是 confidential client (机密客户端)，在客户端认证之外也用 PKCE 将授权码绑定到这次事务。
 
 下图是登录的完整往返，编号与下面的要点对应：
 
@@ -129,7 +129,7 @@ ID Token 只用来让 BFF 确认身份。IdP 没有给报表 API 签发受众和
 
 **调用 API。** 浏览器向 BFF 发只读 `GET`，自动带上 `__Host-session`；安全方法不改状态，所以不需要 CSRF token。BFF 查到有效会话后，按 Token Endpoint 返回的 `expires_in`（或经验证的令牌到期声明）维护本地到期时间；未到期才把 bearer 发给 API，已到期则先刷新，此时 API 请求还没发出。API 仍是最终验证者：它验证 Access Token，把令牌代表的主体映射为 `user-17`，再按当前成员关系、报表归属和动作授权。
 
-**刷新令牌。** 刷新有两个竞争要处理：多个请求同时发现令牌到期，以及刷新进行中用户退出了。
+**刷新令牌。** Access Token 到期时可以让用户重新授权。若目标是让用户持续查看报表，BFF 可用 Refresh Token 换取新访问令牌，沿用原会话。服务端要保护这份寿命通常更长的凭据，还要避免并发请求重复使用已轮换的令牌。若恰好在刷新时退出，迟到的响应也要丢弃。
 
 1. BFF 以 grant 为单位取得刷新锁，或把并发请求合并到同一次进行中的刷新；其他进程上的请求等刷新结束后重读会话，避免同一个旧 Refresh Token 被并发提交。
 2. 持锁者经可信 TLS 连接、以机密客户端认证向 Token Endpoint 发送 Refresh Token。
@@ -289,7 +289,7 @@ Vary: Origin
 
 ### 页面能被谁嵌入？
 
-clickjacking (点击劫持) 把真实页面放进攻击者控制的框架里，诱导用户点错位置。报表页用响应头限制哪些祖先来源可以嵌入它：
+clickjacking (点击劫持) 把真实页面放进攻击者控制的框架里，诱导用户点错位置。旧的 `X-Frame-Options: SAMEORIGIN` 能表达只允同源嵌入；如果要允许一个明确的外部合作来源，旧头的 `ALLOW-FROM` 支持不一致，也不适合检查多层祖先。CSP 的 `frame-ancestors` 用来源列表表达嵌入政策，并逐层检查。此处仍只允同源：
 
 ~~~http
 Content-Security-Policy: frame-ancestors 'self'
@@ -309,7 +309,7 @@ Content-Security-Policy: frame-ancestors 'self'
 
 > [!info]- 来源
 > - 会话 Cookie 属性、`__Host-` 前缀与 SameSite 发送条件（“服务端会话 Cookie 怎样设计”“origin 与 site”“CSRF”）：[IETF RFC 6265](https://www.rfc-editor.org/rfc/rfc6265.html)，§4–§5；[draft-ietf-httpbis-rfc6265bis-22](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis-22)，2025-12，§4.1.2.5–§4.1.3.2、§5.6.7、§8.8。核对于 2026-11-13：后者仍是 Internet-Draft，尚未作为 RFC 发布。
-> - BFF 架构、服务端令牌、会话 Cookie 建议（含 `Strict`）、刷新与 CSRF 要求（“BFF 还是浏览器内客户端”“SameSite 的取舍”）：[IETF RFC 10017, OAuth 2.0 for Browser-Based Applications](https://www.rfc-editor.org/rfc/rfc10017.html)，BCP 212，2026-08，§6.1.1–§6.1.3。
+> - BFF 与浏览器内 OAuth 客户端的令牌边界、代理开销、Cookie 建议（含 `Strict`）、刷新与 CSRF，以及从 implicit grant 转向授权码（“BFF 还是浏览器内客户端”“授权码登录”）：[IETF RFC 10017, OAuth 2.0 for Browser-Based Applications](https://www.rfc-editor.org/rfc/rfc10017.html)，2026-08，§4、§6.1、§6.3、§7.2。
 > - 会话 ID 熵、权限变化后轮换、服务端失效与超时：[OWASP Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)，Session ID Entropy、Renew the Session ID After Any Privilege Level Change、Session Expiration；核对于 2026-11-12。
 > - 不透明令牌 introspection：[IETF RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html)，§2.2；JWT 验证算法与用途隔离：[IETF RFC 8725](https://www.rfc-editor.org/rfc/rfc8725.html)，§3；Bearer 请求头：[IETF RFC 6750](https://www.rfc-editor.org/rfc/rfc6750.html)，§2.1。
 > - 授权码请求与兑换（“授权码登录”）：[IETF RFC 6749](https://www.rfc-editor.org/rfc/rfc6749.html)，§4.1.1–§4.1.4；PKCE 与 `S256`、默认 `plain`、verifier 长度：[IETF RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.html)，§4.1–§4.3、Appendix B；`iss` 参数防 mix-up：[IETF RFC 9207](https://www.rfc-editor.org/rfc/rfc9207.html)，§2；资源指示：[IETF RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html)，§2；精确回调、state/PKCE、code 与 Referer 泄漏、开放重定向、受众限制、公开客户端的 Refresh Token 保护：[IETF RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html)，2025-01，§2.1–§2.3、§4.1–§4.5、§4.11、§4.14。
@@ -320,5 +320,5 @@ Content-Security-Policy: frame-ancestors 'self'
 > - 安全 DOM 接口、上下文编码、危险上下文、富文本消毒、CSP 纵深防御（“不可信报表标题怎样安全显示？”）：[OWASP Cross Site Scripting Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html)，Safe Sinks、Output Encoding、Dangerous Contexts、HTML Sanitization、Other Controls；核对于 2026-11-12。
 > - Synchronizer token、请求头回传、精确 Origin 校验与 SameSite 的局限（“CSRF”）：[OWASP Cross-Site Request Forgery Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)，Synchronizer Token Pattern、Using Standard Headers to Verify Origin、Limitations of SameSite；核对于 2026-11-12。
 > - 预检、CORS 凭据与实际响应检查、`Cookie`/`Set-Cookie` 字段限制（“跨源读取”）：[WHATWG Fetch Standard](https://fetch.spec.whatwg.org/#cors-protocol)，Living Standard，2026-10-19 版，§2.2.2、§3.1、§3.3.1–§3.3.5、§4.8–§4.10。
-> - `frame-ancestors` 的祖先匹配与 `meta` 不生效（“页面能被谁嵌入？”）：[W3C Content Security Policy Level 3](https://www.w3.org/TR/CSP3/#directive-frame-ancestors)，Working Draft，2026-10-27，§6.4.2。
+> - 旧嵌入控制的来源和祖先检查局限：[IETF RFC 7034, X-Frame-Options](https://www.rfc-editor.org/rfc/rfc7034.html)，2013-10，§2.1–§2.3；`frame-ancestors` 的祖先匹配与 `meta` 不生效（“页面能被谁嵌入？”）：[W3C Content Security Policy Level 3](https://www.w3.org/TR/CSP3/#directive-frame-ancestors)，Working Draft，2026-10-27，§6.4.2。
 > - 远程脚本共享宿主权限、跨源 iframe 才建立 origin 边界、服务端逐次授权（“同一页面加载的远程脚本”）：[OWASP Micro Frontend Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Micro_Frontend_Security_Cheat_Sheet.html)，Choose and Enforce Runtime Boundaries、Authorize Every Request on the Server；核对于 2026-11-12。

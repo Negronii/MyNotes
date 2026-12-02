@@ -4,7 +4,7 @@
 
 ## 区分 workflow 和 agent 只看一件事：谁在运行时决定控制流
 
-workflow (工作流)由代码预先安排模型调用、工具操作和分支，模型只完成指定节点的分类、抽取或生成。agent (智能体)由模型根据目标和当前观察，在运行时允许的选项里提出下一步。聊天界面和 RAG 描述的是别的维度，不能单独说明谁掌握控制流：
+构建诊断可以先写成 workflow (工作流)，由代码安排日志读取和已知的故障分支，模型只负责分类或解释。若用户追问代码根因，而日志只指出失败模块，预先写好的分支可能漏掉这个模块特有的测试或配置。agent (智能体)把这些选择留到运行时，由模型根据观察提议下一步。几种常见概念可以从控制流上区分：
 
 | 概念 | 它描述什么 | 控制流由谁决定 | 例子 |
 |---|---|---|---|
@@ -13,7 +13,7 @@ workflow (工作流)由代码预先安排模型调用、工具操作和分支，
 | 聊天界面 | 用户怎样交互 | 背后可以是问答、workflow 或 agent | 用户在聊天窗口问 build 42 的状态 |
 | RAG | 怎样把外部资料取进上下文 | 可嵌在固定流程里，也可由 agent 多次调用 | 先检索错误码说明，再决定是否继续诊断 |
 
-观察会影响分支，并不等于 agent。代码读到工具结果后执行 `if`，只要分支是预先写好的，它仍是 workflow：已知只有“状态码不符”和“超时”两种失败时，代码按字段分派即可。同理，一次工具调用后就作答，也不足以判定是不是 agent。该问的是：模型能决定哪些步骤，哪些中间状态会改变它的选择，程序在哪些位置强制检查或停止。
+例如代码读到日志后，用 `if` 按“状态码不符”和“超时”分派，仍属于 workflow。判断控制权归谁，要看哪些选择能由模型作出，以及程序在哪些位置强制检查或停止。
 
 ## 先选最小流程，只在路径难以预列时交出控制权
 
@@ -31,7 +31,9 @@ workflow (工作流)由代码预先安排模型调用、工具操作和分支，
 
 ## ReAct 循环：真实观察成为下一轮的输入
 
-ReAct (reasoning and acting，推理与行动)让模型的推理文字、动作和环境观察交替出现。工程上要抓住的是“决策 → 行动 → 观察”：进入下一轮判断的是真实工具结果，而不是模型对结果的猜测。
+只用 chain-of-thought (思维链，CoT) 分步作答时，模型可以串起线索，但记错地名就可能沿着错误前提推下去。ReAct 论文的另一条对照 Act 允许检索和读取结果，轨迹只记录动作和观察。下文的海拔问题就需要从一段地域描述中找出下一次查询该用的地名。
+
+ReAct (reasoning and acting，推理与行动)交替进行分步推理与工具调用，让实际查到的结果进入下一步判断。相比纯 CoT，它增加了工具往返，也可能因无关结果或反复检索而走偏。材料已齐、步骤可直接验收时，一次读取再作答即可。后文的论文分数给出了两种任务上的对照。
 
 | 环节 | 执行者 | 交给下一步的状态 |
 |---|---|---|
@@ -80,12 +82,14 @@ ReAct (reasoning and acting，推理与行动)让模型的推理文字、动作�
 | Skill | 某类任务该按什么步骤做，参考哪些资料 | 模型按需读取说明 | 教会流程，不扩大可读写的资源 |
 | 权限 | 这个调用者此刻能否对这个目标执行这个动作 | runtime 每次执行前核对 | 不由模型输出、提示词或 schema 决定 |
 
-Agent Skills (智能体技能包)把领域说明、步骤、脚本和参考资料打包成可按需载入的程序知识，靠 progressive disclosure (渐进式披露)控制占用的上下文：模型平时只看到每个 Skill 的名称和简短描述；判断相关时，才读取 `SKILL.md` 正文；正文再指向需要时才打开的附属文件或脚本。所以 Skill 回答“怎么做”。实际能读写哪些资源，仍由工具实现和 runtime 授权决定。遇到不同领域的步骤，也不一定要新建子智能体，可以比较“按需载入 Skill”和“拆到独立上下文”两种做法，见[什么时候拆出子智能体](./multi-stage-orchestration.md#什么时候拆出子智能体)。
+每次都用的项目约定适合放在常驻指令里。若把建单、发布和事故排查的手册也常驻，只问 build 42 状态时，这些无关说明也会占上下文。Agent Skills (智能体技能包)采用 progressive disclosure (渐进式披露)，先让模型看到名称和描述，相关时才读 `SKILL.md`，再按需打开参考资料和脚本。代价是模型要选对并读取手册。按需载入 Skill 与分出独立上下文的取舍，见[什么时候拆出子智能体](./multi-stage-orchestration.md#什么时候拆出子智能体)。
 
 权限这一栏是主线三后面几章的内容：模型提出写操作后要过哪几道关，见[模型提出 `create_issue` 后，应用要过哪几道关才能放行？](./authorization-gates-for-actions.md)；模型选到 shell 或文件编辑工具后，谁检查路径、批准越界动作、限制进程能力，见[模型选到 shell 或文件工具后，由谁决定能否执行？](./coding-agent-harness.md)。
 
 > [!info] 实例：Manus 在解码时屏蔽不可选的工具
-> Manus 的工程文章描述了一种实现：用上下文状态机决定当前哪些工具可选，在解码时把不允许的工具调用对应的 logits (未归一化分数)屏蔽掉，而不是从工具列表里删除定义。这依赖模型、序列化格式和推理框架，许多托管 API 不开放这种控制。它只约束模型能输出什么，不是授权机制；服务端执行工具时仍要重新检查权限。改动工具定义还可能破坏已缓存的提示词前缀，影响取决于服务的序列化和缓存规则，见[重复的前缀怎样复用](../model/prefix-reuse-and-prompt-caching.md)。
+> 单轮任务可以直接组装所需的工具目录。多轮运行中，若工具定义排在上下文前部，中途删掉一个定义就可能让后面的历史失去[前缀缓存](../model/prefix-reuse-and-prompt-caching.md)命中，先前的调用还可能引用那个工具。
+>
+> Manus 保留工具定义，由状态机决定当前可选的工具，在解码工具名时用 logits (未归一化分数)掩码约束可选前缀。推理端要支持这种约束，完整的工具目录仍占上下文，执行前也要验权。原文记录的是 Manus 的实现，选型时可以在同一批任务上比较工具选择、缓存命中和总成本。
 
 ## 每一轮都检查预算和停止条件
 
@@ -100,7 +104,9 @@ agent 循环每轮都要检查：是否达到完成条件，调用次数、时�
 比较之前先写清每类任务必须达成的结果和成本、时延、安全上限。模型动态选择只有在改善契约结果、且落在预算与风险边界内时才值得保留。怎样判断改善不是抽样波动、同一任务重复运行该怎样计分，见[候选 B 比 A 好，是真改善还是抽样波动？](../evaluation-and-release/holdout-acceptance-and-paired-statistics.md)。
 
 > [!info] 实例：τ-bench 与 τ²-bench 检查结束状态
-> τ-bench 用模拟用户和领域 API 构造对话，比较结束时的数据库状态与标注目标，而不只看最终回复；它报告 `pass^k`：同一任务 `k` 次独立试验全部成功的概率，再对任务取平均，衡量的是稳定完成，不同于“至少一次通过”的 `pass@k`。τ²-bench 的 Telecom 领域让模拟用户也能用工具改变共享环境。两者说明只检查自然语言答复会漏掉状态错误和协作失败；分数只代表各自的任务、模拟器和规则。
+> 对只需交付一段文字的任务，可以直接给答复评分。若助手有写工具，答复里的“已建单”可能与仓库的实际状态不符。τ-bench 保留多轮用户对话，引入模拟用户、领域 API 和标注状态，评分时核对最终数据库，任务要求告知某条信息时也检查回复。它用 `pass^k` 衡量同一任务 `k` 次独立试验全部通过的概率，再按任务取平均，因此要为每个任务重复采样。
+>
+> τ-bench 的用户可以提供信息，由智能体执行数据库操作。这个设定适用于坐席代办流程。排查通信故障时，用户自己还可能需要操作设备，单方执行就测不到协调问题。τ²-bench 在 Telecom 任务里让双方各用工具改变共享环境，例如由用户模拟器切换飞行模式。扩展后还要定义并校验用户一侧的工具和行为，分数仍限于受测任务、模拟器和规则。
 
 > [!info]- 历史：ReAct 论文的分数说明了什么
 > ReAct 原论文用 PaLM-540B 在 HotpotQA 和 FEVER 上做提示实验（表 1）。ReAct 得 `27.4` EM (Exact Match，完全匹配)和 `60.9` 准确率；只行动的基线为 `25.7`、`58.9`，思维链（CoT）为 `29.4`、`56.3`。也就是说，ReAct 在 FEVER 上超过两项对照，在 HotpotQA 上超过只行动基线却低于 CoT，收益随任务而变。论文也记录了重复动作和无信息的检索结果会让轨迹偏离目标。这些是特定模型、数据集和提示下的研究结果，不能当作生产成功率。
@@ -111,8 +117,8 @@ agent 循环每轮都要检查：是否达到完成条件，调用次数、时�
 
 > [!info]- 来源
 > - **workflow 与 agent 的控制流、适用权衡和终止条件（“区分 workflow 和 agent”“先选最小流程”“每一轮都检查预算和停止条件”）：** Anthropic，[Building effective agents](https://www.anthropic.com/research/building-effective-agents)，2024-12-19，“What are agents?”“When (and when not) to use agents”“Agents”；原文区分预定义代码路径与模型动态控制，提到任务常在完成时结束，也可设最大迭代次数。预算、安全与取消条件是本章说明的应用约束。页面注明其工具生态描述已有变化，本章不沿用旧的框架推荐。
-> - **ReAct 机制、HotpotQA 示范和分数（“ReAct 循环”、历史 callout）：** Yao et al.，[ReAct: Synergizing Reasoning and Acting in Language Models](https://arxiv.org/html/2210.03629v3)，arXiv v3，2023-03-10，§2、图 1、§3.3 表 1、附录 C.1；C.1 首轮搜索后依次是 `Lookup[eastern sector]`、`Search[High Plains]`、`Search[High Plains (United States)]`。
+> - **ReAct 机制、实验对照和 HotpotQA 示范（“ReAct 循环”、历史 callout）**。Yao et al.，[ReAct: Synergizing Reasoning and Acting in Language Models](https://arxiv.org/html/2210.03629v3)，arXiv v3，2023-03-10，§2、图 1、§§3.2–3.3 表 1–2、附录 C.1。
 > - **Manus 解码屏蔽（实例 callout）：** Manus，[Context Engineering for AI Agents: Lessons from Building Manus](https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus)，2025-07-18，“Mask, Don't Remove”；描述 Manus 自身的状态机、工具可用性和受限解码，不表示其他 API 支持同一能力。
 > - **工具命名不授予权限（“工具、Skill 和权限”）：** Anthropic，[Writing effective tools for agents — with agents](https://www.anthropic.com/research/writing-tools-for-agents)，2025-09-11，“Namespacing your tools”；命名评估细节见下一章来源。
 > - **Skill 的结构与渐进式披露（“工具、Skill 和权限”）：** Anthropic，[Equipping agents for the real world with Agent Skills](https://www.anthropic.com/research/equipping-agents-for-the-real-world-with-agent-skills)，2025-10-16；2025-12-18 更新称 Agent Skills 已作为开放标准发布；“The anatomy of a skill”“Skills and the context window”说明名称与描述、`SKILL.md` 正文、附属文件的逐层载入。Skill 的调用权限由应用的工具实现决定。
-> - **结束状态评估与 `pass^k`（τ-bench 实例）：** Yao et al.，[τ-bench](https://arxiv.org/html/2406.12045)，2024-06-17，摘要与 §3 的 `pass^k` 定义；Barres et al.，[τ²-Bench](https://arxiv.org/abs/2506.07982)，2025-06-09，摘要与 Telecom dual-control 领域。
+> - **结束状态评估、`pass^k` 与双侧操作（τ-bench 实例）**。Yao et al.，[τ-bench](https://arxiv.org/html/2406.12045)，2024-06-17，§3 的任务标注、评分和 `pass^k` 定义。Barres et al.，[τ²-Bench](https://arxiv.org/html/2506.07982)，2025-06-09，§§1、3.1–3.3 的单侧任务限制和 Telecom 环境。

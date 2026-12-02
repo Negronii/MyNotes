@@ -36,7 +36,9 @@
 
 ## 先弄清 Object.groupBy 做什么
 
-核对支持之前，先确认要用的行为。沿用报表页的 May（r-104）和 April（r-103）两行，再补一行合成的 March（r-102），让一个分组里有两行。代码按状态分组，记录回调被调用的顺序，并在分组之后改掉第一行的标题，观察分组结果是否复制了行对象：
+按状态分组时，可以用循环建组，再把各行追加进去。若用普通对象作字典，状态名 `"toString"` 可能撞到继承属性，见[无原型字典](objects-properties-and-prototypes.md#没有原型的字典与对象形状)。`Object.groupBy` 负责遍历并建组，调用方只提供分组规则。旧运行时仍可保留手写版本。
+
+沿用报表页的 May（r-104）和 April（r-103）两行，再补一行合成的 March（r-102）。代码记录分组回调的访问顺序，在分组后改掉第一行的标题，检查新建的是哪些对象：
 
 ```typescript
 type ReportRow = {
@@ -240,6 +242,7 @@ DOM 和其他宿主 API 需要另选对应的补丁。
 这条链的终点是构建产物在目标环境里的行为。产物怎样生成、怎样在发布前验证，由[构建器怎样把源码变成可部署的文件？](../delivery/build-pipeline-and-bundling.md)接着讲。
 
 > [!info]- 来源
+> - 用内建方法表达按键分组的动机与两种键的选择见 [TC39 Array Grouping Proposal](https://github.com/tc39/proposal-array-grouping#motivation)。
 > - **规范版次与 `groupBy` 行为**（“规范版次能说明运行时支持吗”“先弄清 Object.groupBy 做什么”）：[ECMA-262 2024 §20.1.2.13 `Object.groupBy`](https://tc39.es/ecma262/2024/multipage/fundamental-objects.html#sec-object.groupby)（逐项调用回调、迭代索引、属性键转换、无原型结果）；[§24.1.2.1 `Map.groupBy`](https://tc39.es/ecma262/2024/multipage/keyed-collections.html#sec-map.groupby)（结果为 Map，回调值作 Map 键）。ECMA-262 2024 于 2024-06-26 获批：[Ecma International 公告](https://ecma-international.org/news/ecma-international-approves-new-standards-9/)；[ECMA-262 2026](https://tc39.es/ecma262/2026/) 于 2026-06-30 获批，为最新版次。
 > - **`globalThis`**（版次表 ES2020 行）：[ECMA-262 2026 §19.1.1](https://tc39.es/ecma262/2026/multipage/global-object.html#sec-globalthis)；HTML Standard [Window 对象](https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-window-object)（指向 `WindowProxy`）；Node.js [`globalThis`](https://nodejs.org/api/globals.html#global)。
 > - **浏览器发行版**（运行环境表）：[New in Chrome 117](https://developer.chrome.com/blog/new-in-chrome-117)；[Firefox 119 for developers](https://developer.mozilla.org/en-US/docs/Mozilla/Firefox/Releases/119)；[WebKit Features in Safari 17.4](https://webkit.org/blog/15063/webkit-features-in-safari-17-4/)（`Object.groupBy` 与 `Map.groupBy`）。

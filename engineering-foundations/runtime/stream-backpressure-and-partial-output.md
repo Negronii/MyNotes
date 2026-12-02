@@ -2,7 +2,7 @@
 
 本章回答：Node.js 的流怎样让写得慢的一端把“慢下来”逐段传回数据源，使内存保持有界；流结束时各个完成信号分别证明了什么；取消或出错时，已经写出的部分数据和临时文件该怎样处理，谁来裁决这次导出算不算成功。读者手上有前几章的结论：文件写入和内置 gzip 在 libuv threadpool 里执行，取消只是请求。
 
-沿用主线二的案例，这次看默认方案。`job-demo-731` 的 attempt 1 用一条 Node 原生管线导出报表 42：
+沿用主线二的案例。小报表可以先把所有行读到内存，再整体压缩、写入。`job-demo-731` 分页读取，若生产者读得比文件写入快又不停下来，未写数据仍会在内存里累积。默认方案把读取、压缩和写入接成一条 Node 原生管线，让后段积压时前段少取数据。按页和按块管理缓冲需要更多收尾逻辑，但不必在内存里同时保留整份 CSV。
 
 ~~~text
 异步生成器（包装数据库游标，每页最多 100 行，最多 12 页）
@@ -78,7 +78,7 @@ Readable 和 Writable 各有一个队列，Transform 则分别维护写侧和读
 
 ![write(chunk) 返回 false 先暂停直接上游的读侧，Transform 两侧缓冲分别积压后再向更早一段施加背压](resources/node-stream-backpressure-and-cleanup-buffer-flow.svg)
 
-`pipeline()` 替你遵守相邻流之间的 `false` / `drain` 契约，并统一处理错误和结束；手写 `write()` 循环则必须自己遵守。但 `pipeline()` 不会给管线之外的任务队列、数据库预取或远端副作用设上限。
+只向一个可写流送几块数据，可以像前面的示例那样手写 `write()` / `drain`。接上 gzip 和文件后，任一段出错都要通知其他段退出，手工接线容易漏掉异常和收尾。`pipeline()` 沿用各段自己的背压，把错误和结束一并接好。它也会销毁失败路径中的流，调用者仍要管理管线之外的队列、预取和远端操作。
 
 ## 源头怎样按需生产？
 
@@ -115,7 +115,7 @@ pipeline(
 ).then(() => console.log({ produced, consumed, maxGap }));
 ~~~
 
-两段阈值都设为 64 字节时（Node.js v26.13.1），生成器最多只领先接收方 7 行：它几乎是被一行一行拉着走的。去掉这两个设置（参数 `default`）后，Writable 的默认阈值是 64 KiB，200 行共约 3.7 KB 的文本一次就装得下，`maxGap` 变成 199：生成器在接收方处理第一行时就产出了全部数据。两次运行用的是同一个按需源，差别完全来自阈值，这正说明阈值是每段各自的缓冲额度。
+在 Node.js v26.13.1 上，两段阈值都设为 64 字节时，测得生成器最多领先接收方 7 行。用参数 `default` 去掉这两个设置后，Writable 默认阈值为 64 KiB，200 行共 3,692 字节，全能装进缓冲。此时测得 `maxGap = 199`，接收方还在处理第一行时，生成器已经产出了全部数据。实际领先量还取决于块大小和各段调度。
 
 背压还有一个容易忽略的代价。如果生成器在整个导出期间一直持有同一个数据库游标，**下游背压会让持有游标的事务和连接一起变长**：文件写得慢，游标就停在那里，连接一直借着不还。这段时间必须计入连接池和 worker 槽的预算。另一种做法（也是主线三分页一章采用的默认）是每页用一个短事务，读完一页就归还连接，代价是各页不再来自同一个数据库快照。两种做法怎样取舍、分页游标怎样设计，见[怎样无重复、无遗漏地分页读取一个还在变化的集合？](../data/keyset-pagination-and-snapshots.md)。
 
@@ -139,7 +139,7 @@ pipeline(
 
 ## 中途失败留下什么：部分输出与发布裁决
 
-**部分输出。** 文件写流遇到取消或错误时，已经写出的部分内容仍可能留在文件里。整块写入也一样：用 `AbortSignal` 取消 `fsPromises.writeFile()`，只会尽力取消内部缓冲，部分数据仍可能已写入文件。所以 attempt 1 一开始就用 `mkdtemp()` 建一个本 attempt 独占的临时目录，只往里写；管线失败且流已停止后，删除的也只是这个目录，不会碰到别的 attempt 或别的 job。
+**部分输出。** 若直接向最终路径写，其他进程可能打开一个只有半份内容的报告。即使用 `AbortSignal` 取消整块 `fsPromises.writeFile()`，部分数据也可能已写到文件里。这里用 `mkdtemp()` 为 attempt 1 建私有目录，完整写成后再发布。失败时等写入停止才清理；代价是需要独立的临时路径和回收逻辑。只供本进程使用、允许丢掉的临时结果可以原地写。
 
 **发布要和取消串行裁决。** 临时文件写完、关闭之后，还要 `rename` 到最终路径。临时目录与最终路径必须在同一文件系统上：Linux 的 `rename` 在同一文件系统内是原子的，目标已存在时会被原子替换，所以最终路径按 job 和 attempt 区分，例如 `jobs/job-demo-731/attempt-1/report-42.csv.gz`，不会替换别人的文件。
 
@@ -267,6 +267,7 @@ stateDiagram-v2
 本章的产出是：背压沿相邻流逐段传回按需生产的源头，阈值是每段各自的额度；`end`、`finish`、`close`、`pipeline` fulfilled 各只证明一段，持久化另需 `fsync` 或协议确认；取消只停下流本身，部分输出留在本 attempt 的临时目录里，发布与取消由同一个协调者串行裁决，任务成败由按 attempt 的条件提交决定。平台发来 `SIGTERM` 时，这条管线、API 进程里的请求流和 worker 的 attempt 要一起被有序地停下，见下一章[服务进程收到停止信号后怎样排空工作](graceful-shutdown.md)。
 
 > [!info]- 来源
+> - 持续生产与慢下游导致缓冲增加、管线如何将等待传回生产者：[Node.js Learn, Backpressuring in Streams](https://nodejs.org/learn/modules/backpressuring-in-streams)，The Problem with Data Handling、Lifecycle of .pipe()。章内缓冲阈值对照采用下列版本与合成数据。
 > - `write()` 返回 `false` 后停止写入直到 `drain`；`highWaterMark` 是阈值；字节、字符串、对象模式的计量单位：[Node.js v26.13.1, Stream, Buffering](https://nodejs.org/download/release/v26.13.1/docs/api/stream.html#buffering)、[`writable.write()`](https://nodejs.org/download/release/v26.13.1/docs/api/stream.html#writablewritechunk-encoding-callback)、[`'drain'`](https://nodejs.org/download/release/v26.13.1/docs/api/stream.html#event-drain)，2026-11-12 核对。
 > - `pipeline()` 的 Promise、`AbortSignal` 销毁流、流 API 不涵盖外部数据库请求：[Node.js v26.13.1, Stream, Promises API](https://nodejs.org/download/release/v26.13.1/docs/api/stream.html#streams-promises-api)，2026-11-12 核对。
 > - `Readable.from()` 与对象模式、`'end'`、Transform 输出块数与 `_flush()` 尾块、Writable `'finish'` 与 `'close'`：[Node.js v26.13.1, Stream, `Readable.from()`](https://nodejs.org/download/release/v26.13.1/docs/api/stream.html#streamreadablefromiterable-options)、[`'end'`](https://nodejs.org/download/release/v26.13.1/docs/api/stream.html#event-end)、[`'finish'`](https://nodejs.org/download/release/v26.13.1/docs/api/stream.html#event-finish)、[`'close'`](https://nodejs.org/download/release/v26.13.1/docs/api/stream.html#event-close)、[`_flush()`](https://nodejs.org/download/release/v26.13.1/docs/api/stream.html#transform_flushcallback)，2026-11-12 核对。

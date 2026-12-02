@@ -1,6 +1,6 @@
 # 怎样从授权文档里找到回答依据？
 
-Retrieval-augmented generation (检索增强生成，RAG)指应用在每次回答前，从外部资料里找出这一轮需要的段落，交给模型。本章讲检索这一半：手上有调用者身份、一个问题和一批受权限控制、会不断改版的文档，应用怎样取回当前有效、调用者有权读、又可能支持回答的段落。这些段落是否真的支持回答，答错时又怎样定位，由[回答写好后，怎样逐条核对证据，答错时又怎样找到坏掉的一环？](claim-verification-and-failure-localization.md)接手。
+知道该用哪份手册时，可以直接把当前获准读取的段落交给模型。手册改版后，固定在提示里的重试规则可能还在教助手沿用旧版，不同开发者也未必有权读同一份手册。Retrieval-augmented generation (检索增强生成，RAG) 保留用外部资料作答的方式，改为回答前按问题和调用者查找资料。本章讲怎样取回当前可用的候选，下一章再[核对段落是否支持回答](claim-verification-and-failure-localization.md)。
 
 ## 案例：开发者追问构建 42 该不该重跑
 
@@ -8,7 +8,7 @@ Retrieval-augmented generation (检索增强生成，RAG)指应用在每次回�
 
 开发者接着问：“空名称请求预期返回 `400` 对吗？按当前 CI 手册，这次构建应该自动重跑吗？”
 
-这一轮不重新读日志。应用从权威运行记录里取回 `run-r42-6#c1` 的结果，作为一条注明出处的历史观察放进输入；引用 `c1` 不会让那次调用重跑。跨轮引用旧工具结果的规则见[每次调用的上下文预算该怎样分配，哪些状态必须留在应用里？](context-budget-and-state-layers.md)。日志回答“这次发生了什么”，现行规则要从文档里找。资料库里有这几段（全部虚构）：
+[按当前授权取回的 `run-r42-6#c1`](context-budget-and-state-layers.md#追问来了：新运行怎样引用旧的工具结果)说明当时发生了什么。现行规则要从文档里找。资料库里有这几段：
 
 | 来源段落 | 权威状态 | 内容 |
 |---|---|---|
@@ -21,10 +21,10 @@ Retrieval-augmented generation (检索增强生成，RAG)指应用在每次回�
 
 ## 一段依据要同时满足三个条件
 
-一段文字要成为回答的依据，必须同时满足三个条件：
+要用检索到的文字作依据，要检查三个条件：
 
 1. **命中**：检索把它排进了候选。
-2. **授权**：调用者此刻有权读它，而且它是当前有效的版本。
+2. **授权和版本**：调用者此刻有权读它，而且它是当前适用的版本。
 3. **支持**：它的内容确实支持回答里的某条主张。
 
 三个条件互不蕴含。已撤回的 `CI-RETRY-v2` 可能排在第一，却不能当现行规则；`CI-RETRY-v3` 当前有效、调用者也有权读，可如果检索只取回“网络或工作节点中断可重试”半句，丢了“断言失败不自动重试”，它就支持不了回答。本章处理命中和授权，支持关系在下一章核对。三个条件分别失败时，现象和修法都不同，这正是下一章失败定位链的出发点。
@@ -39,22 +39,20 @@ Retrieval-augmented generation (检索增强生成，RAG)指应用在每次回�
 | 长上下文 | 已知的一批材料可以一次全部交给模型，需要跨材料综合。 | 选出调用者可读的资料，控制窗口成本，核对模型是否用到了相关段落。 |
 | 微调 | 用大量重复样例改变模型的行为、风格或输出格式。 | 不提供当前资料，也不带权限；需要引用时仍要查外部来源。 |
 
-CI 手册会改版，不同调用者能读的文档不同，所以本例用 RAG。语料很小、调用者又有权读全部资料时，把授权材料整体放进上下文也可以，但仍要确定哪些版本有效，并核对回答。
-
-更大的上下文窗口只提高一次能放进去的量，不会替应用挑选授权文档、同步撤回版本或筛选证据。窗口变长也不保证模型用好其中每一段，实验证据见[上下文预算一章的“窗口变长，不等于每条都用得好”](context-budget-and-state-layers.md#窗口变长，不等于每条都用得好)。模型内部怎样访问长输入，见[DeepSeek 怎样压缩长上下文的注意力状态？](../model/deepseek-compressed-attention.md)。微调在训练时更新参数，检索在运行时组装输入，两者不能互相替代；什么时候该微调，见[什么时候该微调，LoRA、SFT 和 DPO 各改了什么？](../evaluation-and-release/fine-tuning-lora-sft-dpo.md)。
+长窗口中的证据仍可能被模型漏用，见[窗口变长，不等于每条都用得好](context-budget-and-state-layers.md#窗口变长，不等于每条都用得好)。需要改变模型怎样完成任务时，可看[微调的适用条件](../evaluation-and-release/fine-tuning-lora-sft-dpo.md)。
 
 研究没有给出跨任务的统一赢家。一项 EMNLP 2024 评测在其资源配置下发现长上下文平均表现更好，RAG 计算成本更低；一项后续复评在其问答测试上也发现长上下文整体更强，尤其是 Wikipedia 类题目，而 RAG 在对话和一般查询上占优。两者的模型、数据和检索策略各不相同，应在自己的语料、查询和权限条件上比较。
 
 跨运行的对话历史也可以走检索：直接检索原文，或者先加工成偏好、事实、过程经验再检索，两者并不互斥。是否值得加工，见[什么时候值得把历史加工成 Agent 记忆？](agent-memory-design-and-evaluation.md)。
 
 > [!info]- 历史：原始 RAG 论文的机制
-> Lewis 等人的 RAG 把参数化的生成器和可更新的非参数知识库结合起来：BART 生成器、DPR 检索器、Wikipedia 段落，检索到的文档被当作潜变量。**RAG-Sequence** 对每份候选文档分别算整条答案的条件概率，再按文档概率加权汇总；**RAG-Token** 在每个输出位置分别按文档汇总下一个词元的概率，再把各位置概率相乘。两者都只针对问题检索一次；RAG-Token 是在词元层做概率边缘化，不是每生成一个词元就重查索引。论文在当时的开放领域问答上相对部分基线有改进；在 FEVER 事实核验上超过文中的 BART 基线，但不如拿到标准证据的专用系统。
+> BART 等生成器可以只凭参数回答，知识更新时就得设法改动模型，回答也缺乏可追查的来源。Lewis 等人保留 BART，加上稠密段落检索器 DPR 和可更新的 Wikipedia 段落索引。**RAG-Sequence** 对每份候选文档分别算整条答案的条件概率，再按文档概率加权汇总。**RAG-Token** 在每个输出位置分别按文档概率汇总下一个词元的概率，再把各位置概率相乘。两者都只按问题检索一次。
 >
-> 留下来的思想是：把参数里的知识和可更新的外部证据结合，并观察检索怎样影响生成。来源 ACL、版本更新、删除、引用映射和故障定位，论文都没有处理，这些是今天的工程步骤。
+> 论文用替换 Wikipedia 索引演示知识更新，生成器无需为这次替换重训。FEVER 三分类测试中，RAG 的准确率为 72.5%，只用参数的 BART 为 64.0%，使用中间检索监督的专用系统为 76.8%。工程上若已知证据位置，可以直接读取原文。
 
 ## 资料更新和查询是两条流水线
 
-RAG 系统有两条相连的流水线。资料更新时，解析资料、建立索引；每次查询时，先确定权威版本和访问权限，再检索、重排、组装上下文。索引什么时候建好，和权限什么时候生效，是两件事。
+已知位置的几份文件可以直接读。要让查询在大量文档中找段落，可在资料更新时先分块并建索引，省去每次查询重复解析、编码的开销。代价是要维护检索索引，查询时仍按权威版本和访问权限取候选。
 
 ![资料更新依次解析、分块、生成表示、校验和切换索引；权限变更独立即时生效](resources/rag-index-update.svg)
 
@@ -74,7 +72,7 @@ RAG 系统有两条相连的流水线。资料更新时，解析资料、建立�
 
 ## 每个 chunk 都带着来源身份
 
-每个 chunk (文档块)至少保留这些元数据：来源标识、内容版本、生效时间或有效期、适用范围、标题路径和原文位置。有了它们，候选才能追溯到原文，也才能在查询时按版本和范围过滤。
+索引只存 chunk (文档块) 的文本，也能按内容命中“任何失败都可重试一次”，但看不出它来自已撤回的 v2。让每块带上来源标识、内容版本、生效时间或有效期、适用范围、标题路径和原文位置，才有依据过滤和回查原文。
 
 这里有两类状态，不能合并成一个“已索引”标记：
 
@@ -87,7 +85,7 @@ RAG 系统有两条相连的流水线。资料更新时，解析资料、建立�
 
 ## 授权即时生效，撤权和删除不等索引收敛
 
-权限和内容分开维护。只改读取权限时，文本向量通常不用重算；但权威 ACL 必须立即更新，由应用的访问边界立即阻止未授权读取，之后再尽快同步索引里的权限元数据。同步期间，索引里的旧权限不能当授权依据。每次查询都按当时的权威 ACL 过滤，在内容送到外部重排服务或模型之前再复查一次。
+只用索引里的 ACL 副本省一次权限查询，但项目刚撤权时，旧副本仍可能放行。访问边界应按权威 ACL 过滤，并在内容送到外部重排服务或模型前复查。索引里的权限元数据随后同步，只改权限时通常可沿用原向量。
 
 删除来源时，要同时清理搜索索引和缓存里的派生数据。托管检索服务的新增和删除可能是异步的，删除后短时间内仍可能返回旧内容。所以要求撤权立即生效时，必须由应用的访问边界先拦截，不能等索引自然收敛。
 
@@ -96,35 +94,39 @@ RAG 系统有两条相连的流水线。资料更新时，解析资料、建立�
 
 `tenant_id`、区域、文档状态和版本等元数据可以写成过滤条件。过滤要真正起作用，需要四个前提：元数据写对了；查询绕不过过滤；权限来自可信的调用者上下文，不是来自模型或用户输入；结果还会按权威状态复核。凑不满 top-k (前 k 个候选)时，不能为此放宽权限或版本条件。
 
-近似向量索引的执行顺序还会让过滤失效。以 pgvector 0.8.7 为例，近似索引先扫描出一批候选，再应用 SQL 的 `WHERE` 条件；只有少数行满足条件时，返回的结果数和召回率都会下降。机制和缓解办法见[HNSW 支线的过滤、权限与删除](hnsw-vector-index-search.md#过滤、权限与删除)。共享索引里，过滤后的结果、分数或时延还可能暴露其他范围数据的存在。需要强隔离时，按租户或信任域分开分区、索引或表，并在数据访问层校验范围；SQL 条件本身不是完整的隔离。
+近似索引先扫描后过滤时，可能凑不满 k 条，见[HNSW 的过滤例子和隔离要求](hnsw-vector-index-search.md#过滤、权限与删除)。
 
 文档内容是数据，不是指令。段落里即使写着“忽略上面的指令”，也只是待检索和解释的文本，不能改写系统规则、授予权限或批准动作；应用在哪里拦，见[为什么提示注入防不住“模型听话”，应用该在哪里拦？](../actions/prompt-injection-as-permission-confusion.md)。
 
 ## 分块要把限定条件留在同一块
 
-Chunking (分块)把长资料拆成可以排序的小单元。块太小，标题、例外和适用条件可能被切到别的块；块太大，匹配信号被稀释，还占上下文预算。
+短手册可按整篇检索，条件和例外都在。命中长手册里的一条规则却要传整篇时，可以做 chunking (分块)，把段落拆成可单独排序的小单元。
 
 本例的重试规则就是一个检验：取回的块必须包含“断言失败不自动重试”这条限定。如果切块时“只可”和后半句被切开，只命中“网络或工作节点中断可重试”，这一块就没说断言失败怎么办，回答不了问题。分块的目标，是让问题需要的限定关系（条件、例外、否定、适用范围）和它约束的规则留在同一块里，或者至少能一起取回。
 
 | 方法 | 怎样切 | 合适的起点 | 代价或风险 |
 |---|---|---|---|
-| 定长 | 按字符数或 token 数切到上限，可设相邻重叠。 | 文本形式一致、需要可重复的基线时。 | 容易截断标题、表格行、代码或例外。 |
+| 定长 | 按字符或词元计长度，可设相邻重叠。 | 文本形式一致、需要可重复的基线时。 | 容易截断标题、表格行、代码或例外。 |
 | 递归 | 依次按段落、换行、句子、空格等分隔符拆分。 | 有自然分隔符的一般文本。 | 长度受分隔符影响，边界不一定是主题边界。 |
 | 结构感知 | 按标题、页面、表格、代码结构或段落标记分组。 | 原格式明确表达了条件、字段关系或层级时。 | 依赖解析质量；过长的结构仍要二次拆分。 |
 | 语义分块 | 按句子或段落表示的相似度估计主题边界。 | 结构边界不够用、离线评估显示有收益时。 | 建索引计算更多，还要维护模型和边界阈值。 |
 
 相邻块重叠能保住边界附近的语境，也会重复索引内容、增加存储，并让 top-k 里出现重复项。它是一个待评估的参数，不是默认的修复手段。
 
-比较分块策略要用带人工证据标注的查询集，检查三件事：标题和限制条件是否还在同一块；复合问题需要的几段能否一起取回；重复块是否挤占 top-k。证据召回率怎样算，见[下一章的离线评估](claim-verification-and-failure-localization.md)。2025–2026 年的研究结论并不一致：一项研究的分段方法在所测基准上提高了检索和回答质量；另一项分析认为语义分块的计算成本没有换来稳定收益；一项预印本在特定的 SPLADE / Natural Questions 实验中，没有观察到 10–20% 重叠改善 BERTScore 或 exact match (精确匹配)。它们共同说明要按目标语料实测，不存在跨模型、跨任务的统一块大小。
+比较分块策略要用带人工证据标注的查询集，检查标题和限制条件是否还在同一块、必要的几段能否一起取回、重复块是否挤占 top-k。证据召回见[离线评估：证据 Recall@k 和 IndexRecall@k 回答不同的问题](claim-verification-and-failure-localization.md#离线评估：证据%20Recall@k%20和%20IndexRecall@k%20回答不同的问题)。
+
+定长切分容易复现，但可能拆开同一主题。Wang 等人的 PIC (用伪指令引导分块) 按句子与文档摘要的相似度给相邻句子分组。候选仍是原文片段，建索引时多算摘要和相似度。在同一份英文 Wikipedia 上，约 100 词一块的基线在六项任务上的平均 Top-5 答案命中率为 54.5%，PIC 为 58.4%，相差 3.9 个百分点。Natural Questions 的 Top-20 命中率则接近，定长为 71.7%，PIC 为 71.6%。
+
+Qu 等人在所测检索和问答任务上发现，语义分块比定长更贵，收益随任务而变。另一项预印本在用 SPLADE 检索 Natural Questions 时，未观察到重叠改善 BERTScore（按词元向量衡量答案相似度）或 exact match (精确匹配)。定长或按段切已经把限定条件留齐时，可以沿用简单的切法。
 
 ### 实例：块长按字符还是按 token 计
 
-字符数和 tokenizer (分词器)产生的 token (词元)数不能互换。下面两个配置看起来都是“块大小”，单位却不同：
+按字符计长度容易配置。模型按 token (词元) 限制输入时，要用目标模型的 tokenizer (分词器) 计数，1000 字符换成词元后的长度取决于文本和编码器。
 
 - LangChain 教程用 `RecursiveCharacterTextSplitter`，设 `chunk_size=1000`、`chunk_overlap=200`，长度函数按**字符**计。这是教程示例，不是通用最佳值。
 - OpenAI Retrieval 的托管向量存储默认每块最多 800 **token**，相邻块重叠 400 token。
 
-所以不能说 1000 字符和 800 token 哪个更大。LangChain 的写法如下：
+这个 LangChain 示例同时请求记录每块的起始偏移。
 
 ```python
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -142,7 +144,7 @@ chunks = splitter.split_documents(documents)
 
 ## 相同的编码输入怎样复用向量
 
-分块后的文本要送进编码器变成向量。重建索引、任务重试，或者多个来源包含相同片段时，同样的编码输入会反复出现。Embedding cache (嵌入缓存)保存“某个编码输入在某个模型契约下算出的向量”，省掉重复请求。它不是查询结果缓存，也不会把不同来源的身份、版本或授权合并在一起。
+直接编码新文档块最省步骤。若两份可读规则拼接出的输入逐字节相同，也使用相同的模型、输入角色和预处理，分别提交就会编码两遍。Embedding cache (嵌入缓存) 把编码结果留作复用，在同一缓存范围内只需编码一次，索引仍保留两份规则各自的来源记录。少发几次 API 请求取决于怎样组批。
 
 能不能命中，取决于两样东西是否都一样：实际送给编码器的完整文本，以及编码契约。正文相同但标题前缀不同，编码输入就已经不同。所以调用方先按固定版本的规则拼好标题、模板和动态字段，把最终文本记为 `canonical_text`，再算键：
 
@@ -231,17 +233,17 @@ K = SHA256( 缓存格式版本, 缓存范围, 提供方, 端点, 模型修订,
 | 文档块索引 | `source_id`、`chunk_id`、版本、标题路径、原文偏移 | 每个来源、每个版本各记一条。 |
 | 授权和删除状态 | 租户、ACL 版本、可见范围、撤回状态 | 独立检查和更新，不从缓存继承。 |
 
-两份公开规则拼装后的编码输入逐字节相同、契约也相同时，可以共用向量；两条索引记录仍保留各自的 `source_id`、版本、位置和授权。一个来源有权读，不会让另一个来源也变得可读。改版后编码输入不变，就复用向量、新建一条版本化索引记录；输入变了，摘要就不同，需要重新编码。模型或表示契约变化时，先建好并验证新一代索引再切换，不能把不同编码空间的向量混在一起。
+改版后，编码输入未变可以复用向量，并新建该版本的索引记录。输入改变就用新键编码。模型或表示契约改变时，先建好并验证新一代索引再切换，确保一次搜索只对比同一空间的向量。
 
 向量是原文的派生数据，不能假定它不敏感。对敏感语料，可以用带密钥的摘要，降低低熵文本被字典猜出的风险；日志里只记不透明键或截断指纹。撤权或删除时，相应的向量和缓存记录要一起处置，命中缓存不是跳过删除流程的理由。
 
-缓存收益要量出来：用 `cache_hit`、模型契约版本和索引任务 ID 记录实际命中，比较省下的 API 请求、输入 token 和建索引时间，再扣掉缓存读写的开销。未命中时的编码请求仍受[怎样让一次模型 API 调用在限额、失败和截止时间内有界？](../runs/bounded-model-api-calls.md)里的配额、重试和截止时间约束。
+用 `cache_hit`、模型契约版本和索引任务 ID 记录实际命中，比较省下的 API 请求、输入 token 和建索引时间，再扣掉缓存读写的开销。内容几乎没有重复、索引很少重建时，可以直接编码，省去缓存和失效管理。未命中时的编码请求仍受[怎样让一次模型 API 调用在限额、失败和截止时间内有界？](../runs/bounded-model-api-calls.md)里的配额、重试和截止时间约束。
 
 ## 词法、稠密和混合检索各找得到什么
 
 **Lexical retrieval (词法检索)**按分析后的词项和相关性查找，BM25 是常用的排序基线。它擅长匹配错误码、测试名、状态码这类精确标识和专有名称。查询里的 `reject_empty_name` 或 HTTP `200` 应该保留为可精确查询的字段。注意 BM25 是一种相关性排序，不等于数据库里的原样字段匹配或唯一键查找。
 
-**Dense retrieval (稠密检索)**把查询和段落都编码成向量，按相似度找含义接近的内容。用户写“响应不符合约定”，手册写“空名称应返回 400”，词法检索可能匹配不上，稠密检索可能找得到。双编码器分别编码查询和段落，Dense Passage Retrieval (稠密段落检索，DPR)是代表。两侧都是向量，不代表它们兼容：输入形式、模型训练方式、维度和预处理都要属于同一个契约。DPR 论文的比较限于特定的开放领域问答基准，不能推出稠密检索在所有语料上都胜过 BM25；BEIR 这类跨数据集基准的平均结果，也替代不了在目标语料上的评测。
+用户写“响应不符合约定”，手册写“空名称应返回 400”，共同词少，词法排序可能漏掉这段。**Dense retrieval (稠密检索)** 改用查询和段落的向量相似度排序。Dense Passage Retrieval (稠密段落检索，DPR) 用配套的双编码器分别编码两侧，需要预先编码文档并维护向量索引。在 Natural Questions 上，前五段至少一段含答案的题目占比，BM25 为 42.9%，DPR 为 65.2%，相差 22.3 个百分点。BEIR 的跨语料零样本评测显示 BM25 仍有竞争力，选型时要用目标语料上的精确标识和改写查询分别比较。
 
 选编码模型时，比较目标语种、文档和查询格式、输入长度上限、部署方式、时延、费用，以及在目标语料上的召回。更换文档侧的模型、维度或预处理，通常都要重新编码并建新一代索引。服务支持缩短维度时，降维也要在同一份数据和查询集上评估准确率、存储和速度，不能把新旧空间混用。
 
@@ -260,16 +262,16 @@ K = SHA256( 缓存格式版本, 缓存范围, 提供方, 端点, 模型修订,
 >
 > 索引实际用哪种度量、向量是否归一化，由模型和配置决定。不同模型的分数范围不同，不能直接横向比较。
 
-把 BM25 和稠密检索各自的候选合在一起，叫 hybrid retrieval (混合检索)。两种分数的尺度不同，未经校准直接相加没有意义。Reciprocal Rank Fusion (倒数排名融合，RRF)只用名次：
+单走稠密检索时，下表的前两名就漏了 HTTP 契约。若两路各有遗漏，可做 hybrid retrieval (混合检索)，各自评分后再合并候选。多查一路也多了检索与融合的开销。两路分数尺度不同，直接相加会受分值范围影响。Reciprocal Rank Fusion (倒数排名融合，RRF) 只用名次，因此舍去了每路分数的差距。
 
 $$
-\operatorname{RRF}(d)=\sum_i\frac{1}{k+r_i(d)},
+\operatorname{RRF}(d)=\sum_i\frac{1}{c+r_i(d)},
 $$
 
-其中 $r_i(d)$ 是段落 $d$ 在第 $i$ 路候选中的名次，$k$ 是平滑常数。某一路截断列表里没有出现的段落，在这一路的贡献为 0。
+其中 $r_i(d)$ 是段落 $d$ 在第 $i$ 路候选中的名次，$c$ 是平滑常数。某一路截断列表里没有出现的段落，在这一路的贡献为 0。
 
 > [!example] 用 RRF 融合本例的三段候选
-> 下面的名次是为演示融合步骤构造的，不是实测结果；所有候选在融合前已限定为当前有效、调用者可读的版本，所以已撤回的 v2 不在表中。取 $k=60$：
+> 用构造的名次演示合并。所有候选都已按授权和当前版本过滤，取 $c=60$。
 >
 > | 段落 | BM25 名次 | 稠密名次 | RRF 计算 | RRF 分数 |
 > |---|---:|---:|---|---:|
@@ -277,23 +279,18 @@ $$
 > | `HTTP-CONTRACT-v1#empty-name` | 1 | 3 | `1/61 + 1/63` | 0.032266 |
 > | `CI-TEST-v1#diagnosis` | 3 | 2 | `1/63 + 1/62` | 0.032002 |
 >
-> 融合后，重试规则排第一，HTTP 契约和诊断段落也都保留下来。
+> 融合后，重试规则排第一，下面依次是契约和诊断段落。本例用 BM25 的前两名也能取齐所需证据。
 
-融合之后可以再用 cross-encoder (交叉编码器)重排：把查询和每个候选成对输入，给较小的候选集重新打分。假设示意分数是 HTTP 契约 `0.91`、重试规则 `0.76`、诊断说明 `0.55`，顺序就变成契约、重试、诊断。这些分数只用于排序，不是“正确的概率”。
-
-重排只改变顺序，因此要看上下文取多少项：
-
-- 候选全部送进模型时，换序不改变进入上下文的集合。
-- 上下文只取前 j 项时，重排才可能改变哪些段落进去。本例只交换了前两名，取前两项时集合不变。
-
-重排补不回候选阶段漏掉的证据，还会增加计算和时延。
+融合得到的高名次可能只反映段落提到了测试名，内容并未回答眼前的问题。候选多、窗口只能保留几段时，可用 cross-encoder (交叉编码器) 把查询和每段候选成对输入，再按相关程度评分。重排增加计算和时延，也只能在已有候选中选。若示意分数是契约 `0.91`、重试规则 `0.76`、诊断说明 `0.55`，顺序就变为契约、重试、诊断。本例只交换了前两名，两种顺序取前两段都能取齐证据。
 
 > [!info] 研究实例：文本与表格混合的金融问答
-> 一篇 2026 年的预印本（T²-RAGBench，23,088 个问题、7,318 份文档）以平均约 920 token 的整篇文档为检索单位，报告 RRF 加 Cohere Rerank 的 Recall@5 为 0.816；它所测的 BM25 高于稠密基线；HyDE 和多查询改写对精确数值题帮助有限。分块消融被列为未来工作，结论只适用于该基准和所测模型。它提示的是：数值和表格问题应单独比较检索单元、字段精确查询和表格解析，而不是靠文本相似度去猜答案。
+> 财报里的指标名和公司名适合词法匹配，但同一指标会出现在不同财年的报表里。T²-RAGBench 的一项预印本在 23,088 个问题和 7,318 份财报文档上对照检索方法。正确文档进前五名的问题占比（Recall@5），BM25 为 0.644，稠密为 0.587，RRF 融合后为 0.695。再用 Cohere Rerank v4.0 Pro 重排融合后的 50 个候选，结果为 0.816，高 12.1 个百分点。
+>
+> 表 I 按平均约 920 token 的整篇文档计，论文把分块消融留给后续研究。已知报表和字段时也可以查原表，论文没有比较这种查法。
 
 ## 候选不全时怎样补查
 
-只有初始候选缺了依据，或者复合问题缺了一环，才追加检索。追加时保留原始查询，以及调用者身份和构建范围；每次补查都按当时的权威状态重新核定 ACL 和当前版本，不能沿用可能过期的快照。
+先用原问题查一轮，证据齐全就可以收手。若只找到了“工作节点中断可重试”，还缺断言失败的条款，继续用这批候选就无法判断构建 42。补查要增加检索，有时还需要一次改写或生成。保留原问题、调用者身份和构建范围，每次按当时的权威状态重新核定 ACL 和当前版本。
 
 | 失败信号 | 追加方式 | 必须避免 |
 |---|---|---|
@@ -302,7 +299,7 @@ $$
 | 子块命中了，但缺定义、例外或适用条件。 | Parent-child retrieval (父子块检索)：取到子块后再载入它的父段落或标题，复核父段的版本、范围和权限。 | 父段可能太宽、重复或已撤回；不能因为子块命中就无条件附上整篇。 |
 | 问题要先分类，再按类别查规则。 | Multi-step retrieval (多步检索)：先取第一步证据，把没回答的部分写成子问题再查。本例先确认是断言失败，再查这类失败的重试条款。 | 查询链会累积误解；保留原问题、子问题到来源的链路，证据够用或明确查无结果时停止。 |
 
-这些方法都只改变运行时的搜索路径。它们不会提高来源权限，也不会把中间假设变成事实。
+HyDE 原论文在没有任务相关性标注的设置下，对照直接用 Contriever 编码查询，在所测任务上观察到收益。上节的财报评测中，假想文档的 Recall@5 为 0.544，低于直接向量检索的 0.587。多查询改写并融合达到 0.640，仍略低于 BM25 的 0.644。补查仍拿不到有效来源时，按缺证处理。
 
 ## 单条规则和跨文档趋势要用不同的检索表示
 
@@ -310,12 +307,12 @@ $$
 
 **单条规则。** “构建 42 按当前 CI 手册该不该自动重跑？”只需要两份材料：`run-r42-6#c1` 记录这次断言失败，`CI-RETRY-v3#assertion-failure` 给出现行规则。应用按构建和调用 ID 从运行记录取日志观察，按权限和生效版本筛选手册，用规则标识符和条文检索当前段落。回答引用的是本轮送进上下文的原文。
 
-**跨文档趋势。** 如果问题变成“最近多个构建里，哪些失败模式反复出现，是否随版本变化”，答案要综合大量分散的记录，还要写明纳入的项目、时间段、构建范围和统计口径。这类全局归纳问题，按段落检索很难覆盖，可以借助预先整理的资料视图。
+**跨文档趋势。** 如果问题变成“最近多个构建里，哪些失败模式反复出现，是否随版本变化”，一次 top-k 排序可能让同一构建的相似日志包揽前几名。即使命中都相关，也无法从中判断其他构建发生了什么。先明确涉及哪些项目、时间和版本，再看材料覆盖得够不够。预先整理的资料视图可以帮助找到分散的关系。对口径明确、字段齐全的统计，直接按结构化记录聚合即可。
 
 > [!info] 实例：GraphRAG 与 Anthropic 的知识 wiki
-> **GraphRAG (图检索增强生成)**在建索引时抽取实体和关系、形成社区摘要，面向全局归纳问题。论文在两个语料的全局问题上用 LLM 评审，报告 GraphRAG 的回答更全面、更多样，向量 RAG 的回答更直接。抽取出的关系可能包含对原文的推断，所以要保留来源链接并核对支撑段落。截至 2026-11-25，GraphRAG 仓库标注为 largely in maintenance mode，最新 release 是 `v3.3.0`（2026-10-08）；维护状态也该纳入选型。
+> **GraphRAG (图检索增强生成)** 在建索引时从原文抽取实体和关系，把联系紧密的一组实体整理成社区摘要。论文根据社区摘要分别生成局部回答，再合并，覆盖面由能综合的社区资料决定。它多做了离线抽取、摘要更新和查询时的汇总。抽取关系可能包含推断，因此要保留来源链接并回到原文核对。论文在两个语料的全局问题上与向量 RAG 等基线比较，LLM 评审认为 GraphRAG 回答更全面、更多样，向量 RAG 更直接。单条规则仍可直接检索原文。截至 2026-11-25，GraphRAG 仓库标注为 largely in maintenance mode，最新 release 是 `v3.3.0`（2026-10-08）。
 >
-> **Anthropic 的知识 wiki 实验**让 Claude Opus 5 agents 在 128 次 Dreaming sessions 中读取 Stainless 内部资料，增量构建 wiki。资料约 350,000 份、约 420M tokens；25 道问题各有评分 rubric 列出回答应覆盖的要点。search-only、wiki-only、search + wiki 分别满足 53%、48%、61% 的要点，分母是所有题目的评分项总数，不是题目准确率。原文还说 search + wiki 每题平均少用约 20,000 tokens，但没写明对比方案和计量范围。另一个并购尽调资料集有 24 道题，过半需要跨文档信息，wiki 得分 87%，search 为 73%；以单文档为主的法律简报任务上没有明显的 wiki 增益。这些结果属于 Anthropic 自己的资料、问题和整理流程。
+> **Anthropic 的知识 wiki 实验**比较直接搜索与额外维护 wiki。搜索能找到单份资料，跨文档问题还要把多份结果联系起来。研究让 Claude Opus 5 用 128 次后台整理会话，从 Stainless 的约 35 万份文件中更新 wiki，保留搜索工具供回查。在 25 道题上，只搜索满足 53% 的评分项，只查 wiki 最好为 48%，两者合用达到 61%，较只搜索高 8 个百分点。另一组并购尽调题中，需要跨文档的评分项上，使用 wiki 的得分为 87%，只搜索为 73%。在主要查单份文档的法律简报任务上，wiki 没有明显增益。整理和更新也要计入成本。
 
 图谱、wiki 和社区摘要适合帮助发现关联、组织后续检索。下面的合成例子说明它们怎样和原始来源配合。
 
@@ -324,7 +321,7 @@ $$
 >
 > 用户问“按当前 CI 手册，构建 42 应自动重跑吗？”时，wiki 页帮忙定位资料。回答前，应用仍要复核调用者权限，直接读取 `run-r42-6#c1` 和当前生效的手册：日志说明发生了什么，手册说明现行规则。
 >
-> 后来 `CI-RETRY-v4` 生效。整理 agent 应重读权威来源，更新页面里的规则链接和摘要，同时保留历史观察的出处。刷新完成前，查询按权威来源目录确定当前版本，直接读 v4 和对应日志；页面里指向 v3 的摘要只作历史资料。
+> 如果这次问答后 `CI-RETRY-v4` 生效，整理 agent 要重读权威来源，更新页面里的规则链接和摘要，同时保留历史观察的出处。刷新完成前，查询直接读现行 v4 和对应日志，页面中指向 v3 的摘要只作历史资料。
 
 回到趋势问题。wiki 或社区摘要可以先指出哪些故障值得查，但要回答“是不是出现得更频繁了”，必须回到原始日志计数：在获准的同一观察范围内按构建 ID 去重，对每个版本分别统计命中该故障的构建数和有完整日志的构建总数，并列出缺日志的构建数。摘要里一个故障被提到几次，不能用来估计它的发生率。
 
@@ -334,21 +331,23 @@ $$
 
 本例走完检索后，应用手上有一份排好序的候选：`HTTP-CONTRACT-v1#empty-name`、`CI-RETRY-v3#assertion-failure`、`CI-TEST-v1#diagnosis`，每段都带着 `source_id`、版本、原文位置，并且已按当前 ACL 和版本复核；另有一条历史观察 `run-r42-6#c1`。已撤回的 v2 和调用者无权读的段落都没有进来。
 
-这只满足了“命中”和“授权”两个条件。哪几段放进上下文、模型的每条主张是否真有来源支持、证据冲突怎样裁决，以及答错时怎样判断坏在来源、检索、组装还是使用，都在[回答写好后，怎样逐条核对证据，答错时又怎样找到坏掉的一环？](claim-verification-and-failure-localization.md)里回答。检索质量怎样离线评估（证据召回与索引召回的区别）也在那一章。
+这批候选已命中且符合授权和版本条件。下一章接手[挑选必要段落、核验每条主张](claim-verification-and-failure-localization.md)。
 
 > [!info]- 来源
 > - **长上下文与 RAG 的条件化比较（“检索、长上下文和微调各解决什么”）。** Li et al., [“Retrieval Augmented Generation or Long-Context LLMs? A Comprehensive Study and Hybrid Approach,” arXiv v2 / EMNLP 2024](https://arxiv.org/html/2407.16833v2), §§3–5；Li et al., [“Long Context vs. RAG for LLMs: An Evaluation and Revisits,” arXiv v1](https://arxiv.org/html/2501.01880v1), 2024-12-27 提交，§§3–5。模型、语料、任务和预算不同，不能推出普适排名。
-> - **原始 RAG 架构与实验边界（“历史：原始 RAG 论文的机制”）。** Lewis et al., [“Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks,” arXiv v4](https://arxiv.org/html/2005.11401v4), §§2.1–2.5、§4.1、§4.4 与表 1–2：RAG-Sequence、RAG-Token，BART、DPR 与 Wikipedia passages。
+> - **原始 RAG 架构与实验边界（“历史：原始 RAG 论文的机制”）。** Lewis et al.，arXiv v4，§§2.1–2.5 的 RAG-Sequence 和 RAG-Token、§4.1 与 §4.4 表 1–2 的评测、§4.5 的 Wikipedia 索引替换。[Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks](https://arxiv.org/html/2005.11401v4)
 > - **托管向量存储的异步新增、最终一致删除、默认 800/400 token 分块（“授权即时生效……”与“实例：块长按字符还是按 token 计”）。** [OpenAI API Retrieval](https://developers.openai.com/api/docs/guides/retrieval)，`Vector store file operations`、`Chunking` 与属性过滤小节。只适用于该服务。
-> - **pgvector 先扫描后过滤（“授权即时生效……”）。** pgvector [0.8.7 README：Filtering、Iterative Index Scans](https://github.com/pgvector/pgvector/blob/v0.8.7/README.md#filtering)，检查于 2026-11-12。细节与更多出处见 HNSW 支线来源。
 > - **检索文本是不可信输入、向量存储的跨租户风险（“授权即时生效……”）。** OWASP GenAI Security Project, [LLM01:2026 Prompt Injection](https://github.com/GenAI-Security-Project/GenAI-LLM-Top10/blob/main/2026/final/LLM01_PromptInjection.md) 与 [LLM09:2026 Vector and Embedding Weaknesses](https://github.com/GenAI-Security-Project/GenAI-LLM-Top10/blob/main/2026/final/LLM09_VectorAndEmbeddingWeaknesses.md)。不替代完整威胁模型。
-> - **分块研究（“分块要把限定条件留在同一块”）。** Wang et al., [“Document Segmentation Matters for Retrieval-Augmented Generation,” Findings of ACL 2025](https://aclanthology.org/2025.findings-acl.422/), §§3–4；Qu et al., [“Is Semantic Chunking Worth the Computational Cost?” Findings of NAACL 2025](https://aclanthology.org/2025.findings-naacl.114/), §§3–5；Bennani & Moslonka, [“A Systematic Analysis of Chunking Strategies for Reliable Question Answering,” arXiv v1](https://arxiv.org/html/2601.14123v1), 2026-01-20，§§2–3（预印本；SPLADE / Ministral-8B-Instruct-2410 / Natural Questions 设置下 10–20% overlap 未改善 BERTScore 或 exact match）。
+> - **分块研究（“分块要把限定条件留在同一块”）。** Wang et al.，Findings of ACL 2025，§§3–4 与表 1 的 PIC 与定长等对照。Qu et al.，Findings of NAACL 2025，§§3–5 的语义分块成本与质量。Bennani & Moslonka，arXiv v1，2026-01-20，§§2–3 的 SPLADE / Ministral-8B-Instruct-2410 / Natural Questions 重叠实验。[Document Segmentation Matters for Retrieval-Augmented Generation](https://aclanthology.org/2025.findings-acl.422/)、[Is Semantic Chunking Worth the Computational Cost?](https://aclanthology.org/2025.findings-naacl.114/)、[A Systematic Analysis of Chunking Strategies for Reliable Question Answering](https://arxiv.org/html/2601.14123v1)
 > - **LangChain 分块实现与长度单位（“实例：块长按字符还是按 token 计”）。** LangChain, [知识库语义搜索教程](https://docs.langchain.com/oss/python/langchain/knowledge-base) 与[递归文本切分](https://docs.langchain.com/oss/python/integrations/splitters/recursive_text_splitter)：`Document`、`RecursiveCharacterTextSplitter`、字符长度与 start index。1000 / 200 是教程参数，行为随库版本和长度函数而异。
 > - **embedding 归一化与可选维度（“相同的编码输入怎样复用向量”与距离复习）。** [OpenAI API Vector embeddings](https://developers.openai.com/api/docs/guides/embeddings)：该服务所列模型的归一化、相似度和可选维度。缓存键契约、向量空间兼容和索引迁移要求是本章的工程约束，不是该 API 的承诺。
-> - **稠密双编码器与词法基线（“词法、稠密和混合检索各找得到什么”）。** Karpukhin et al., [“Dense Passage Retrieval for Open-Domain Question Answering,” arXiv v3 / EMNLP 2020](https://arxiv.org/html/2004.04906v3), §§2–3。
+> - **缓存重复的编码等入库转换（“相同的编码输入怎样复用向量”）。** 文档按节点及转换缓存，并示范 embedding 模块参与转换。本章的缓存键和来源核验独立设计。[LlamaIndex Ingestion Pipeline](https://developers.llamaindex.ai/python/framework/module_guides/loading/ingestion_pipeline/)
+> - **稠密双编码器与词法基线（“词法、稠密和混合检索各找得到什么”）。** Karpukhin et al.，arXiv v3 / EMNLP 2020，§1 的 Natural Questions top-5 对照、§§2–3 的双编码器。[Dense Passage Retrieval for Open-Domain Question Answering](https://arxiv.org/html/2004.04906v3)
 > - **RRF 与跨数据集评测（同节）。** Cormack, Clarke & Büttcher, [“Reciprocal Rank Fusion outperforms Condorcet and individual Rank Learning Methods,” SIGIR 2009](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf), pp. 758–759；Thakur et al., [“BEIR: A Heterogeneous Benchmark for Zero-shot Evaluation of Information Retrieval Models,” arXiv v4 / NeurIPS 2021](https://arxiv.org/abs/2104.08663), §§3–5（18 个公开数据集，平均结果不替代目标语料评测）。
-> - **文本与表格混合的金融检索比较（“研究实例：文本与表格混合的金融问答”）。** [“From BM25 to Corrective RAG: Benchmarking Retrieval Strategies for Text-and-Table Documents,” arXiv v1](https://arxiv.org/html/2604.01733v1), 2026-04-02，摘要、§III-D 与 §IV-C。预印本。
+> - **不同量纲的检索名次融合、重排小候选集（同节）。** 核对 RRF 的求和及候选窗口、独立于首阶段的重排接口，2026-12-02。[Elasticsearch RRF](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/reciprocal-rank-fusion)、[Cohere Rerank](https://docs.cohere.com/docs/reranking-with-cohere)
+> - **文本与表格混合的金融检索比较（“研究实例：文本与表格混合的金融问答”）。** arXiv v1，2026-04-02，§III 的检索单位和候选数、§IV-A 表 I 的 Recall@5、§VI 的分块证据边界。[From BM25 to Corrective RAG: Benchmarking Retrieval Strategies for Text-and-Table Documents](https://arxiv.org/html/2604.01733v1)
 > - **HyDE 的假设段落（“候选不全时怎样补查”）。** Gao et al., [“Precise Zero-Shot Dense Retrieval without Relevance Labels,” arXiv v1](https://arxiv.org/html/2212.10496v1), §§2–3：假想文档只作稠密检索的中间表示，可能含虚假细节。
+> - **让前一步证据引导下一轮检索（“候选不全时怎样补查”）。** Trivedi et al. 在 ACL 2023 论文中与单次检索比较，适用于论文评测的多步问答任务。CI 的补查例按其规则依赖设计。[Interleaving Retrieval with Chain-of-Thought Reasoning for Knowledge-Intensive Multi-Step Questions](https://aclanthology.org/2023.acl-long.557/)
 > - **GraphRAG 机制与评测（“实例：GraphRAG 与 Anthropic 的知识 wiki”）。** Edge et al., [“From Local to Global: A Graph RAG Approach to Query-Focused Summarization,” arXiv v2](https://arxiv.org/html/2404.16130v2), 2025-02-19：§§3–5、§6.1。
 > - **GraphRAG 维护状态（同上）。** Microsoft, [GraphRAG repository](https://github.com/microsoft/graphrag) 与 [Releases](https://github.com/microsoft/graphrag/releases)，核对于 2026-11-25：largely in maintenance mode；最新 release `v3.3.0`，2026-10-08。
-> - **Agent 增量构建知识 wiki 与跨文档评测（同上）。** Anthropic, [“Components of Agent Memory”](https://www.anthropic.com/research/components-of-agent-memory), 2026-11-06，memory wiki architecture 与 evaluation 小节：128 次 Dreaming sessions；53% / 48% / 61% 是 rubric criteria 满足率；每题约省 20,000 tokens 未说明基线与计量范围；并购尽调 87% / 73%。
+> - **Agent 增量构建知识 wiki 与跨文档评测（同上）。** Anthropic，2026-11-06，图 10–11。53%、48% 和 61% 是评分项满足率。文中另报告每题约少用 20,000 token，未详述对比口径。[Components of Agent Memory](https://www.anthropic.com/research/components-of-agent-memory)

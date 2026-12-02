@@ -21,14 +21,14 @@
 
 三种计数都不等于存储大小。限制请求或字段的字节数，要按明确的编码（如 UTF-8）另算字节。
 
-JavaScript 里三种单位各有对应的 API：
+若输入框最多收三个可见字符，直接用 JavaScript 的 `.length` 会把这个合法的输入数成五个。按码点迭代能合并 😀 的代理对，仍会把 `e` 与组合重音分开，数成四个。按用户感知的字符限制长度时，可以先做字素分段。若要沿用 JavaScript 字符串的下标，则仍用码元。
 
 ~~~javascript
 const sample = 'A😀e\u0301';
 sample.length;                                   // 5：UTF-16 码元数
 Array.from(sample).length;                       // 4：按码点迭代
 const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
-Array.from(segmenter.segment(sample), p => p.segment); // ['A', '😀', 'é']
+Array.from(segmenter.segment(sample), p => p.segment); // ['A', '😀', 'e\u0301']
 ~~~
 
 `Array.from` 和字符串迭代把有效的代理对合成一个元素，孤立的代理单独成为一个元素。`Intl.Segmenter` 的 grapheme 模式按 locale (语言环境) 和运行时实现的规则切字素簇。UAX #29 定义的默认扩展字素簇是可复现的规则，但允许语言或应用 tailor (定制)，所以某个运行时的输出不能等同于当前 UAX #29 每条边界规则。
@@ -90,7 +90,7 @@ const byGrapheme = (text, locale = 'en') => isPalindrome(
 
 const text = 'e\u0301x\u0301e';
 byCodePoint(text); // true：码点序列 e, U+0301, x, U+0301, e 首尾对称
-byGrapheme(text);  // false：字素簇 'é', 'x́', 'e' 首尾不同
+byGrapheme(text);  // false：字素簇 'e\u0301', 'x\u0301', 'e' 首尾不同
 ~~~
 
 是否规范化又是另一项独立决定：`'éxe\u0301'`（首字为预组 é）直接按字素簇比较为 false，因为 U+00E9 与 `e\u0301` 是不同的字符串；先 NFC 变成 `'éxé'` 后再比较为 true。两个函数都不做规范化，也不做大小写折叠。
@@ -101,7 +101,7 @@ byGrapheme(text);  // false：字素簇 'é', 'x́', 'e' 首尾不同
 
 求最长的连续相同字符。按 UTF-16 下标遍历时，`'😀😀A'` 里每个 emoji 会被拆成两个不同的码元，算出的结果是错的；按码点遍历得到 😀、长度 2。
 
-循环多跑一轮到 `i === characters.length`，这个结束哨兵强制结算最后一段；比较用严格大于，长度并列时保留先出现的那段：
+只在碰到不同字符时结算，最后一段就没有触发者，例如 `ABBB` 中的 B 段会被漏掉。可以在循环后单独结算，流式读取时也可以在输入结束时调用同一个结算函数。下面已把码点收集到数组里，为了复用循环内的分支，多跑一轮到 `i === characters.length` 作为结束哨兵。比较用严格大于，长度并列时保留先出现的那段：
 
 ~~~javascript
 function longestConsecutive(value) {
@@ -138,7 +138,9 @@ function longestConsecutive(value) {
 
 ## Trie：按码点共享前缀，匹配契约决定结果
 
-前缀搜索是文本单位与规范化一起起作用的地方：用户键入前缀，系统列出以它开头的标签。Trie (前缀树) 把每个键拆成一串单位，前缀相同的键沿同一条路径向下。本例每条边是一个 Unicode 码点；😀 是一条边，未规范化的组合重音则是另一条独立的边。
+用户键入前缀后，可以逐个检查标签是否以这个前缀开头。只有少量标签时直接扫描就够了。词表很大、查询又频繁时，每次输入 `rep` 都会重查与它无关的标签，只能按完整键找值的哈希表也帮不上忙。Trie (前缀树) 保留前缀匹配规则，把标签按共享前缀分支，先找到 `rep` 的节点，再查它下面的标签。每个节点和子边表都占内存。词表很少增删时，下文的有序数组也能直接定位前缀区间。
+
+本例每条边是一个 Unicode 码点。😀 是一条边，未规范化的组合重音则是另一条独立的边。
 
 先定匹配契约。本例选 NFC：写入的键和查询前缀各自先作 NFC，再判断查询的码点序列是不是某个键的前缀。于是预组 `café` 与 `cafe\u0301` 是同一个键，枚举出的是规范化后的形式。这个选择改变了“前缀”的含义：原键 `'cafe\u0301'` 按原始字符串确实以 `'cafe'` 开头，但它 NFC 后是 `'café'`（末字为 U+00E9），所以用 `'cafe'` 查 Trie 得到 `[]`。NFC 也不折叠大小写，`Report` 不匹配 `report`；要不区分大小写、去重音或合并兼容字符，必须另外定义规则。
 

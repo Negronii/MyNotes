@@ -1,6 +1,8 @@
 # Agent 承担大部分编码后，怎样组织一次大规模兼容迁移？
 
-先确定迁移范围和调用方依赖的行为。Agent (智能体) 写出候选实现后，让候选与基线处理可比的输入，把差异变成可复现的修复任务。独立验收通过后，候选才可以开始交付真实结果、执行正式写入。
+工程师可以逐段移植代码，用现有测试、评审和小流量放量验收。能独立切换的小改动适合这样做。若要移植大量调用点，同时还在给旧版加功能，逐段迁移就要更久地维护两份实现。把紧密相连的步骤一起迁，又会增加一次验收的范围。
+
+可以让 Agent (智能体) 承担移植和差异修复。工程师仍要确定兼容契约、评审和放量，还要为两版回放及差异裁决留出资源。Agent 能否节省时间，要看可验收的补丁产出与返工成本。
 
 **案例。** 本章另设一次报表导出迁移，假定跨账户读取的修复版 `d-new` 已稳定运行。团队以它为起始基线，想降低导出的 CPU 开销。沿用 `user-17` 导出 `acct-17` 的报表 42 的例子。API 持久受理请求后，幂等键 `export-demo-415` 对应任务 `job-demo-731`。worker (工作进程) 领取任务，把 CSV (逗号分隔值) 压缩成可下载的 gzip 文件。本例的导出数据和比较计数都是教学构造。
 
@@ -16,9 +18,11 @@
 
 ## 线上差异怎样变成一条能重跑的证据？
 
-线上可以抽取真实任务做 shadow traffic (影子流量) 比较。稳定版处理已领取的任务，把文件写到这次 attempt 的私有位置，再按原协议提交结果引用、任务状态和用于发通知的 `report.ready` outbox (发件箱) 记录。提交之后，用户才可下载文件。
+先用固定输入做[差分测试](testing-by-failure-boundary.md#差分比较需要独立判据)。若测试用的 CSV 字段里没有换行，候选丢掉字段内换行的缺陷就测不出来。能在独立环境取得有代表性的输入时，可以在那里回放。还缺少真实输入时，可以抽取线上任务做 shadow traffic (影子流量) 比较。它多了线上副本的资源预算，也要保存可比输入和差异记录。
 
-候选只拿到任务副本，权限只允许读受控的数据和写隔离的临时文件。任务提交、消息确认和通知都走原生产路径。给影子执行单独设资源限额，避免争抢生产容量。线上副作用难以隔离或流量太少时，可以在独立环境回放有代表性的输入。
+稳定版处理已领取的任务，把文件写到这次 attempt 的私有位置，再按原协议提交结果引用、任务状态和用于发通知的 `report.ready` outbox (发件箱) 记录。提交之后，用户才可下载文件。
+
+候选只拿到任务副本，权限只允许读受控的数据和写隔离的临时文件。任务提交、消息确认和通知都走原生产路径。给影子执行单独设资源限额，避免争抢生产容量。
 
 可比的输入包括同一份任务参数和同一时点的授权与数据快照。本例先比较两版实际读取的范围和行序，再比较解压后的 CSV 与两版拟提交的任务状态。若外部依赖的返回值每次可能不同，可以先比较两版拟发出的调用参数，再把一次实际调用的结果给两版回放。这样可以分清差异是出在调用前，还是出在处理返回值时。用 differential testing (差分测试) 寻找兼容差异时，授权等关键契约还要按[独立判据](testing-by-failure-boundary.md#差分比较需要独立判据)检查。
 
@@ -111,7 +115,7 @@ flowchart TB
 
 ## Anthropic 的 Messages API 迁移实例（2026-11-25）
 
-2026 年 3 月，Anthropic 先让 Python 调用 Rust 写的输出解析器。团队报告 API CPU 用量下降约 8%–10%，每个输出 token 仍要跨 Python 和 Rust 三次，团队认为收益低于新增的复杂度和维护成本。随后，团队把模型调用前的请求处理与调用后的输出处理都迁到 Rust，图 2 的入口仍有一次 Python 到 Rust 的交接。Claude 大约一周写出了核心请求路径的首版。
+原有 Messages API 用 Python 在模型调用前后处理请求和输出。流量增长时，这层处理本身开始占用大量 CPU。2026 年 3 月，Anthropic 先把输出解析器换成 Rust，保留 Python 的其余路径，便于逐段验证和上线。团队报告 API CPU 用量下降约 8%–10%，但每个输出 token 要跨 Python 和 Rust 三次。团队认为这点收益抵不过新增的复杂度。随后，团队把模型调用前的请求处理与调用后的输出处理都迁到 Rust，图 2 的入口仍有一次 Python 到 Rust 的交接。Claude 大约一周写出了核心请求路径的首版，完整验证与切流用了数月。
 
 原有约 700 条集成测试在进程内运行 Python API 和计费等替身，随实现一起移植后，审计找出逾 100 条被削弱的断言。4 月，Rust 的测试约 98% 通过，影子请求中最初只有约四分之一的输入匹配。前者按测试用例计数，后者按请求计数，一个常见差异就能影响大量请求。例如，Python 会把工具调用 JSON 里的 emoji 写成转义序列，Rust 保留原字符。解析 JSON 得到的值相同，拼入提示词的字节却不同。
 
@@ -123,16 +127,18 @@ flowchart TB
 
 4 月开始用影子流量调试，9 月公开流量陆续迁到 Rust。团队称服务持续在线，功能开发也继续进行。图 15 比较了切换期间的观测值。一个区域的每请求 CPU 用量约降 70%，整个生产环境的每请求内存用量降逾 80%。较短窗口内，客户 Claude Code 请求等到首个输出 token 的耗时中位数约降 20%。在几乎所有这类请求仍由 Python 处理时，延迟就已出现过下降，图中的约 20% 指随后标出的两点之间。
 
-团队把验证视为这次迁移的瓶颈。文章提到的「逾 80%」是到 2026 年 5 月时全公司合入代码中 Claude 编写的占比。迁移本身的编码分工、token 用量、人时和每轮放量门槛仍缺公开数据。
+团队把验证视为这次迁移的瓶颈。文章提到的「逾 80%」是到 2026 年 5 月时全公司合入代码中 Claude 编写的占比。图 15 来自生产切流期间的观测，缺少负载和配置匹配的对照，无法单独估计改写成 Rust 的收益。原文也没有公布本次迁移的编码分工、token 用量、人时和各轮放量门槛，缺少同范围的人工迁移对照。
 
 ## 对照实例：Bun 用同一套测试检查两版（2026）
 
-Bun 从 Zig 移到 Rust，原有 TypeScript 测试可以直接检查两版。六个平台的 CI (持续集成) 测试全过后，移植于 5 月 14 日合并。7 月的工程报告记载，合并前历时 11 天，token 用量按 API 价格折算约 16.5 万美元。报告称有 19 个已知回归，均已修复。其中一个回归来自发布构建去掉了 `debug_assert!` 里的表达式，导致热重载依赖图漏更新。首个正式发布的 Rust 版本是 8 月 20 日的 Bun 1.4。可以用独立测试检查两版的行为，也要用准备发布的构建核查关键路径。
+Bun 原先用代码审查、测试和 AddressSanitizer (内存错误检测工具) 排查 Zig 实现。维护者仍遇到释放后访问、重复释放和错误分支漏释放。迁移希望用安全 Rust 的编译期检查和自动清理来减少这类错误。原有 TypeScript 测试可以直接检查两版，移植后的语言行为和发布构建仍需验收。
+
+六个平台的 CI (持续集成) 测试全过后，移植于 5 月 14 日合并。7 月的工程报告记载，合并前的 Agent 工作历时 11 天，token 用量按 API 价格折算约 16.5 万美元。报告称有 19 个已知回归，均已修复。其中一个回归来自发布构建去掉了 `debug_assert!` 里的表达式，导致热重载依赖图漏更新。首个正式发布的 Rust 版本是 8 月 20 日的 Bun 1.4。作者对人工移植投入的估计没有同条件实测；这份报告能说明该团队的移植投入和已知回归。若现有实现的缺陷可逐个修复、迁移验证成本又高，继续维护原实现仍是可行的选择。
 
 > [!info]- 来源
 > - **Messages API 的边界成本、测试与影子比较的分母、单次模型调用、差异修复与切流观测**。Lance Martin 等，Anthropic Engineering，2026-11-25 网页版，2026-12-01 核对。见 [§01 图 2 与全公司编码占比](https://www.anthropic.com/research/migrating-api-to-rust#incremental-or-all-at-once)、[§02 图 4–9](https://www.anthropic.com/research/migrating-api-to-rust#how-we-verified-the-migration)、[§03 图 10–14](https://www.anthropic.com/research/migrating-api-to-rust#verification-loops)、[§04 图 15–16](https://www.anthropic.com/research/migrating-api-to-rust#lessons-learned)。
 > - **影子副本与生产结果的分工**（“线上差异怎样变成一条能重跑的证据？”）。Istio 1.32 *Mirroring* §Mirroring traffic to httpbin-v2，2026-12-01 核对。GitHub Engineering *Scientist: Measure Twice, Cut Once* §Caveats，2016-02-03 发布、2020-12-03 更新，生产使用限于读操作。[Istio](https://istio.io/latest/docs/tasks/traffic-management/mirroring/#mirroring-traffic-to-httpbin-v2)、[GitHub](https://github.blog/developer-skills/application-development/scientist/#caveats)
 > - **含换行的 CSV 字段用双引号包住**（换行差异的修复）。IETF，[RFC 4180 §2 第 6 条](https://www.rfc-editor.org/rfc/rfc4180.html#section-2)。
-> - **有可执行测试时，代码生成仍可能卡住迁移**（“多个 Agent 怎样同时修，负责人怎样复核？”）。最佳配置中 32.8% 的受测仓库翻译任务通过全部测试。Wang 等，arXiv v2，2025-12-16，§V-C、§VI-A 表 IV。[RepoTransBench](https://arxiv.org/html/2412.17744v2)
+> - **有可执行测试时，代码生成仍可能卡住迁移**（“多个 Agent 怎样同时修，负责人怎样复核？”）。RepoTransBench 的最佳受测配置中，32.8% 的仓库级翻译任务通过全部测试。表 IV 对照的是模型和翻译方法，不能据此估算人工移植时间或这两个生产项目的成功率。Wang 等，arXiv v2，2025-12-16，§V-C、§VI-A 表 IV。[RepoTransBench](https://arxiv.org/html/2412.17744v2)
 > - **读一致以后再逐步改变写入路径并移除旧存储**（“拿到什么证据才交接生产职责？”）。Stripe Engineering，2017-02-02，Part 2–4。[Online migrations at scale](https://stripe.com/blog/online-migrations)
-> - **Bun 的独立测试、合并前投入、已修复回归和正式发版**。Jarred Sumner，2026-07-08，[CI 与合并](https://bun.com/blog/bun-in-rust#get-the-test-suite-passing-in-ci)、[Stats](https://bun.com/blog/bun-in-rust#stats)、[Porting mistakes](https://bun.com/blog/bun-in-rust#porting-mistakes)。[合并 PR](https://github.com/oven-sh/bun/pull/30412)（2026-05-14）、[Bun 1.4](https://bun.com/blog/bun-v1.4#we-rewrote-bun-in-rust)（2026-08-20）。
+> - **Bun 的 Zig 维护背景、独立测试、合并前投入、已修复回归和正式发版**。Jarred Sumner，2026-07-08，[Why Rust?](https://bun.com/blog/bun-in-rust#why-rust)、[CI 与合并](https://bun.com/blog/bun-in-rust#get-the-test-suite-passing-in-ci)、[Stats](https://bun.com/blog/bun-in-rust#stats)、[Porting mistakes](https://bun.com/blog/bun-in-rust#porting-mistakes)。[合并 PR](https://github.com/oven-sh/bun/pull/30412)（2026-05-14）、[Bun 1.4](https://bun.com/blog/bun-v1.4#we-rewrote-bun-in-rust)（2026-08-20）。

@@ -58,7 +58,9 @@ ETag: "report-42-v8"
 
 ### 补丁正文怎样解释
 
-这个资源只接受 JSON Merge Patch（`application/merge-patch+json`）。它按成员名递归合并，规则只有三条：
+若端点用 `PUT` 表达完整替换，甲只想改交付方式和备注，也要送回一份完整的新表示。字段多、改动少时，客户端必须带着未改字段一起提交。这里用 JSON Merge Patch（`application/merge-patch+json`）只表达需要改动的成员，仍用同一个 `If-Match` 检查写入基线。服务端多做一次合并与最终文档校验。客户端天然持有最终表示、需要整体替换时，`PUT` 的输入更直接。
+
+这个资源只接受 JSON Merge Patch。它按成员名递归合并，规则只有三条：
 
 - 补丁里没出现的成员保持不变；
 - 值为 `null` 的成员被删除；
@@ -68,7 +70,7 @@ ETag: "report-42-v8"
 
 Merge Patch 的 `null` 一律表示删除，无法表达“字段存在且值为 `null`”。资源必须保留显式 `null` 时，要为该字段另定表示，或换一种补丁格式。
 
-JSON Patch（`application/json-patch+json`）是另一种语法：正文是由 `add`、`remove`、`replace`、`move`、`copy`、`test` 操作组成的数组，按路径逐条执行，数组元素和 `null` 都按操作解释。两种格式语义不同，调用方不能只凭 `PATCH` 这个方法名猜。服务端应公布自己接受哪些补丁格式，例如在 `OPTIONS` 响应里用 `Accept-Patch`；提交了未声明的格式，回 `415`。
+若只要改收件人数组中的一项，Merge Patch 也得重发整个数组。JSON Patch（`application/json-patch+json`）可以按路径改一个元素，并用 `replace` 把字段设成显式 `null`。正文是由 `add`、`remove`、`replace`、`move`、`copy`、`test` 组成的操作数组，客户端须知道路径和操作顺序，服务端也要验证它们。像本例这样以简单的对象成员合并为主，Merge Patch 更短。服务端应公布接受的格式，例如在 `OPTIONS` 响应里用 `Accept-Patch`，并对不支持的格式回 `415`。
 
 无论哪种格式，整份补丁都必须原子地生效：要么所有修改一起可见，要么一项也不应用。
 

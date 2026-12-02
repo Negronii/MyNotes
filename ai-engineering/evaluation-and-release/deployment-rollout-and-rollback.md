@@ -2,24 +2,17 @@
 
 离线通过只说明：一个冻结的版本组合在验收集上达标。上线还要证明它在真实端点、真实数据边界、峰值负载和运维责任下仍然成立，并且出事时能退回。
 
-本章有两个输入。一是[选型章](model-selection-and-unit-cost.md)交来的月报助手候选甲：任务契约、预筛门槛、每月成功报告目标和成本公式，但还没碰过真实端点。二是主线五的 CI 诊断助手候选 B：它已经按[独立验收与配对统计](holdout-acceptance-and-paired-statistics.md)通过离线发布决策，等着进入小流量。本章依次回答：部署决策看哪些证据，发布的到底是什么，上线分哪几关，小流量时怎样判断停还是放，失败时退到哪里，回滚又撤不回什么。
+月报助手候选甲带着任务契约、预筛门槛和成本公式进入部署核验，下一步是确认真实端点。CI 诊断助手的候选 B 已通过独立验收，接下来要确认容量和生产准入。两个案例分别接续[模型选型](model-selection-and-unit-cost.md)和[独立验收与配对统计](holdout-acceptance-and-paired-statistics.md)。
 
 ## 部署决策要把哪些证据放在一起
 
-选部署方式时，要把四类证据放在一起：候选在目标任务上的评测结果、真实流量的形状、数据边界、团队的运维能力。只有一类证据，定不了方式：
-
-- 任务评测通过，不说明真实端点的限流、区域和数据策略允许这样用；
-- 托管推理省掉自己运营服务的工作，但服务条款、留存和模型生命周期由提供方决定；
-- 自托管能控制模型版本和运行位置，容量、更新、安全和 on-call (值班响应)也随之落到团队身上；
-- “自托管”“端侧”这类标签本身证明不了更便宜、更私密或更快。
-
-四种部署方式各自适合什么条件、要核对哪些责任，对照表在[选型章的部署方式一节](model-selection-and-unit-cost.md)，这里不重抄。
+选部署方式要同时看任务评测、真实流量、数据边界和团队的运维能力。比如甲在合成样例里答对了月报问题，还要查托管端点的区域、限流和数据留存。四种部署方式的适用条件和责任见[托管、自托管、端侧与混合部署](model-selection-and-unit-cost.md#托管、自托管、端侧与混合部署各由谁负责)。
 
 如果考虑自托管，先用[KV 缓存与服务容量](../model/kv-cache-and-serving-capacity.md)估计每个活跃序列的 KV 内存和批处理容量，再在目标硬件上回放代表性峰值负载，检查满足时延目标时的吞吐。没测过同一工作负载，部署选型就还没定；只凭账单或公开基准做不出盈亏平衡结论。
 
 ## 总拥有成本由哪几部分组成
 
-比较部署方式的成本时，不能只拿 API token 价格和 GPU 租赁价对比。total cost of ownership (总拥有成本，TCO) 至少包括：
+月报候选甲的直接推理费估为每月 70 美元，足以给 API 调用做粗预算。要和人工或自托管比较，还得计入返工、值班和闲置容量等支出。total cost of ownership (总拥有成本，TCO) 把这些成本按同一个账期加总。
 
 $$
 \begin{aligned}
@@ -40,7 +33,7 @@ TCO 是一期的总账。把它按[每份成功报告的完整成本](model-sele
 
 ## 发布的是一个版本组合
 
-模型发布不是替换一个二进制文件。下面这些配置要作为一个整体管理，用不可变的 release ID (发布标识)记录：
+已有的[镜像摘要](../../engineering-foundations/practice/build-once-promote-by-digest.md)能标识应用构建产物。诊断助手 A 和 B 可以用同一镜像，只把外部提示词从 p12 换成 p13，单看镜像就辨不出线上误诊用的是哪版提示词。把镜像摘要和外部配置版本一起登记到不可变的 release ID (发布标识) 下，并为该组合保存对应的验收证据。
 
 - 服务商、API 端点和 SDK 版本；
 - 托管模型 ID 与修订，或自托管的权重摘要、精度和推理运行时；
@@ -63,7 +56,9 @@ TCO 是一期的总账。把它按[每份成功报告的完整成本](model-sele
 
 ## 上线分两段、七个阶段
 
-上线按“是否接触真实用户或生产数据”分成两段。第一段四个阶段，都不碰生产：
+一次切全量省去了分流，但会让全部请求暴露给候选。Google SRE 的算例中，候选错误率是 20%，分给它 5% 的流量后，候选失败占全站请求的 1%（5% × 20%）。稳定版的失败另计，判断候选是否达标仍要单看候选流量。分阶段发布保留了对照和回退机会，也要多维护环境、分流和观察窗口。
+
+前四个阶段依次确认端点能否接通、输出是否合格、峰值负载能否承受。它们在上线前运行，若离线实验使用真实历史数据，仍须先取得授权。
 
 ~~~mermaid
 %%{init: {"flowchart": {"nodeSpacing": 12, "rankSpacing": 30}}}%%
@@ -71,12 +66,15 @@ flowchart LR
   A["① 本地 mock<br/>合成准备"] --> G["② 真实端点<br/>合成测试"] --> C["③ 冻结候选<br/>实际输出<br/>独立最终验收"] --> D["④ 上线前容量回放<br/>代表性峰值负载"]
 ~~~
 
-独立验收和容量回放都通过、生产条件也就绪后，才进入第二段的三个阶段：
+独立验收、容量回放和生产准入都通过后，可以开始小流量试运行。若想先确认候选能处理真实载荷，可把部分真实请求复制给候选做影子测试，仍由旧版回复用户。每个被复制的请求会多出一次候选执行，且候选的外部写入必须关闭。用户怎样使用候选输出，要到小流量阶段才能观察。
 
 ~~~mermaid
 %%{init: {"flowchart": {"nodeSpacing": 12, "rankSpacing": 30}}}%%
 flowchart LR
-  G["真实流量前<br/>生产授权<br/>线上监控<br/>值班与回滚责任"] --> S["⑤ 影子（可选）<br/>执行就须通过"] --> P["⑥ 受控小流量<br/>全部准入通过"] --> M["⑦ 真实月末实测<br/>完整 TCO 达标<br/>扩至全面生产"]
+  G["真实流量前<br/>生产授权<br/>线上监控<br/>值班与回滚责任"] --> S["⑤ 影子（可选）"]
+  S -->|通过| P["⑥ 受控小流量"]
+  G -->|略过影子| P
+  P --> M["⑦ 真实峰值实测<br/>完整 TCO 达标<br/>扩至全面生产"]
 ~~~
 
 两段的分界，是测试请求和生产请求的区别：
@@ -96,7 +94,7 @@ flowchart LR
 | ⑦ 扩至全面生产 | 在获准的小流量里，测真实代表性峰值窗口（月报助手是月末）中的内容、结构、p95、失败与重试、限流和费用 | 真实峰值表现和完整 TCO 都达标；未测或未定不扩量，失败就停止候选并回退 |
 
 > [!info] 实例：真实端点测试的凭据与支出控制（OpenAI，核对于 2026-11-12）
-> OpenAI 的 Production best practices 与 API keys 文档建议：应用使用项目服务账号；给密钥设期限，并按“替换 → 验证 → 撤销”的顺序轮换；硬支出上限会在跟踪费用达到上限时停止受影响的 API 流量。这些是 ② 阶段“凭据有效、费用受控”的一种落地方式，不替代团队自己的 on-call 和故障预案。
+> 开发者可以用个人身份跑一次合成测试。共享应用继续用这份凭据，会受该人员权限变更影响。OpenAI 建议应用使用项目服务账号，按“替换 → 验证 → 撤销”的顺序轮换密钥。硬支出上限在已跟踪的费用触顶时停止受影响的 API 流量。② 阶段仍要有人负责查看用量并能主动停测。
 
 ## 月报助手现在停在第一阶段
 
@@ -112,14 +110,15 @@ flowchart LR
 
 ## 小流量期间：停、维持还是放量
 
-候选 B 走的是同一条路，只是已经走得更远。CI 诊断助手的当前版本 A（提示词 p12）在服务，B（提示词 p13）通过了离线发布决策：
+CI 诊断助手的 A（提示词 p12）正在服务，B（提示词 p13）已经过独立验收。接下来核对容量和生产准入，再决定是否接入小流量。
 
 ~~~mermaid
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%
 flowchart TD
     Freeze[冻结 B 与验收协议<br/>预先设定门槛] --> Offline{{"离线验收通过？"}}
     Offline -->|否| Keep[B 停止<br/>A 继续服务]
-    Offline -->|是| Canary[B 小流量试运行<br/>A 作为回滚目标]
+    Offline -->|是| Ready[核对容量回放与生产准入<br/>影子若执行也须通过]
+    Ready -->|通过| Canary[B 小流量试运行<br/>A 作为回滚目标]
 ~~~
 
 小流量阶段要分清两件事：“已经观察到违规”和“还没有足够证据放量”。这是放量通用的加流、保持、止损三分判定，证据为什么必须可归因到本轮版本，见[新版本怎样逐步放量，出问题时能撤回什么？](../../engineering-foundations/practice/canary-rollout-and-rollback.md#每一轮怎样判定：加流、保持、止损)。AI 候选多出的是质量证据：按下面的顺序判断，质量、服务与成本门槛都按预先约定的观察窗口和核验规则：
@@ -165,10 +164,10 @@ flowchart TD
 
 ## 回滚只恢复平台管理的部分
 
-“切回上一个版本”能撤回的，只有部署平台自己管理的那部分配置。回退目标是否当前安全、与数据兼容、有容量，数据库结构怎样用 expand/contract (扩展/收缩) 保留可回退窗口，平台自动回退管到哪里，这些通用规则见[回退前先确认目标当前安全、数据兼容、有容量](../../engineering-foundations/practice/canary-rollout-and-rollback.md#回退前先确认目标当前安全、数据兼容、有容量)及其后两节。AI 系统多出的问题是：提示词、供应商模型和数据版本都不归部署平台管。
+回退前先[确认旧版本安全、与当前数据兼容且有容量](../../engineering-foundations/practice/canary-rollout-and-rollback.md#回退前先确认目标当前安全、数据兼容、有容量)。AI 应用还要核对外部提示词、供应商模型和数据版本能否一起切回。
 
 > [!info] 实例：Kubernetes Deployment 回滚了什么（v1.37，核对于 2026-11-12）
-> Kubernetes Deployment 可以渐进替换副本，也能回退到之前的修订。官方文档“Rolling Back a Deployment”明确：回滚的是 Pod template。外部的提示词、供应商模型和 API 配置、数据版本、业务状态都不会因此恢复。用 Kubernetes 时，保留带变更记录的修订历史，并确认回退已完成；其他平台也要能把流量切回一个完整、兼容的已验收版本组合。
+> Kubernetes Deployment 回退时还原 Pod template (Pod 模板)。旧模板若引用固定版本的镜像和配置，回退后会重新使用这些引用。若新旧模板都读同一个已改过的提示词地址，回退的 Pod 仍会看到新提示词，应用要按发布记录另行切回旧配置。
 
 所以回滚的对象应当是整个[版本组合](deployment-rollout-and-rollback.md#发布的是一个版本组合)，而不只是服务镜像。
 
@@ -183,11 +182,12 @@ flowchart TD
 
 ## 全量之后，版本靠线上证据决定去留
 
-走完七个阶段，一个版本组合才算全面上线：它有不可变的 release ID，有可退回的上一套已验收组合，有停止门槛和责任人。上线不是终点。线上的错误建议怎样关联到这个 release ID、变成可修复的证据，回到[生产 trace 与指标分母](production-traces-and-metric-denominators.md)；下一轮该改提示词、工具还是权重，见[选择改动对象](choosing-what-to-change.md)。
+一个版本组合完成适用阶段的核验后，才能全面上线。它有不可变的 release ID，有可退回的上一套已验收组合，有停止门槛和责任人。线上的错误建议怎样关联到这个 release ID、变成可修复的证据，回到[生产 trace 与指标分母](production-traces-and-metric-denominators.md)。下一轮该改提示词、工具还是权重，见[选择改动对象](choosing-what-to-change.md)。
 
 主线五到这里结束。[AI 系统设计案例](../design-cases/ai-system-design-cases.md)把五条主线放进三道设计题，从风险一路推到各自的发布证据。
 
 > [!info]- 来源
+> - **对照全量发布与小流量试运行。** Google, [*The Site Reliability Workbook*, “Canarying Releases”](https://sre.google/workbook/canarying-releases/)，2018，“Reducing Risk With Canarying” 与 “Canary Implementation Example”：5% 流量乘 20% 候选错误率为全站 1%；测试接入、阶段数和月报门槛为本章案例设计。
 > - **托管服务的数据与留存条件按端点、功能和设置核对**（“部署决策要把哪些证据放在一起”）：OpenAI，[Data controls](https://developers.openai.com/api/docs/guides/your-data)，核对 2026-11-12，“Storage requirements and retention controls per endpoint”说明应用状态与零数据保留资格有功能级例外。不能代替其他提供方合同和本地数据处理审查。
 > - **模型标识、生命周期、API 结构和价格会变化**（“发布的是一个版本组合”“总拥有成本”）：OpenAI，[Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)、[List models API](https://developers.openai.com/api/reference/resources/models/methods/list)、[Deprecations](https://developers.openai.com/api/docs/deprecations)、[API pricing](https://developers.openai.com/api/docs/pricing)，核对 2026-11-12；创建响应使用模型 ID，模型目录列出 ID 和可选 `shutdown_date`，退役页给出迁移信息；价格页只用于查具体调用路径，不代表完整 TCO。
 > - **输出与 API 兼容性按模型核验**（变化重查表）：OpenAI，[Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)，核对 2026-11-12；结构化格式与函数调用解决不同接口问题，严格模式支持 JSON Schema 子集，schema 合法不证明月报内容正确。

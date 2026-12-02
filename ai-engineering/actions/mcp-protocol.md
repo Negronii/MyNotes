@@ -1,6 +1,8 @@
 # MCP 2026-07-28 怎样把工具从发现接到有权限的执行？
 
-Model Context Protocol (MCP) 让应用用同一种方式接入外部工具。本章先讲长期不变的部分：协议里的三个角色各管什么，MCP 统一了什么、不替谁做什么决定。然后以 2026-07-28 版规范为实例，沿一次只读调用走完全程：固定连接、发现能力、取得令牌、列举工具、执行调用，直到结果回到下一次模型输入。
+一个助手接一个稳定的日志 API 时，直接把 `build_id` 映射成接口参数即可。若多个客户端要接入同一日志服务，各自都要写一套工具发现、参数解析和错误处理。Model Context Protocol (MCP，模型上下文协议)统一这些接入约定。双方要实现协议并处理版本兼容，日志读取和业务授权仍由各自负责。
+
+本章先分清协议里的三个角色，再以 2026-07-28 版规范为例，沿一次只读调用走完连接、发现、授权、工具执行和结果回传。
 
 ## 案例：经日志 MCP server 读取 build 42
 
@@ -30,7 +32,7 @@ MCP 统一的是发现方式、消息格式和传输方式。它不替 host 决�
 
 server 不应因为名字或描述看起来合适就进入模型的工具目录。host 先固定 server 的来源和传输地址，决定由谁维护、谁能改配置、是否允许用户在运行时新增 server，再只挑选完成本任务需要的工具。
 
-MCP 有两种标准传输。它们把消息送到同一个协议边界，但进程和身份条件不同：
+本机工具可以经子进程直接交换消息。若要让多个助手接入同一个远端日志工具，就需要网络传输，并在远端校验调用者。两种传输都使用 JSON-RPC 消息。
 
 | 传输 | 消息怎样到达 server | 身份和权限靠什么承接 |
 |---|---|---|
@@ -41,15 +43,17 @@ MCP 有两种标准传输。它们把消息送到同一个协议边界，但进�
 
 以下各节都以 MCP 2026-07-28 版规范为准（2026-11-12 核对）。
 
+2025-11-25 版先用 `initialize` 协商版本和能力，HTTP 服务端还可用 `Mcp-Session-Id` 维持会话。若协商结果只存在一个实例上，请求落到另一个实例时，就得靠会话路由或共享存储找回。2026-07-28 版把版本和客户端能力放进每条请求，增加了随请求传送的元数据，也让依赖旧会话的部署需要迁移。应用自己的业务状态仍由应用管理。
+
 ### 没有协议会话
 
-这一版移除了协议级 session 和 Streamable HTTP 的 GET 流端点。client 每发一条 MCP 请求都是一个独立的 HTTP POST，不再有先 `initialize`、再靠 `Mcp-Session-Id` 延续能力协商的握手。stdio 进程或 HTTP 连接在操作系统层面仍可能一直开着，但它们不是协议状态。不要把“进程还活着”或“连接还开着”当成前一条请求的版本、能力或授权已被继承。
+这一版移除了协议级 session 和 Streamable HTTP 的 GET 流端点。在 Streamable HTTP 上，client 每发一条 MCP 请求都是一个独立的 HTTP POST。stdio 进程或 HTTP 连接仍能保持打开，每条请求的版本、能力和授权以本次携带的信息为准。
 
 列表变更这类长期通知，由 client 主动发一个 `subscriptions/listen` 请求，在它的响应流上接收。
 
 ### 每条请求在 `_meta` 里声明版本和能力
 
-每条 JSON-RPC 请求都要在 `params._meta` 里声明协议版本和 `clientCapabilities`。client 可以先调用 `server/discover` 了解 server：server 必须实现这个方法，client 也可以跳过它，直接在后续请求里声明版本。`clientInfo` 可选，规范建议每条请求都带上。
+每条 JSON-RPC 请求都要在 `params._meta` 里声明协议版本和 `clientCapabilities`。服务的版本和能力已知时，client 可以直接调用。若未知，可先多发一次 `server/discover`，避免直接调用才发现版本不兼容。server 必须实现这个方法，发现结果可按返回的条件缓存。`clientInfo` 可选，规范建议每条请求都带上。
 
 两个方向的能力不要混淆：发现响应里的 `supportedVersions` 和 `capabilities`（例如 `tools`）说明 server 支持什么；请求里的 `clientCapabilities` 说明 client 自己支持什么。本例的 `clientCapabilities` 是空对象，表示这次请求没有声明额外能力。
 
@@ -97,7 +101,7 @@ Mcp-Method: server/discover
 
 ### HTTP 头与正文的映射
 
-Streamable HTTP 把部分消息字段复制到请求头，便于网关路由和过滤。每条含 JSON-RPC 请求的 POST 都要带：
+网关可以按 `/mcp` 转发，但仅凭 URL 分不出 `tools/list` 和 `tools/call`。新版把部分消息字段复制到请求头，供网关路由或计量，服务端要校验与 JSON-RPC 正文一致。
 
 | 请求头 | 取值 | 何时必须 |
 |---|---|---|
@@ -111,7 +115,7 @@ Streamable HTTP 把部分消息字段复制到请求头，便于网关路由和�
 
 ## 第一个受保护请求怎样换到 `T_mcp`？
 
-MCP 的 HTTP OAuth 授权是可选机制，只适用于选择用它保护远端 HTTP 资源的 server，授权请求必须经 HTTPS。受保护的 MCP server 充当 OAuth resource server (资源服务器)。
+应用已有面向日志服务的有效令牌时，可以直接随请求发送。初次接入若不知道该找谁取得 `builds:read`，client 可以按 MCP 的 HTTP OAuth 机制从 401 挑战和资源元数据找到授权服务器，代价是多几次发现和授权的往返。远端 server 可选择采用这一机制，此时它充当 OAuth resource server (资源服务器)，授权请求必须经 HTTPS。
 
 **图 1：发现 server、首次受保护 `tools/list` 收到 401、用户授权并带 `T_mcp` 重试**
 
@@ -140,7 +144,7 @@ server 每次都要确认令牌由它认可的授权服务器签发、确实面�
 
 client 用 `tools/list` 取得 server 暴露的工具名、描述和 `inputSchema`。host 检查目录确实来自预期 server、工具适合当前任务，再把筛出的 schema 映射成模型 API 的工具定义。
 
-这一版的 `ListToolsResult` 必须包含 `resultType`、`tools`、`ttlMs` 和 `cacheScope`；分页游标 `nextCursor` 可以省略。结果里有 `nextCursor` 时，client 要继续翻页，不能把第一批当成完整目录。本例 `cacheScope=private` 表示目录只能在同一授权上下文中按时限缓存，不同访问令牌不能共用这份缓存。目录缓存也不能代替每次 `tools/call` 时对当前用户、目标资源和动作的授权检查。
+同一用户连续诊断几个构建时，每次重新列举工具都会多一次往返。这版的 `ListToolsResult` 在清单和分页之外加了缓存提示，必填 `resultType`、`tools`、`ttlMs` 和 `cacheScope`。本例有 `ttlMs=60000` 和 `cacheScope=private`，表示同一授权上下文中的目录可缓存 60 秒。访问令牌变了就不能复用该缓存。有 `nextCursor` 就继续翻页，执行 `tools/call` 时仍要逐次验权。
 
 ~~~http
 POST /mcp HTTP/1.1
@@ -270,7 +274,7 @@ Mcp-Name: read_build_log
 
 ## server 需要客户端输入时怎样继续？
 
-如果 server 返回 `resultType: "input_required"`，说明原请求还没完成，server 需要 client 先提供输入。旧版里 server 可以直接向 client 发请求；2026-07-28 版改用 Multi Round-Trip Requests (MRTR，多轮往返)，把需求嵌在结果里：
+本例的日志读取参数齐全，一个请求就能返回。若工具还要询问用户，旧版可沿原响应流发问，原调用要等答复才完成。2026-07-28 版的 Multi Round-Trip Requests (MRTR，多轮往返)用 `resultType: "input_required"` 结束本次响应，client 收到答案后另发请求，因此要保存原请求及续接信息。
 
 1. 结果里可能有 `inputRequests`（要 client 处理的输入请求）和/或不透明的 `requestState`。
 2. client 和 runtime 按用户交互与能力策略处理 `inputRequests` 中的 elicitation (向用户询问)、sampling (请 client 侧模型生成) 或 roots (读取 client 提供的根目录)，再把对应的 `inputResponses` 带回去。没有 `inputRequests` 时，client 可以直接重试。
@@ -301,15 +305,16 @@ stdio 没有 HTTP 状态，host 仍要处理 JSON-RPC 错误。对只读日志�
 
 **本地 server 防 DNS 重绑定。** server 必须校验所有入站连接的 HTTP `Origin` 头，存在但无效时返回 403；本地运行时应只绑定 loopback (回环) 地址 `127.0.0.1`。否则远端网页可能借 DNS rebinding (DNS 重绑定) 访问本地 MCP server。这类风险靠网络配置防，不能靠提示模型规避。
 
-## `c1` 的结果带着三层标识回到模型
+## `c1` 的观察怎样回到模型
 
-经过本章的流程，`c1` 的观察带着三层标识回到模型的下一次输入，而 MCP 入站令牌始终停在日志 server 这一段。模型若接着要求写入工单，host 不会把 `T_mcp` 继续往下传，而是转到独立的 OAuth grant 和精确草稿审批，见[模型提出 `create_issue` 后，应用要过哪几道关才能放行](authorization-gates-for-actions.md)。
+host 用运行 ID 和 JSON-RPC `id` 找回原请求，再用模型的 `call_id=c1` 把日志观察交给下一次模型输入。`T_mcp` 只用于访问日志 server。后续若要建工单，应用需要独立的 OAuth 授权和用户对草稿的批准，见[模型提出 `create_issue` 后，应用要过哪几道关才能放行](authorization-gates-for-actions.md)。
 
 > [!info]- 来源
 > MCP 接口版本为 2026-07-28；公开规范于 2026-11-12 核对。
 >
-> - **无状态请求、每请求自描述、可选 client 发现、HTTP 路由头**（“没有协议会话”“HTTP 头与正文的映射”）。Model Context Protocol，[2026-07-28 发布说明](https://blog.modelcontextprotocol.io/posts/2026-07-28/)；[Transports](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)；[Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)，“Sending Messages”“Request Metadata”“Standard Request Headers”“Server Validation”“Cancellation”“Security & Endpoint”。其中确认：移除 GET 流端点与协议级 session；`Mcp-Name` 仅用于 `tools/call`、`resources/read`、`prompts/get`；头部不一致返回 400 与 `-32020`；关闭 SSE 响应流即取消；`Origin` 存在但无效时返回 403；长期通知经 `subscriptions/listen` 的响应流下发。
+> - **共用接入约定、旧握手与可选会话**（章首、“实例：2026-07-28 版怎样让每条请求自描述？”）。Model Context Protocol，[2026-07-28 概览](https://modelcontextprotocol.io/specification/2026-07-28)、2025-11-25 版的 [Lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) 和 [Transports](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)。
+> - **无状态请求、可选 client 发现、HTTP 路由头和流取消**（版本实例及“返回内容、取消与本地部署还要防什么？”）。Model Context Protocol，[2026-07-28 发布说明](https://blog.modelcontextprotocol.io/posts/2026-07-28/)；[Transports](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)；[Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)，“Sending Messages”“Request Metadata”“Standard Request Headers”“Server Validation”“Cancellation”“Security & Endpoint”。其中规定了 `Mcp-Name` 适用的三类请求、头部不一致的 `-32020` 错误、SSE 流关闭与取消的关系，以及无效 `Origin` 的 403 响应。长期通知改由 `subscriptions/listen` 的响应流下发。
 > - **`_meta` 必填字段、缺失能力错误、`clientInfo`/`serverInfo` 不作安全验证**（“每条请求在 `_meta` 里声明版本和能力”“出错时返回什么”）。Model Context Protocol，[基础规范](https://modelcontextprotocol.io/specification/2026-07-28/basic)，request/response metadata 相关小节。
-> - **发现响应字段、server 能力、`ListToolsResult`、`CallToolResult` 与多轮往返**（“host 怎样列举并筛选工具”“server 需要客户端输入时怎样继续”）。Model Context Protocol，[Schema Reference](https://modelcontextprotocol.io/specification/2026-07-28/schema)，DiscoverResult、ServerCapabilities、CallToolResult；[Tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)，工具定义、`tools/list`、`tools/call` 与用户交互建议；[Multi Round-Trip Requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)，`input_required`、`requestState` 完整性与重试字段。
+> - **发现响应、工具目录缓存与多轮往返**（“host 怎样列举并筛选工具”“server 需要客户端输入时怎样继续”）。Model Context Protocol，[Schema Reference](https://modelcontextprotocol.io/specification/2026-07-28/schema) 的 `DiscoverResult`、`ServerCapabilities`、`ListToolsResult`、`CacheableResult` 和 `CallToolResult`。[Tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) 的工具定义、`tools/list` 和 `tools/call`。[Multi Round-Trip Requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr) 的 `input_required`、`requestState` 完整性与重试字段。
 > - **401 挑战、受保护资源元数据、`iss` 校验、`resource` 参数、403 `insufficient_scope`**（“第一个受保护请求怎样换到 `T_mcp`”）。Model Context Protocol，[Authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)，“Unauthorized Responses”“Authorization Server Discovery”“Authorization Response Validation”“Resource Parameter Implementation”；IETF [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html) 定义 Protected Resource Metadata。
 > - **令牌面向资源的受众约束**（同上及结尾）。IETF [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html) 定义 OAuth `resource` 参数；[RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html) §4.10.2 建议 access token 限定到具体资源服务器并由其验证；[RFC 9207](https://www.rfc-editor.org/rfc/rfc9207.html) 定义授权响应中的 `iss`。文中的分层校验是应用对这一边界的落实，不表示所有 provider 都用相同的令牌形状。
