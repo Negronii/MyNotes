@@ -14,6 +14,7 @@ Use [AGENTS.md](../../../AGENTS.md) for repository operations. The public [writi
 - **Write a chapter or change a learning route.** Read the relevant domain map and notes. The domain map owns the complete order. The [knowledge navigator](../../../review/index.md) offers shorter routes. Use the guide's [route design](../../../maintenance/writing-guide.md#plan-a-reading-route) for chapter handoffs and its [figure checklist](../../../maintenance/writing-guide.md#plan-and-accept-explanatory-figures) for explanatory visuals.
 - **Move, merge or retire notes.** Account for old paths, linked headings, distinctive examples and evidence. Update affected links and indexes. If an existing path disappears from the reading map or changes domains, follow the [progress backup and recovery procedure](../../../readme.md#本轮阅读进度). Carry a checkmark across a merge only if the reader covered the whole resulting chapter. Keep partial progress in the backup.
 - **Audit for public sharing.** Include archived notes, relevant attachments and generated copies. Keep private evidence outside the repository.
+- **Split a large batch across subagents.** Keep research, writing and review in separate subagents, give each file one writer, and keep shared maps and indexes with the main agent, following [subagent workflow](references/subagent-workflow.md).
 
 ## Checks that apply to the change
 
