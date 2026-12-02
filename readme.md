@@ -57,6 +57,13 @@ python3 maintenance/sync-reading-progress.py --status
 
 合并章节后，只有完整读过合并后的正文才勾选为已读；若合并后的正文含有尚未读过的内容，保留备份中的旧章节勾选作追溯，合并后的章节保持未勾选。清单中的标题、路径和顺序由同步器维护，手动只改勾选框。
 
+笔记移动或合并后，用一张旧路径到新路径的映射表（每行 `旧路径<Tab>新路径`）批量改写全仓入链，先预览再执行：
+
+```sh
+python3 maintenance/remap-links.py 映射表.tsv --dry-run
+python3 maintenance/remap-links.py 映射表.tsv
+```
+
 ## Obsidian
 
 本仓库可作为标准 Markdown Vault 使用。Obsidian 适合展开卡片并沿链接深入；连续阅读稿的小节链接按 Obsidian 的标题规则生成，GitHub 等平台可能使用不同的跳转格式。若跳转没有落到目标小节，可按小节标题查找。

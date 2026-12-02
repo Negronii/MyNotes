@@ -18,5 +18,7 @@ Use [AGENTS.md](../../../AGENTS.md) for repository operations. The public [writi
 ## Checks that apply to the change
 
 - For a new main-route chapter or a substantial rewrite, read the full explanation, replay its worked example and check the case at each chapter handoff. Use an independent Sol reviewer for these changes and for an explicitly requested cold read. Give a route reviewer the actual reader entry point. Follow [document-cold-read](../document-cold-read/SKILL.md).
+- When a section presents a new method, have the cold reader state, before reading the method, what problem it solves and why the established approach falls short; a reader who cannot do so marks a missing setup.
+- When adding or changing a figure, render it and look at it at reading width, following [figure rendering](references/figure-rendering.md).
 - When an included note or its order changes, regenerate, inspect and check the [reading copies](../../../readme.md#连续阅读稿). Sync and check reading progress when the map entries change. Use the existing scripts in `maintenance/` from the repository root.
 - For navigation or rendering changes, use the installed `obsidian-cli` skill with Obsidian running. The `unresolved` command checks file targets. Click affected heading links in representative source notes and reading copies, including a cross-file jump when relevant. Sample changed callouts and their links, diagrams and formulas in Reading view.
