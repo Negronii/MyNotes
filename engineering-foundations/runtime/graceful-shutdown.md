@@ -1,44 +1,39 @@
 # 服务进程收到停止信号后，怎样排空工作并安全退出？
 
-本章回答：部署平台给进程发来 `SIGTERM` 之后，进程应该按什么顺序拒绝新工作、等待在途工作、关闭各类资源，最后自己退出；哪些“已完成”的信号足以让它关掉某项依赖，哪些不够。读者手上有前几章的结论：取消只是请求，流的各个完成信号只证明一段，发布与取消由同一个协调者串行裁决。本章是主线二的最后一章。
+[上一章](stream-backpressure-and-partial-output.md)把一次导出拆成等待查询、压缩、写入和发布几个能观察的阶段。现在部署平台要求整个进程退出，除了等这些阶段收尾，还得先停掉新工作的入口，才有机会把手上的工作减到零。
 
 ## 收到 SIGTERM 时，手上有哪两类工作？
 
-沿用主线二的案例。平台要滚动发布新版本，给报表服务的两个进程都发了 `SIGTERM`（部署系统要求进程终止时最常发的信号）：
+报表服务滚动发布时，API 进程和导出进程分别收到 `SIGTERM`，也就是请求终止的信号。两边要收尾的工作不同。
 
-- **API 进程**正把 `acct-17` 的三行 CSV 逐行流给一个 HTTP 响应。这是请求内的工作，所有者是这次请求：请求取消，流就随之结束，不留下需要以后查询的结果。
-- **worker 进程**正在执行 `job-demo-731` 的 attempt 1。这个 job 已经被持久受理，所有者是持久的 job 记录和队列：最初发起导出的 HTTP 请求早已结束，客户端断开或这次停机都不能把它当作“已取消”。
+- **API 进程**正给一个 HTTP 客户端发送 `acct-17` 的三行 CSV。它可以继续发完，也可以在请求断开或用尽关停预算时中止生成器。客户端可能只收到一部分。
+- **导出进程**持有 `job-demo-731` 的 attempt 1。发起这项作业的 HTTP 请求早已结束，后续由持久 job 记录和队列接手。若时间只够停下这次本地执行，持久作业仍需要有人恢复。
 
-两类工作的所有者不同，停机时的处理也不同：请求内的流可以在截止时间到时协作取消；持久作业则要么在预算内做完，要么不确认、交给恢复路径接手。下面先讲 API 进程，再讲 worker。
+先看 API 进程怎样让现有响应继续、拒绝后来者，再把同一顺序用到导出进程的任务领取和归还。
 
 ## 为什么先拒绝新工作，再关连接？
 
-没有在途工作的短命进程可以收到信号就退出。若 API 正写 CSV，直接退出会把响应截在中间；只把 readiness 改为失败又可能在路由更新前接下新工作。优雅关停先拒绝新工作，给已经开始的工作留出排空时间，并为到期后的中止安排清理路径。代价是部署要预留这段时间和资源。API 进程收到信号后按以下顺序做。
+如果进程直接退出，已经写出表头的响应就会被截断。如果只通知负载均衡器摘流量，路由更新前依旧有请求能进来。graceful shutdown (优雅关停) 先停止接受新工作，再排空，也就是给已开始的工作留一段时间完成，超时后转为取消和清理。
 
-1. **同步关闸。** 在信号处理里同步设置 `draining = true`，再把 readiness (就绪状态) 标为 false。
-2. **handler 自查。** 负载均衡器或编排器发现实例不就绪需要一段时间，这期间仍可能有新请求进来；所以 handler 在开始新报表或产生副作用之前，自己检查 `draining`。已建立的 keep-alive 连接上也可能来新请求，对它们直接回 `503` 并带 `Connection: close`。
-3. **停止接受新连接。** 调用 `server.close()`。从 Node.js v19 起，它还会顺带关闭调用时处于空闲状态的连接，正在进行的响应可以继续写完。
-4. **补关刚变空闲的连接。** 在途 handler 全部结束后，再调用一次 `server.closeIdleConnections()`，关掉那些在关停期间刚变空闲的 keep-alive 连接。不补这一次，HTTP 的关闭回调可能一直拖到截止时间。
+1. **先在进程内停止接单。** 在信号回调里同步设置 `draining = true`，请求入口在开始新报表或产生副作用之前检查它。即使新请求走已经建立的 keep-alive (持久连接)，入口也返回 `503` 和 `Connection: close`。
+2. **收起外部入口。** 把 readiness (就绪状态) 设为 false，让平台开始摘流量，同时调用 `server.close()` 停止接受新的 TCP 连接。Node.js v19 起也会清理调用时已空闲的连接，正在写的响应仍可继续。
+3. **补关新近空闲的连接。** 等在途请求处理函数（handler）都退出后，本例调用 `server.closeIdleConnections()`。第一次扫连接时，有的 keep-alive 连接还在发正文，发完才空闲，补扫可以更早关闭它们。
 
 ## HTTP 关闭完成为什么不等于工作结束？
 
-`server.close()` 的回调只说明它管理的普通 HTTP 连接都已收尾，不能证明已经启动的 handler、数据库游标、worker、文件写入或后台任务都已停下。反过来，到截止时间调用 `server.closeAllConnections()` 能强行关闭 HTTP(S) 连接，却不会取消 handler 正在等的查询或 CPU 工作。
+假设客户端主动断开，连接已经没了，handler 却可能还在等刚发出去的数据库查询。因此发起 `server.close()` 后，进程同时等 HTTP 服务器的关闭回调和在途 handler 的完整 Promise。等到 handler 结算，可以知道它已经退出，再按各资源的清理结果决定是否能关闭共享依赖。
 
-所以进程要分别等两件事：HTTP 关闭完成，以及在途的应用工作全部结束。`closeAllConnections()` 要放在 `server.close()` 之后调用，以免关停期间又进来新连接。服务若还提供 WebSocket 或 HTTP/2，要由对应协议的 server 或 session 的管理方负责停止接收、关闭会话并确认结束，普通 HTTP Server 的回调管不到它们。
+进程内的截止时间到了，可以先通知在途任务协作取消，再用 `server.closeAllConnections()` 强关普通 HTTP(S) 连接。这一步放在 `server.close()` 之后，保证已停止接受新连接。WebSocket 或 HTTP/2 由相应的 server 或 session 管理方关闭并确认。平台上的 supervisor (进程监管者) 另行计时，进程内的取消和后续清理都得在它允许的时间内完成。
 
 ## 关停代码怎样组织？
 
-下面的回放让 API 进程把 `acct-17` 的三行 CSV 流给当前客户端，用可取消的计时器代替数据库查询：默认每行间隔 100 ms，加 `--slow` 时每行 600 ms；内部截止时间 1 s。这些是为走到不同分支而选的教学参数。真实驱动若不支持取消，在途查询完成之前不能关闭它所用的连接池。
+回放用可取消的计时器代替每行的数据库等待。表头先发，之后默认每 100 ms 发一行，`--slow` 则每 600 ms 发一行。收到信号后给自然完成留 1 s，正好能比较同一份响应在预算内写完和到期被截断两种结果。
 
-实现的要点有五个，代码在其后折叠：
+看图时，先顺着最上方的 API 路径走到并行等待。两边都能自然结束时，直接走清理。到期则先发取消，再继续等两边收尾。左侧红线是从进程外部开始的独立计时。
 
-- **跟踪完整的 handler Promise。** `inFlight` 登记的是每个 handler 的完整 Promise，包括流结束和 `finally` 里的清理；等待它们才知道应用工作是否结束。
-- **客户端断开即取消本请求。** 响应的 `close` 事件在正文写完前触发时，中止这次请求的 `AbortController`。
-- **截止时间先协作取消，再强关连接。** 到 1 s 时，先对所有在途请求发出取消，再调用 `closeAllConnections()`。
-- **两项等待都结算后才清理依赖。** HTTP 关闭和在途 handler 都结算后，才关闭共享依赖；任一项失败，就保留依赖并记录失败退出码。只有本请求的 signal 已经触发时，才把 `AbortError` 或 `ERR_STREAM_PREMATURE_CLOSE` 当作预期的停止。
-- **重复信号复用同一次关停。** `shutdown()` 返回同一个 `shutdownPromise`，第二个 `SIGTERM` 不会再启动一遍流程，也不会触发 Node 默认的信号退出。
+![API 进程同步关闸后分别等连接和应用工作，内部到期只改变收尾方式](resources/node-service-shutdown-lifecycle.svg)
 
-![SIGTERM 后同步关闸并停止接收；并行等待 HTTP 关闭与请求工作；内部截止时间先取消再等清理；supervisor 的硬截止覆盖整个过程](resources/node-service-shutdown-lifecycle.svg)
+代码在关闸后取 `inFlight` 的快照，其中是已接收 handler 的完整 Promise，覆盖流和 `finally`。响应提前关闭时，请求自己的控制器发出取消。若该信号已触发，`AbortError` 或过早关闭可以按预期的中止处理。其他错误由请求失败路径记录。两个关停等待都明确走完后，示例才记录依赖清理。重复的停止信号复用同一个 `shutdownPromise`。
 
 > [!example]- 可运行的关停回放
 > ~~~javascript
@@ -61,10 +56,6 @@
 >   return promise;
 > }
 >
-> async function waitForInFlight() {
->   while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
-> }
->
 > async function* acct17Csv(signal) {
 >   try {
 >     yield 'id,accountId,amount\n';
@@ -79,11 +70,6 @@
 > }
 >
 > async function handleRequest(request, response) {
->   if (draining) {
->     response.writeHead(503, { Connection: 'close' });
->     response.end('service draining');
->     return;
->   }
 >   if (request.method !== 'GET' || request.url !== '/reports/acct-17.csv') {
 >     response.writeHead(404, { Connection: 'close' });
 >     response.end('not found');
@@ -105,8 +91,9 @@
 >       { signal: controller.signal },
 >     );
 >   } catch (error) {
->     const cancelledClose = controller.signal.aborted && error.code === 'ERR_STREAM_PREMATURE_CLOSE';
->     if (error.name !== 'AbortError' && !cancelledClose) throw error;
+>     const expectedStop = controller.signal.aborted &&
+>       (error.name === 'AbortError' || error.code === 'ERR_STREAM_PREMATURE_CLOSE');
+>     if (!expectedStop) throw error;
 >     console.log('report response stopped:', error.message);
 >   } finally {
 >     response.off('close', abortOnPrematureClose);
@@ -115,6 +102,11 @@
 > }
 >
 > const server = http.createServer((request, response) => {
+>   if (draining) {
+>     response.writeHead(503, { Connection: 'close' });
+>     response.end('service draining');
+>     return;
+>   }
 >   track(handleRequest(request, response)).catch(error => {
 >     console.error('request failed:', error);
 >     process.exitCode = 1;
@@ -152,22 +144,23 @@
 >   markReadiness(false);
 >   console.log('received:', signal);
 >
->   const deadline = setTimeout(() => {
->     console.log('deadline: abort in-flight request streams and close HTTP connections');
->     for (const controller of requestControllers) controller.abort(new Error('shutdown deadline'));
->     server.closeAllConnections();
->   }, 1_000);
->
 >   const serverClosed = listening.then(() => new Promise((resolve, reject) => {
 >     server.close(error => (error ? reject(error) : resolve()));
 >   }));
+>   const workFinished = Promise.allSettled([...inFlight])
+>     .then(() => server.closeIdleConnections());
+>
+>   const deadline = setTimeout(() => {
+>     console.log('deadline: abort in-flight request streams and close HTTP connections');
+>     for (const controller of requestControllers) controller.abort(new Error('shutdown deadline'));
+>     // 启动时收到信号，也先由 serverClosed 那一路发起 server.close()。
+>     listening.then(() => server.closeAllConnections(), () => {});
+>   }, 1_000);
 >
 >   shutdownPromise = (async () => {
 >     try {
->       const workResults = await Promise.allSettled([waitForInFlight()]);
->       server.closeIdleConnections();
->       const httpResults = await Promise.allSettled([serverClosed]);
->       const failures = [...workResults, ...httpResults].filter(r => r.status === 'rejected');
+>       const waits = await Promise.allSettled([serverClosed, workFinished]);
+>       const failures = waits.filter(result => result.status === 'rejected');
 >       if (failures.length > 0) {
 >         for (const failure of failures) console.error('shutdown wait failed:', failure.reason);
 >         process.exitCode = 1;
@@ -198,47 +191,46 @@
 > process.on('SIGINT', onShutdown);
 > ~~~
 
-在 Node.js v26.13.1 上，让一个客户端请求这份 CSV，在它收到第一个响应块（表头）后立即向服务进程发送 `SIGTERM`，结果如下：
+在 Node.js v26.13.1 上，客户端从日志里的端口请求 `/reports/acct-17.csv`。它在收到第一个响应块（表头）的 `data` 事件时向服务进程发 `SIGTERM`。下面的行发送时间从开始送正文算起，发信号后的等待预算是 1 s。
 
-- **默认模式（每行 100 ms）**：三行约 300 ms 发完，在 1 s 截止时间之前。客户端收到完整的 CSV；生成器清理、HTTP 关闭和资源清理都在截止时间前完成，退出码为 0。
-- **`--slow` 模式（每行 600 ms）**：第一行在约 600 ms 发出，第二行要到约 1,200 ms，晚于截止时间。客户端只收到表头和 `event-1`；截止时间到时进程发出取消并强关连接，生成器执行 `finally`，管线以 `ERR_STREAM_PREMATURE_CLOSE` 结束，handler 随后全部结算，进程仍以 0 退出。
-- **重复信号**：慢模式下间隔 150 ms 连发两次 `SIGTERM`，两次拿到的是同一个 `shutdownPromise`，流程只走一遍，退出码为 0。
+- **默认模式**每 100 ms 发一行。三行约 300 ms 发完，客户端收到完整的 CSV。生成器清理、HTTP 关闭和资源清理都在 1 s 截止时间前完成，进程以 0 退出。
+- **`--slow` 模式**每 600 ms 发一行。第一行约 600 ms 发出，第二行要到约 1,200 ms。客户端收到表头和 `event-1` 后连接中断。服务到期发出取消并关闭连接，生成器执行 `finally`，handler 随后结束，进程以 0 退出。
+- **重复信号**时，慢模式下间隔 150 ms 连发两次 `SIGTERM`。两次拿到的是同一个 `shutdownPromise`，流程只走一遍，退出码为 0。
 
-去掉第 4 步那次补调的 `closeIdleConnections()` 做对照，正文仍完整送达，但 HTTP 的关闭回调一直拖到了 1 s 截止时间。
+保留客户端 keep-alive，单独去掉回复结束后的补扫做对照。正文仍完整送达，HTTP 持久连接却继续闲置，直到 1 s 的强关分支才关闭。这解释了为什么客户端收到末行和 HTTP 服务器报告关闭可能相差一段时间。
 
 ## 各类资源等到什么状态才能关闭？
 
-“收到信号”“连接断了”和“任务结束”是三件不同的事。回放里两项等待都结算，只证明 HTTP 关闭和 handler 的 Promise 都已结算，而 `waitForInFlight()` 并不要求 handler 本身成功。生产环境还要等每项资源的所有者确认释放成功；清理失败或状态未知时，就不要关闭仍可能在用的那项依赖。各类资源要等到的状态如下：
+例子中，应用侧的 `Promise.allSettled([...inFlight])` 是为了等所有 handler 都退出，其中可以有失败的响应。示例只有合成计时器。若 handler 等的是数据库、工作线程或文件，退出前应把收尾结果交给关停协调者。这样，协调者知道何时可以关掉共享依赖。
 
-| 资源或副作用 | 等到什么状态才能关闭或归还 | 不能据此推出什么 |
+| 资源或副作用 | 等到什么状态 | 可以做的下一步 |
 | --- | --- | --- |
-| HTTP listener 与普通 HTTP(S) 连接 | `server.close()` 的回调；超时的强制路径可以不等回调，在 `server.close()` 之后调用 `closeAllConnections()` | 响应被强制关掉，不代表 handler 里的 JavaScript、查询或 worker 已结束；WebSocket、HTTP/2 由各自的 server 或 session 关闭并确认 |
-| 请求内的 CSV 流 | `pipeline()` 结算：fulfilled 是正常结束，rejected 是失败或取消路径已收尾，本例生成器也已完成 `finally` | 已发出的部分字节不能撤回；也不证明客户端完整读取或保存了正文 |
-| 数据库游标与连接 | 挂起的 `next()` 返回，或驱动确认已取消，然后关闭游标、释放连接 | Node 的 `AbortSignal` 不会自动变成任意驱动的取消请求 |
-| worker 与批次 | 当前页的写出、尾块或停止确认已到达，压缩状态已清除，槽按协议归还一次 | 发出取消消息或关闭 HTTP socket，不等于 worker 已停 |
-| 临时文件与发布 | 文件流结束并关闭；若已进入发布，以 `rename` 的真实成功或失败为准 | 写入被本地取消，不能证明文件或远端没有副作用 |
-| 已持久受理的 job（如 `job-demo-731`） | 停止领取新 job；当前 attempt 在预算内完成，或清理后不确认、交给恢复路径 | API 客户端断开不撤销已持久受理的 job |
+| 监听入口和普通 HTTP(S) 连接 | `server.close()` 的回调报告成功 | 记录 HTTP 已结束，继续等应用工作 |
+| 请求内的 CSV 流 | 管线结算，生成器已完成自己的清理（本例为 `finally` 的日志） | 将这个 handler 从在途工作中移除 |
+| 数据库游标与连接 | 查询返回或驱动确认取消，游标关闭已完成 | 归还连接，各使用者都确认后再关池 |
+| 对照方案的工作线程 | 收到[压缩结束或停止确认](node-threads-processes-and-workers.md#worker%20为什么收不到取消消息？)，或已观察到线程退出并按失败处理 | 按工作线程协议归还或补充一个槽 |
+| 写入和本地发布 | 在途写入收尾且文件关闭。若已提交改名，还需取得改名结果 | 按[管线和发布的完成信号](stream-backpressure-and-partial-output.md#中途失败留下什么：部分输出与发布裁决)处理路径和清理 |
 
-handler 的 Promise 结算，本身不是资源已释放的证明。
+若 HTTP 关闭失败，或仍有资源的使用状态未知，按失败路径保留仍可能被占用的依赖并记录原因。已完成的响应是否成功和进程能否安全释放资源需要分别判断。
 
 ## 持久作业在关停中怎样处理？
 
-worker 进程收到 `SIGTERM` 后，第一步是让队列消费者**停止领取**新 job，这对应 API 进程的“先关闸”。broker 已经预先推给 worker、还没开始处理的投递不算在途工作：显式退回 broker，或随连接关闭由 broker 重新入队。然后看手上的 attempt 1：
+导出进程也先关入口，让队列消费者停止领取新 job。broker (消息代理) 已送来但还没开始处理的投递，可以按队列契约退回，或随消费者连接关闭交还给 broker。接下来只处理手上的 attempt 1。
 
 - **能在预算内做完，就做完。** 读完剩余页、压缩、写出、发布，由协调者按 attempt 条件提交结果，再确认这条消息。
-- **做不完，就不确认。** 若策略要求到截止时间就取消，由同一个协调者依次停止拉取新页、取消查询并等它结束、等 worker 的停止或收尾确认以及已提交的写入完成，然后清理本 attempt 的临时目录。之后**不发 ACK**，进程退出。
+- **做不完，就交给恢复流程。** 协调者停止取新页，让默认 gzip 管线、在途查询和写入各自收尾。若用了对照方案，再等工作线程的停止或收尾确认。本地资源清理后，保留未确认的投递，让恢复流程接手这次 attempt。
 
-主线四的结论是：未完成的 attempt 不发 ACK，消息会被重新投递；租约到期后，由恢复者按持久状态接管，旧 attempt 迟到的结果因 attempt 编号不匹配而写不进去。断开的连接不等于取消了 job，协调者不能把请求连接关闭误记为 job 已取消。领取、租约与栅栏见[怎样保证一个任务同一时刻只由一个 worker 推进？](../services/job-claims-leases-and-fencing.md)，ACK 的时机见[发布确认、消费者确认和业务完成各证明什么？](../services/queue-delivery-and-acknowledgement.md)。
+成功路径要等数据库提交结果后才发 acknowledgement (确认，ACK)。做不完时，队列按未确认投递的规则处理消息，作业能否接管仍由持久状态和租约决定。领取和接管见[租约与栅栏](../services/job-claims-leases-and-fencing.md)，何时允许确认见[消费者确认与业务完成](../services/queue-delivery-and-acknowledgement.md)。
 
-停机时取消与发布仍可能竞争，裁决规则不变：attempt 还在 `running` 且取消先被接受，就不提交发布；已进入 `publishing` 并提交了 `rename`，就等真实结果，晚到的取消不能覆盖它（见[流一章的发布裁决](stream-backpressure-and-partial-output.md#中途失败留下什么：部分输出与发布裁决)）。若进程在提交 `rename` 后被强杀，结果未知；重启后要按 job ID、attempt 专属路径和持久状态核对，或幂等地重试，不能凭进程退出推断“肯定没发布”。客户端已经收到部分流响应，也不能回滚先前已提交的数据库或对象存储副作用。
+若此时临时文件已经关闭，沿[流一章的发布裁决](stream-backpressure-and-partial-output.md#中途失败留下什么：部分输出与发布裁决)处理取消和改名。假如监管者在 `rename` 提交后、协调者得到结果前强杀进程，恢复时要把该 attempt 的专属路径和持久状态对照，查明需要接着提交还是清理。
 
 ## 内部截止时间与外部硬截止怎样分工？
 
-进程内部的截止时间（回放里的 1 s）和外部 supervisor（部署管理器、编排器等负责强停进程的一方）的硬截止各管一段：
+回放中的 1 s 是从自然排空转向协作取消的时间。外部硬截止限制整个退出过程。
 
-- 内部截止时间决定何时从“等待自然结束”转为“协作取消”。它必须早于 supervisor 的硬截止，中间留出按实测清理时长确定的余量，用来完成停止接单、协作取消、查询与 worker 清理、文件关闭和资源池关闭。
+- 根据实测清理时长，把内部截止设在外部硬截止之前。两者之间留给查询结束、工作线程停下、文件关闭和资源池释放。
 - 内部计时器依赖事件循环；同步代码长时间阻塞时，它也不能准时触发（见[事件循环一章](node-event-loop-and-microtasks.md#长同步回调对计时器做了什么？)）。
-- supervisor 到硬截止后可以强杀进程（如 `SIGKILL`）。强杀不能替代持久任务的恢复，也不能替代对未知副作用的对账。
+- supervisor 到硬截止后可以用 `SIGKILL` 等方式强停进程。若仍有未查明的写入结果，由持久作业的恢复流程接手。
 
 在支持这些信号的 POSIX 系统上，注册 `SIGTERM` 或 `SIGINT` 监听器会移除 Node 对相应信号的默认退出行为，应用要自己走完关停流程。几条实现规则：
 
@@ -250,9 +242,7 @@ PM2、Kubernetes、ECS 各自发什么信号、默认等多久，以及平台怎
 
 ## 本主线的产出：一个能被安全停止的进程
 
-主线二到此得到一个资源有界、能被安全停止的进程：执行位置按 I/O 和 CPU 分开，每个池、槽、队列和缓冲都有上限；共享状态各有一种所有权规则；背压把“慢下来”传回源头；取消被当作请求，每项资源等到可证明的完成状态才释放；停机时先拒绝新工作，再排空，持久作业做不完就不确认，交给恢复路径。
-
-这些上限都按“每进程”计数，跨进程、跨副本时要相乘再核对：连接池的总连接数、worker 的总执行槽。而跨副本的共享状态和持久完成，进程内的锁和协调者都管不到，要交给数据库。主线三从这里接手：两个请求同时抢最后一件库存时，怎样把条件附着在写语句上，只预留一次，见[两个请求争夺最后一件库存时，怎样保证只预留一次？](../data/conditional-writes-and-idempotent-records.md)。
+沿着 `job-demo-731`，已经能在一台机器上判断谁执行、谁在等、资源何时可以归还。当服务跑成多个副本，每个进程都要算上自己的连接和计算槽，进程内的协调者也各自只管自己的状态。主线三从多个进程共同修改的一份数据接手。比如两个请求争同一件库存，数据库怎样在写入时直接裁决，见[两个请求怎样只预留一次库存](../data/conditional-writes-and-idempotent-records.md)。
 
 > [!info]- 来源
 > - `server.close()` 停止接受新连接，并自 Node.js v19 起关闭调用时的空闲连接；`server.closeIdleConnections()`：[Node.js v26.13.1, HTTP, `server.close()`](https://nodejs.org/download/release/v26.13.1/docs/api/http.html#serverclosecallback)、[`server.closeIdleConnections()`](https://nodejs.org/download/release/v26.13.1/docs/api/http.html#servercloseidleconnections)，2026-11-12 核对。
@@ -260,4 +250,4 @@ PM2、Kubernetes、ECS 各自发什么信号、默认等多久，以及平台怎
 > - 注册 `SIGTERM` / `SIGINT` 监听器会移除默认处理：[Node.js v26.13.1, Process, Signal events](https://nodejs.org/download/release/v26.13.1/docs/api/process.html#signal-events)，2026-11-12 核对。
 > - 活动的 `Timeout` 默认保持事件循环运行，`unref()` 后进程可能先退出：[Node.js v26.13.1, Timers, `timeout.unref()`](https://nodejs.org/download/release/v26.13.1/docs/api/timers.html#timeoutunref)，2026-11-12 核对。
 > - 带 `AbortSignal` 的 `pipeline()` 销毁管线流并以 `AbortError` 结束，只有接收该 signal 的操作才会协作取消：[Node.js v26.13.1, Stream, Promises API](https://nodejs.org/download/release/v26.13.1/docs/api/stream.html#streams-promises-api)，2026-11-12 核对。
-> - 关停回放：默认、`--slow`、重复信号与去掉补调 `closeIdleConnections()` 的对照，于 Node.js v26.13.0 与 v26.13.1 运行，结果一致。
+> - 2026-12-03 核对初次关闭空闲连接与响应完成后进入 keep-alive 的两条路径，并于 Node.js v26.13.1 重放默认、`--slow`、重复信号和去掉补扫的对照。[Node.js v26.13.1, `lib/_http_server.js` (`httpServerPreClose`、`resOnFinish`)](https://github.com/nodejs/node/blob/v26.13.1/lib/_http_server.js)

@@ -1,28 +1,14 @@
 # Python 的名字、对象和属性按什么规则工作？
 
-这是挂在 [asyncio 一章](python-asyncio-and-fastapi.md)后的支线，回答 Python 写服务时最常绊倒人的两组规则：名字、对象和资源之间是什么关系（修改会被谁看到，生成器何时执行，`with` 清理了什么）；读写 `obj.attr` 时，实例字典、类属性、描述符和多继承按什么顺序决定结果。主线二不依赖本章，读者遇到这些问题时再来查。
+[上一章](python-asyncio-and-fastapi.md)把一个打开的资源经 `yield` 交给路由，又在退出时清理。这里缩小到一个同步 Python 脚本，先看传出去的是哪个对象、代码何时从 `yield` 继续，以及资源关闭后已经读出的数据还在不在。然后用同一份报表解释点号读写怎样找到实际的属性。
 
-本章用一个独立的小例子，与主线二的 Node 导出无关：一个报表 worker 读取一份合成的 CSV 事件文件，把状态为 `ready` 且数量为正的事件加入月度报表 `Report("November", rows)`。文件里第一条事件有一个带引号的字段跨了两行，最后一条事件的状态无效。第二节给标题加上验证：输入 `"  November  "` 时读出规范化后的 `November`，全是空白的标题要拒绝。示例在 CPython 3.11.13 上运行。
+脚本从一个合成 CSV 收集状态为 `ready`、数量为正的事件，为 `Report("November", rows)` 准备行列表。先挑第一条事件说明列表引用，接着按原顺序读文件。讲属性查找时，再用筛出的两条事件构造一个新报表，为 `title` 加上去空格和非空验证。各段在 CPython 3.11.13 上运行。
 
 ## 名字、对象与资源
 
 ### 名字绑定到什么，修改会被谁看到？
 
-Python 的数据都由对象表示，每个对象有 identity (身份)、type (类型) 和值：
-
-- 身份在对象存续期间不变。`is` 判断两边是不是同一个对象；`id(obj)` 返回代表身份的整数，但对象销毁后，另一个对象可能复用同一个 `id()`，所以它不能当作跨运行或长期保存的业务标识。
-- 类型决定对象支持哪些操作、值可以取哪些范围。
-- `==` 比较值是否相等，规则可以由类型自己定义。
-
-变量名只是 namespace (命名空间) 里的一个绑定。赋值让名字指向某个对象，不复制对象；多个名字指向同一个对象叫 aliasing (别名)。由此可以推出整套引用模型：
-
-- 对可变对象（list、dict 等）原地修改，所有指向它的名字都能看到变化；给名字重新赋值，只改变这一个名字的绑定，别的名字不受影响。
-- shallow copy (浅拷贝) 只新建最外层容器，里面的成员仍是原来那些对象的引用。要独立修改嵌套数据，就重建对应的内层对象；只有确实需要隔离整棵对象图时才用 `deepcopy`。
-- 函数调用为形参建立新的局部名字，指向传入的对象。函数原地修改形参所指的列表，调用方能看到；函数把形参改绑到另一个列表，调用方的名字不变。
-- 默认参数的表达式在执行 `def` 时只求值一次，后续调用共用同一个对象，所以可变默认值会在调用之间累积。
-- “不可变”只管对象本身这一层：字符串不能原地改写；元组不能替换自己的成员，但成员若是列表，那个列表照样能改。对象不可变也不妨碍指向它的名字重新绑定。
-
-普通类调用通常先由 `__new__` 取得实例，再由 `__init__` 初始化这个实例；`__init__` 不负责创建实例。下面的 `Report` 把传入的列表存为实例属性，再看别名、浅拷贝和改绑各影响到哪里：
+调用方把 `source_rows` 交给 `Report` 以后，再给列表里的事件加标签，报表会看到吗？Python 赋值会把名字或属性绑定到对象本身。多个入口指向同一个对象，就形成 aliasing (别名)。下面用 `is` 检查 object identity (对象身份)，先确定哪些入口真的指向同一个列表，再看哪些修改会跟着共享。
 
 ~~~python
 class Report:
@@ -45,11 +31,11 @@ rows_alias = []
 print(len(report.rows))         # 1
 ~~~
 
-`self.rows = rows` 只保存了对列表的引用，所以 `source_rows`、`report.rows`、`rows_alias` 是同一个列表。`copy()` 新建了一个行列表，但 `copied_rows[0]` 和 `report.rows[0]` 仍是同一个事件字典，字典里的 `tags` 也是同一个列表，所以通过副本修改嵌套标签，原报表也能看到。最后把 `rows_alias` 改绑到新列表，`report.rows` 不受影响。这些普通属性保存在实例的 `__dict__` 里。
+`self.rows = rows` 把参数所指的列表存进实例的 `__dict__`（普通实例属性的字典）。图停在 `rows_alias = []` 之前。从 `report.rows` 和 `copied_rows` 出发，能看到两个不同的外层列表如何指向同一个事件字典，再一起到达 `tags`。shallow copy (浅拷贝) 就是新建外层容器，保留成员所指向的对象。只想独立修改标签时，要复制或重建到标签这一层。需要隔离整棵对象图时，可以用 `deepcopy`。最后的 `rows_alias = []` 只改了这一处名字的绑定，原报表仍含 1 行。
 
-![Report 实例、共享的行列表、copy() 新建的外层列表、事件字典与标签列表的对象引用关系](resources/python-object-aliases.svg)
+![比较两条通往同一个标签列表的引用，快照取在 rows_alias 改绑之前](resources/python-object-aliases.svg)
 
-可变默认参数的累积：
+函数调用会在自己的 namespace (命名空间) 里建立局部参数。原地改传入的列表，调用方能看到。给参数改绑新列表，调用方的绑定保持原样。若希望两份报表分别收集记录，默认参数写成 `[]` 会让未传列表的调用都用同一个对象，因为这个表达式在执行 `def` 时只求值一次。
 
 ~~~python
 def unsafe_add(item, items=[]):
@@ -67,12 +53,12 @@ def add(item, items=None):
 print(add("first"), add("second"))                 # ['first'] ['second']
 ~~~
 
-两次 `unsafe_add` 返回的是同一个默认列表，打印时它已含两项。`add` 在没有传入列表时每次新建一个。如果 `None` 本身是有意义的输入，就另用一个独立的 sentinel (哨兵值) 表示“未提供”。
+两次 `unsafe_add` 返回同一个默认列表。等 `print` 开始执行时，第二次调用已把 `"second"` 加进去了，因此两边都打印两项。`add` 则在每次缺省调用时新建列表。如果 `None` 也是有效输入，可以用独立的 sentinel (哨兵值) 表示“未提供”。
 
-顺带区分两种容器：`set` 保存不重复的元素，没有下标；`dict` 把键映射到值，从 Python 3.7 起保持插入顺序是语言规范的保证（在 CPython 3.6 中只是实现细节）。
-
-> [!info] 类型也不是绝对不可改
-> 在 CPython 3.11.13 中，`class A: pass` 和 `class B: pass` 的实例内存布局兼容。对 `obj = A()` 先记下 `saved_id = id(obj)`，再执行 `obj.__class__ = B`，会得到 `type(obj) is B` 且 `id(obj) == saved_id`。这种受限的赋值只改了对象的类型，并没有换成另一个对象；两个类的布局（包括 `__slots__`）不兼容时会被拒绝。
+> [!info]- 对象的身份、类型与值
+> `is` 比较身份，`==` 按对象所属类型的规则比较值。`id(obj)` 在对象存续时恒定，对象销毁后可能被复用，长期业务标识要另选。不可变性也只沿当前对象判断，例如元组的元素引用固定，元素指向的列表仍可修改。
+>
+> CPython 3.11.13 中，两个普通空类 `A` 和 `B` 的实例内存布局兼容。对 `obj = A()` 执行 `obj.__class__ = B` 后，`type(obj) is B`，`id(obj)` 则保持原值。若布局（包括 `__slots__`）不兼容，赋值会失败。
 
 ### 生成器怎样按需交出记录？
 
@@ -80,9 +66,7 @@ print(add("first"), add("second"))                 # ['first'] ['second']
 
 iterable (可迭代对象) 能提供 iterator (迭代器)；迭代器每次返回一个值，没有下一个值时抛出 `StopIteration`，`for` 循环自动处理这个结束信号。含有 `yield` 的函数是生成器函数：调用它只返回一个生成器对象，函数体要等 `for` 或 `next()` 要下一个值时才执行，执行到下一个 `yield` 就暂停。`list(generator)` 则一口气取完所有产出，也就失去了逐条处理的内存优势。
 
-这和 Node 流里的“按需源”是同一个思路：消费方要一个，生产方才做一个，背压因此能传回源头（见[流一章的按需源](stream-backpressure-and-partial-output.md#源头怎样按需生产？)）。
-
-下面的生成器 `ready_rows` 借用调用方已经打开的文件，检查表头、列数、状态和数量，只交出 `status == "ready"` 且 `count > 0` 的事件；状态为 `queued` 的事件合法，但被过滤掉。
+下面的 `ready_rows` 借用调用方打开的文件，按表头逐条解析。它用集合 `{"ready", "queued"}` 检查状态是否合法，再用字段字典组装结果。外层 `for` 每取一个结果，生成器要读到下一条满足 `status == "ready"` 且 `count > 0` 的事件才会暂停，所以可能消耗多条原始记录。例子仍把入选记录追加到列表，以便观察遇到坏数据前已经拿到了什么。
 
 ~~~python
 import csv
@@ -140,7 +124,7 @@ print([row["id"] for row in rows])
 print(repr(rows[0]["note"]))
 ~~~
 
-输出：
+最后三次打印依次给出文件与路径的状态、已收集的事件 ID、第一条事件 `note` 的实际字符串。解析错误中的物理行号包括表头和字段内部的换行。
 
 ~~~text
 Rejected input: CSV physical line 6: unknown status 'unknown'
@@ -149,28 +133,28 @@ True False
 'account\nexport'
 ~~~
 
-外层 `for` 每要一个值，生成器就从上次 `yield` 处恢复，再向 `csv.reader` 取一条记录：
+图上方是每次请求共有的路径，下方才展开这个文件的三次请求。看第二次请求为什么读了两条、只交出一条，再看第三次报错时前两次交出的值去了哪里。
+
+![三次 next() 驱动同一个 CSV 生成器，最后一次出错时分开看资源和已交出的事件](resources/python-report-pipeline.svg)
 
 1. 第一次请求：读表头，再取到占物理行 2–3 的 `evt-1`（`note` 字段含换行）。它满足条件，生成器 `yield`，循环把它追加到 `rows`。
 2. 第二次请求：取到合法但状态为 `queued` 的 `evt-2`，不满足条件，生成器继续取下一条，`yield` 满足条件的 `evt-3`。
 3. 第三次请求：读到物理行 6 的 `evt-4`，状态不合法，抛出 `ValueError`，不再产出。
 
-![for 循环每次请求驱动 CSV 生成器前进一段，以及异常后资源与对象状态的去向](resources/python-report-pipeline.svg)
-
-> [!info] CSV 解析的两个落地细节
-> `csv.reader` 的 `line_num` 是已经读过的源文件**物理行数**；只要有一条记录的引号字段跨了多行，它就大于记录序号，所以错误信息写的是“physical line 6”。打开文件时传 `newline=""`，是为了让 `csv` 模块按自己的规则处理字段内的换行。
+> [!info]- CSV 中用到的读取和容器规则
+> `csv.reader.line_num` 统计已读的源文件物理行数，和记录编号分开计算。打开文件时传 `newline=""`，让 `csv` 模块处理字段内的换行。状态集合 `set` 保存不重复的元素，可用于成员检查。字段字典 `dict` 把键映射到值，自 Python 3.7 起按插入顺序迭代属于语言保证（CPython 3.6 已有这个实现行为）。
 
 ### with 清理了资源，没有撤销什么？
 
-单个资源可以用 `try/finally` 确保关闭。多个入口都要先关文件、再删临时目录时，每处手写容易在异常分支漏掉一步。`with` 将进入和退出的动作交给资源的上下文管理器，按嵌套顺序清理。资源没有现成管理器且只有一处使用时，显式的 `try/finally` 仍清楚。
+单个资源可以用 `try/finally` 确保关闭。文件还放在临时目录里时，要先关文件、再删目录，发生解析异常也得按这个顺序。`with` 把进入和退出交给 context manager (上下文管理器)，两个 `with` 嵌套时按由内到外的顺序退出。生成器在 `yield` 暂停，资源关闭发生在拥有它的块退出时。
 
-上例打印的 `True False` 分别是 `source.closed` 和 `path.exists()`。异常离开 `for` 后，两个 context manager (上下文管理器) 由内向外退出：内层关闭文件，外层的 `TemporaryDirectory` 删除临时目录，然后异常才被 `except` 捕获。`source` 这个名字仍指向那个已关闭的文件对象，`path` 也仍是一个 `Path` 值，只是它指向的位置已经不存在。
+上例的 `True False` 分别对应 `source.closed` 和 `path.exists()`。异常离开 `for` 后，内层关闭文件，外层的 `TemporaryDirectory` 删除临时目录，最后异常才到外层 `except`。`source` 仍指向已关闭的文件对象，`path` 也仍是一个 `Path` 值。它们现在报告的是资源退出后的状态。
 
-但 `rows` 里已经追加的 `evt-1`、`evt-3` 没有被撤销。`with` 只负责调用上下文管理器的退出方法，退出时是否回滚由管理器自己决定；文件和临时目录的清理都不会回滚列表修改。结果必须“全部成功或全部不生效”时，应先验证并暂存，再在合适的事务边界一次提交。
+`rows` 仍有之前追加的 `evt-1`、`evt-3`，因为文件和目录的退出方法只清理各自的资源。要保证结果全有或全无，可以先验证并暂存，再在合适的事务边界一次提交。
 
 还要注意，自定义上下文管理器的 `__exit__` 可以返回真值来吞掉块内异常，也可能在清理失败时抛出新异常；错误能否到达外层 `except`，要看退出方法怎么写。本例的两个管理器都在清理成功后让原异常继续传播。资源也不应等垃圾回收再关闭，`with` 把关闭放在确定的控制流边界上。
 
-> [!info] 类型提示与虚拟环境各保证什么
+> [!info]- 运行这些脚本时，类型提示和虚拟环境的作用
 > type hint (类型提示) 帮助读者、IDE 和静态类型检查器理解预期的数据形状；Python 运行时默认不会因为实际对象不符合注解就拒绝它。上例真正拦下坏数据的是表头检查、状态判断和 `int()` 转换。
 >
 > 不同项目若往同一个 Python 环境装依赖，在一个项目中升级 HTTP 客户端，可能让另一个项目的旧代码不能运行。virtual environment (虚拟环境) 为每个项目保留自己的第三方包，仍由创建它时选定的 Python 版本运行。代价是每个环境单独安装依赖；只用标准库的独立脚本可以直接用已有解释器。下面是 POSIX 路径的示例。
@@ -183,17 +167,15 @@ True False
 
 ## 属性查找与 MRO
 
-本节只讨论普通类实例的显式读写：`report.title`、`report.title = value` 和 `getattr(report, name)`。类对象本身的元类查找、特殊语法隐式触发的特殊方法查找，不在这条路径上。代码沿用同一个 `Report` 例子，但重新定义了类，不依赖上一节的运行状态；完整可运行脚本在本节末尾。
-
-method resolution order (方法解析顺序，MRO) 是 Python 从对象的类出发、沿基类查找属性时依次检查的类列表，可以用 `类名.__mro__` 查看。
+现在把两个已入选的事件 ID 放进新定义的 `Report`，专门追普通实例的点号读写。例如读 `report.title`，要先沿 method resolution order (方法解析顺序，MRO) 找到第一个定义 `title` 的类，再判断这个定义能否接管对实例字典的访问。先用标题看这两步，随后对照普通属性、方法和查找失败。文中的代码片段使用节末完整脚本定义的对象。
 
 ### 描述符怎样接管 title 的读写？
 
-在构造器里先去空格、再保存普通的 `title`，能保证新对象合法，却挡不住后面直接赋一个空标题。只有这一处时，用 `property` 给属性加 setter 就够了。若标题和其他字段都要复用同样的验证，把访问规则做成可复用的描述符，调用处仍使用普通点号读写。代价是要能沿类上的定义找到实际的存储与校验。
+只在 `__init__` 初始化时去空格，后续的 `report.title = "   "` 仍会写进空白标题。只有这一处时，用 `property` 给属性加 setter (设置方法) 就够了。若几个字段都要复用校验，可以把规则封装成类上的一个对象，让它处理每次点号读写。
 
-descriptor (描述符) 是类型定义了 `__get__`、`__set__` 或 `__delete__` 的对象。只有放在类字典里（或被实例类型的某个基类继承）时，点号访问才会自动调用它；把描述符对象放进实例字典，读出来的只是那个普通对象。
+descriptor (描述符) 是类型实现了 `__get__`、`__set__` 或 `__delete__` 的对象。点号访问从类或基类字典里找到这样的定义时，可调用它的相应方法。若把同一个对象直接存进实例字典，它就和其他值一样被取出。
 
-`NonEmptyText` 对外提供 `title`，实际值存在实例字典的 `_title` 键里：
+`Report` 在类体内声明 `title = NonEmptyText()`。创建类时，`__set_name__` 拿到公开名 `title`，从它生成存储键 `_title`。每个实例的实际值写入各自的字典。先看拦下赋值、校验、落到存储键这三步，校验方法在类之间怎样协作留到后面。
 
 ~~~python
 class NonEmptyText:
@@ -215,90 +197,43 @@ class NonEmptyText:
         instance.__dict__[self.storage_name] = instance.validate_title(value)
 ~~~
 
-它同时定义了 `__get__` 和 `__set__`，是 data descriptor (数据描述符)。`Report` 把它放在类上，并提供 `validate_title`。这个方法经过三个 mixin 协作完成审计、去空格和非空检查（协作顺序见本节最后两小节）：
+`NonEmptyText` 提供 `__set__`，因此属于 data descriptor (数据描述符)。初始化时，`self.title = title` 和之后的普通赋值都进入这个 `__set__`。它拿到 `"  November  "`，调用实例的 `validate_title` 得到 `"November"`，再写入 `report.__dict__["_title"]`。读 `report.title` 会触发 `__get__`，从同一个键取值。若从类读 `Report.title`，这里的 `__get__(None, Report)` 返回描述符自身，与直接查看 `vars(Report)["title"]` 得到的是同一个对象。
 
-~~~python
-events = []
-
-class FieldBase:
-    def validate_title(self, value):
-        events.append("FieldBase")
-        if not value:
-            raise ValueError("title must contain non-whitespace text")
-        return value
-
-class NormalizeMixin(FieldBase):
-    def validate_title(self, value):
-        events.append("NormalizeMixin.before")
-        result = super().validate_title(value.strip())
-        events.append("NormalizeMixin.after")
-        return result
-
-class AuditMixin(FieldBase):
-    def validate_title(self, value):
-        events.append("AuditMixin.before")
-        result = super().validate_title(value)
-        events.append("AuditMixin.after")
-        return result
-
-class Report(AuditMixin, NormalizeMixin):
-    title = NonEmptyText()
-    category = "monthly"
-
-    def __init__(self, title, rows):
-        self.title = title
-        self.rows = rows
-
-    def validate_title(self, value):
-        events.append("Report.validate_title")
-        return super().validate_title(value)
-
-    def __getattr__(self, name):
-        events.append(f"__getattr__({name})")
-        if name == "row_count":
-            return len(self.rows)
-        raise AttributeError(name)
-
-    def publish(self):
-        return f"Published {self.title} ({len(self.rows)} events)"
-
-report = Report("  November  ", [{"id": "evt-1"}, {"id": "evt-3"}])
-~~~
-
-`__init__` 里的 `self.title = title` 没有把字符串直接放进 `report.__dict__`，而是触发类上的数据描述符：去掉空格、检查非空，最后写入 `_title`。于是 `report.title` 和 `report.__dict__["_title"]` 都是 `November`。`Report.title is vars(Report)["title"]` 为 `True`：前者经类访问调用 `__get__(None, Report)`，本例返回描述符本身；后者直接从类字典取出它。
-
-点号访问和直接改字典是两种操作。绕过描述符直接写一个同名键，再用正常赋值写入空白标题：
+如果直接给实例字典加一个同名的 `title` 键，再通过点号读取，两个值会用到哪个？接着用普通赋值试一次空白标题，看看校验失败后旧值是否还在。
 
 ~~~python
 report.__dict__["title"] = "forged"
 print(report.title, report.__dict__["title"])   # November forged
-report.title = "   "                           # ValueError: title must contain non-whitespace text
+try:
+    report.title = "   "
+except ValueError as error:
+    print(error)                                # title must contain non-whitespace text
 print(report.title)                             # November
 ~~~
 
-直接写 `__dict__` 绕开了 `__set__`，但读取时数据描述符先于实例字典生效，伪造的值读不出来；正常赋值走 `__set__`，空白标题被拒绝，原值不变。描述符只约束普通的属性访问流程，不是防止任意代码篡改内部状态的安全机制。
+直接写字典加进去的是 `title`，而点号读取优先走描述符，仍从 `_title` 得到 `November`。赋值时只有校验成功才会写入 `_title`，所以空白标题引发异常后，原值仍在。直接改存储键 `_title` 则可以绕过这项校验。
 
 ### 实例属性按什么优先级读取？
 
-默认读取 `obj.x` 时，Python 先沿 `type(obj).__mro__` 找到第一个定义了 `x` 的类属性（下表称“类候选”），再根据这个候选有哪些描述符方法、实例字典里有没有同名键，决定返回什么：
+默认读取 `obj.x` 时，Python 先沿 `type(obj).__mro__` 找到第一个定义了 `x` 的类属性（下表称“类候选”）。找到候选后，才判断它有什么描述符方法，以及实例字典有没有同名键。上面的 `title` 候选在 `Report` 类里，有 `__get__` 和 `__set__`，所以走表的第一行。
 
 | 类 MRO 找到的候选 | 实例字典有同名键 | `obj.x` 的结果 |
 | --- | --- | --- |
 | 有 `__get__`，且有 `__set__` 或 `__delete__`（可读的数据描述符） | 有或没有 | 调用描述符的 `__get__` |
-| 有 `__get__`，没有 `__set__` / `__delete__`（非数据描述符） | 有 | 返回实例字典的值 |
+| 有 `__get__`，没有 `__set__` / `__delete__`，属于 non-data descriptor (非数据描述符) | 有 | 返回实例字典的值 |
 | 同上的非数据描述符 | 没有 | 调用描述符的 `__get__` |
 | 没有 `__get__` 的类候选，包括只定义 `__set__` / `__delete__` 的描述符 | 有 | 返回实例字典的值 |
 | 没有 `__get__` 的类候选 | 没有 | 返回类候选本身 |
 | 没有类候选 | 有 | 返回实例字典的值 |
 | 没有类候选 | 没有 | 默认查找抛 `AttributeError`，之后才尝试 `__getattr__` |
 
-表假定实例有 `__dict__`；实例没有字典（例如用了 `__slots__`）时，跳过实例字典这一步。
+实例没有 `__dict__` 时（例如类用 `__slots__` 省去了实例字典），跳过字典这一步。用下图追 `report.title`，会在第一个判断处向右进入 getter (读取方法)。追普通的 `report.category` 则要先看实例字典里有没有覆盖类的默认值。若连类候选和实例键都没有，例如 `row_count`，就走到底部的回退入口。
 
 ![读取普通实例属性时从类 MRO、描述符和实例字典得到结果的分支](resources/python-attribute-lookup.svg)
 
 ### 赋值为什么另有一套分派？
 
-赋值不套用读取表。类候选定义了 `__set__` 时，`obj.x = value` 调用它，setter 拒绝时异常向外传播。只定义了 `__delete__` 的数据描述符同样会拦截默认赋值，但因为没有 `__set__`，赋值抛出 `AttributeError`，实例字典里已有的同名键也不会被替换。只有类上没有拦截赋值的数据描述符、并且实例有 `__dict__` 时，默认赋值才写入实例字典；实例没有字典时，可能根本无法新增属性。
+赋值仍从同一个类候选出发，关心的是它能否接管修改。有 `__set__` 就调用它，拒绝时把异常交还调用者。只定义了 `__delete__` 的数据描述符也会拦下默认赋值，此时因为缺少 `__set__` 而抛出 `AttributeError`。类候选没有拦截时，默认赋值才写进实例字典。没有实例字典时，类可以限制实例新增哪些属性。
 
 ~~~python
 class DeleteOnly:
@@ -310,8 +245,11 @@ class Holder:
 
 holder = Holder()
 holder.__dict__["value"] = "kept"
-holder.value = "new"          # AttributeError: __set__
-print(holder.value)           # kept
+try:
+    holder.value = "new"
+except AttributeError as error:
+    print(type(error).__name__, error)  # AttributeError __set__
+print(holder.value)                    # kept
 ~~~
 
 赋值被拦截并报错，旧值不变；而读取时 `DeleteOnly` 没有 `__get__`，按读取表第四行返回实例字典里的 `kept`。
@@ -320,7 +258,7 @@ print(holder.value)           # kept
 
 类里定义的普通函数是非数据描述符。读取 `report.publish` 时调用函数的 `__get__`，得到一个 bound method (绑定方法)：它的 `__self__` 是 `report`，`__func__` 是类字典里的那个函数。只有放在类上、经实例读取的函数才会绑定；把函数直接存进实例字典，读出来的仍是原函数，不会自动补上 `self`。
 
-因为函数是非数据描述符，实例字典里的同名键可以遮住它，这正是对单个实例做 monkey patch (运行时替换) 只影响那一个实例的原因。普通类属性也一样，在实例没有同名键时充当默认值：
+按上面的优先级，实例字典里的同名键可先于类上的函数被读到。对单个实例做 monkey patch (运行时替换) 就利用了这一点。下面先用 `category` 看普通类默认值，再用 `publish` 对照方法被遮住前后。
 
 ~~~python
 report.category = "draft"
@@ -337,7 +275,7 @@ print(report.publish())                     # Published November (2 events)
 
 ### __getattribute__ 与 __getattr__ 怎样分工？
 
-每次显式读取属性，入口都是 `__getattribute__`；默认实现 `object.__getattribute__` 包含上面那张优先级表。普通点号访问和两参数的 `getattr(obj, "x")` 外面还有一层：`__getattribute__` 抛出 `AttributeError` 时，调用类上定义的 `__getattr__(self, name)`。
+默认查找可以取出存好的标题或方法。若 `row_count` 想随 `rows` 动态计算，可以在默认查找失败时才接手。显式读取先调用 `__getattribute__`，它的默认实现就是前面的优先级表。点号访问和 `getattr(obj, "x")` 还在这个调用外包了一层，收到 `AttributeError` 后才尝试类上定义的 `__getattr__(self, name)`。
 
 - 这个 `AttributeError` 可以来自默认查找，也可以来自重写后的 `__getattribute__`，或来自描述符的 `__get__`。
 - 类没有定义 `__getattr__`，或回退方法也抛 `AttributeError`，错误传给调用方。
@@ -347,27 +285,32 @@ print(report.publish())                     # Published November (2 events)
 ~~~python
 events.clear()
 print(report.row_count, getattr(report, "row_count"))   # 2 2
-object.__getattribute__(report, "row_count")            # AttributeError，不调用 __getattr__
+try:
+    object.__getattribute__(report, "row_count")
+except AttributeError:
+    print("direct object.__getattribute__: AttributeError")
 print(events)        # ['__getattr__(row_count)', '__getattr__(row_count)']
 ~~~
 
-描述符 getter 出错时也一样走回退，而不会回头读实例字典。下面故意只调用 `Report.__new__` 而不运行 `__init__`，让 `_title` 缺失，同时在实例字典放一个同名的 `title` 键：
+普通类调用先由 `__new__` 取得实例，随后由 `__init__` 写入初始属性。为了看出 getter 已被选中却读不到值时会发生什么，下面只执行 `__new__`，实例因此缺少 `_title`。再在字典里放入一个同名的 `title` 键。
 
 ~~~python
 events.clear()
 incomplete = Report.__new__(Report)
 incomplete.__dict__["title"] = "forged"
-incomplete.title     # AttributeError
-print(events)        # ['__getattr__(title)']
+try:
+    print(incomplete.title)
+except AttributeError:
+    print(events)    # ['__getattr__(title)']
 ~~~
 
 getter 抛出 `AttributeError` 后，点号访问转入 `__getattr__("title")`；回退也抛错，最终仍是 `AttributeError`，字典里的伪造值没有被读出。这只用来显露查找分支，正常对象仍通过 `Report(...)` 初始化。
 
 ### MRO 怎样从多继承中算出来？
 
-`Report(AuditMixin, NormalizeMixin)` 声明审计 mixin 在前、规范化 mixin 在后，两者都继承 `FieldBase`，构成菱形继承。若按单继承的直觉先沿审计链一路向上，就会在规范化之前遇到 `FieldBase`，空白标题可能未经裁剪就通过检查。Python 用 C3 linearization (C3 线性化) 计算 MRO，在直接基类声明的顺序和各基类既有顺序之间找一致解。共同基类只出现一次，无法同时满足这些顺序时就拒绝类定义。只需固定几个校验步骤时，普通函数组合不用维护多继承顺序。
+`Report` 的标题验证有两层可复用的步骤，`AuditMixin` 记日志，`NormalizeMixin` 去掉空格，最后由 `FieldBase` 拒绝空字符串。这种给类提供一部分行为的基类称为 mixin (混入类)。`Report(AuditMixin, NormalizeMixin)` 声明审计在前，两边又都继承 `FieldBase`，构成菱形。若沿审计的父链一路找，会提前进入 `FieldBase`，把只有空格的字符串当成非空。Python 用 C3 linearization (C3 线性化) 保住基类的顺序约束，把共同的基类安排一次。
 
-记 `L(C)` 为类 `C` 的 MRO：
+记 `L(C)` 为类 `C` 的 MRO。`merge` 的前两个输入来自两个基类各自的 MRO，最后一组是 `Report` 声明的直接基类顺序。
 
 ~~~text
 L(AuditMixin)     = [AuditMixin, FieldBase, object]
@@ -379,19 +322,19 @@ L(Report) = [Report] + merge(
 )
 ~~~
 
-merge 每一轮依次查看各列表的首项，选出第一个“不出现在任何列表尾部（首项之后的部分）”的类，把它追加到结果里，并从所有以它开头的列表中移除：
+每一轮依次查看这些列表的首项。若某个首项还出现在另一张表的尾部（首项之后），说明至少有一个前置类还没选到，暂时不能取它。选出第一个满足条件的类后，把它加入结果，并从所有以它开头的列表移除。
 
 1. 选 `AuditMixin`。剩余 `[FieldBase, object]`、`[NormalizeMixin, FieldBase, object]`、`[NormalizeMixin]`。
 2. `FieldBase` 是第一张表的首项，但出现在第二张表的尾部，暂时不能选；选 `NormalizeMixin`。剩余 `[FieldBase, object]`、`[FieldBase, object]` 和空表。
 3. 依次选出 `FieldBase`、`object`。
 
-所以 `Report.__mro__` 是 `[Report, AuditMixin, NormalizeMixin, FieldBase, object]`。若某轮还有剩余项却选不出合法候选，继承约束相互冲突，类定义失败并抛出 `TypeError`。例如 `class Bad(FieldBase, AuditMixin)` 要求 `FieldBase` 排在 `AuditMixin` 之前，而 `AuditMixin` 自己的 MRO 要求相反，CPython 报 `Cannot create a consistent method resolution order (MRO) for bases FieldBase, AuditMixin`。
+把 `Report` 放在合并结果前面，得到 `Report → AuditMixin → NormalizeMixin → FieldBase → object`，可以通过 `Report.__mro__` 查看。若某轮还有剩余项却无合法候选，就抛 `TypeError`。例如 `class Bad(FieldBase, AuditMixin)` 要求先 `FieldBase`，`AuditMixin` 自己的 MRO 又要求先 `AuditMixin`，两边都找不到能先出的类。
 
 ### super() 为什么会到达另一个 mixin？
 
 不带参数的 `super()` 从“实例实际类型的 MRO”里找到“当前方法所在的类”，再从它**后面一个类**开始查找；它不会固定跳到当前类定义时写的直接父类。
 
-所以标题校验的轨迹是 `Report.validate_title → AuditMixin.before → NormalizeMixin.before → FieldBase → NormalizeMixin.after → AuditMixin.after`。`AuditMixin` 里的 `super()` 到达的是 `NormalizeMixin`，而不是它定义时写的父类 `FieldBase`，因为在 `Report` 实例的 MRO 里，`AuditMixin` 后面就是 `NormalizeMixin`。`FieldBase` 是终点，不再向下委托。
+跟着 `"  November  "` 走一次。描述符调用 `Report.validate_title`，它把值传给下一站 `AuditMixin`。审计记下 `AuditMixin.before`，再沿 MRO 找到 `NormalizeMixin`。后者用 `value.strip()` 得出 `"November"`，再交给 `FieldBase` 做非空检查。检查返回后先记 `NormalizeMixin.after`，再记 `AuditMixin.after`，最后描述符把返回值写进 `_title`。图左是类声明的继承边，右边才是这次调用查找所用的顺序。
 
 ![Report 的菱形继承结构、C3 线性化结果和 super 调用顺序](resources/python-super-mro.svg)
 
@@ -546,7 +489,7 @@ print(NormalizeFirst().validate_title("  November  "), events)
 
 ## 回到主线
 
-本支线的产出是两张可查的规则：名字只是绑定，原地修改对所有别名可见，浅拷贝只复制一层，`with` 清理资源但不回滚对象状态；属性读取按[优先级表](#实例属性按什么优先级读取？)决定，赋值另有分派，`super()` 沿实例类型的 MRO 前进。主线二接下来回到 Node 的导出流水线：[流怎样把“慢下来”逐段传回源头](stream-backpressure-and-partial-output.md)。
+刚才由外层 `for` 决定何时向源头取下一条，读到坏记录时已经交出去的行仍在。回到 Node 的导出流水线，这两个问题分别变成[文件写得慢时怎样暂缓读页，以及流中止后怎样处置已写出的字节](stream-backpressure-and-partial-output.md)。
 
 > [!info]- 来源
 > - 对象的身份、类型与值，可变性，不可变容器中的可变成员，不要依赖对象立即终结：[Python 3.15.2 Language Reference, Data model §3.1](https://docs.python.org/3.15/reference/datamodel.html#objects-values-and-types)，2026-11-12 核对。

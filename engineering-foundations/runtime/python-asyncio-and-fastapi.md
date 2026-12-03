@@ -1,34 +1,32 @@
 # 异步 FastAPI 接口为什么仍会阻塞，取消和资源又怎样收尾？
 
-本章回答三个问题：`async def` 写的 FastAPI 接口为什么仍可能卡住整个事件循环；任务被取消或超时时，协程、线程和远端操作各自会怎样；数据库会话这类资源应该保持打开到什么时候。读者手上有前几章的 Node 模型：一条线程上的事件循环只在让出点切换，取消只是请求，CPU 工作要交给有界的线程或进程。Python 的 asyncio 在这些原则上相同，具体规则不同。
+同一报表服务还有一个 Python API，为 `acct-17` 在**当前请求内**读三页数据并返回 JSON，后半章再看流式响应。前几章的 `job-demo-731` 由独立的导出进程处理，产物供稍后下载。
 
-**案例。** 同一个报表服务的 API 也有 Python 实现。FastAPI 路由为账户 `acct-17` 分三页读取报表数据：第 1 页还没返回时，处理这个请求的 Task 挂起；如果此时有一个 `/health` 请求已经可以处理，同一个事件循环就先处理它。下面的演示用合成等待代替数据库：异步读取每页等 40 ms，同步读取每页阻塞 60 ms。版本：CPython 3.11.13、FastAPI 0.128.0、Starlette 0.47.2、AnyIO 4.12.1。
+先看正在读报表时，另一条 `/health` 请求能不能运行。旧的同步读取函数调用后会等数据库返回，放在 `async def` 路由里也会占住事件循环。下面分别用每页 40 ms 的异步等待和每页 60 ms 的同步阻塞代替读库，比较调用位置和何时让出。示例使用 CPython 3.11.13、FastAPI 0.128.0、Starlette 0.47.2 和 AnyIO 4.12.1。
 
 ## 协程什么时候让出事件循环？
 
-调用 `async def` 函数并不立即执行函数体，而是先得到一个 coroutine object (协程对象)。FastAPI 在为请求创建的 Task 里调用路由，由 event loop (事件循环) 驱动这个 Task 运行。Task 是事件循环推进协程的调度单位；同一个事件循环上，同一时刻只有一个 Task 在执行代码。
+调用 `async def` 函数先得到一个 coroutine (协程) 对象，记录待执行的函数。处理请求的 Task (任务) 由 event loop (事件循环) 调度，在这条线程上推进协程。以 asyncio 的异步读取为例，遇到未完成的 Future (异步结果对象) 时，Task 暂停，循环就可以处理已经就绪的 `/health`，随后等读页完成再恢复 Task。若等待的结果已经就绪，`await` 可以直接继续。
 
-只有当 Task 等待一个尚未就绪的 Future（异步结果对象）或 I/O 而挂起时，事件循环才有机会推进其他就绪的 Task。这就是 asyncio 的让出点。由此有三点推论：
+对照图的两条路径，先看第 1 页在等什么。异步版本的任务把事件循环让出来，`/health` 有机会在第 1 页到达前返回。同步版本在同一条线程内用 `time.sleep()` 模拟阻塞驱动，三次调用之间也没有让出点。若 `/health` 在这期间就绪，它得等三页都返回。长时间的同步计算也会这样占住事件循环。
 
-- `await` 不保证每次都切换任务：被等待的对象已经就绪时，当前 Task 可以直接继续。
-- `async def` 不会把函数放到别的线程执行。
-- 在协程里直接调用 `time.sleep()`、同步数据库驱动或长时间的 Python 计算时，没有任何让出点，事件循环要等它返回才能处理其他任务。
-
-![异步等待与直接同步调用对事件循环的影响](resources/python-async-await-scheduling.svg)
+![同一个事件循环上，读页在等待时能否推进健康检查](resources/python-async-await-scheduling.svg)
 
 ## FastAPI 里各种写法在哪里执行？
 
 | 写法 | 执行位置 | 要注意什么 |
 | --- | --- | --- |
-| 在 `async def` 里 `await` 原生异步数据库或 HTTP API | 事件循环线程；I/O 未完成时挂起当前 Task | 这是报表分页的主路径 |
+| 在 `async def` 里 `await` 原生异步数据库或 HTTP API | 调用和恢复都在事件循环线程，等待未完成 I/O 时 Task 可挂起 | 这是报表分页的主路径 |
 | 在 `async def` 里直接调用同步辅助函数 | 事件循环线程 | FastAPI 不会拦截你自己调用的普通函数，整个循环被占住 |
-| 把路由或依赖本身声明为 `def` | FastAPI/Starlette 通过 AnyIO 的工作线程执行 | 线程容量有限，超出的调用排队等待 |
+| 把由框架调用的路由或依赖声明为 `def` | FastAPI/Starlette 通过 AnyIO 的工作线程执行 | 线程容量有限，超出的调用排队等待 |
 | 在异步路由里用 `asyncio.to_thread()` 运行短时阻塞 I/O | asyncio 默认 executor (执行器) 的线程 | 容量与 AnyIO 的限额分开配置 |
 | 把纯 Python 的 CPU 密集工作交给有界进程池或独立 worker 进程 | 其他进程 | 能多核并行；要承担进程调度、序列化和内存成本 |
 
-在这个案例里：`/reports/acct-17` 每等一页都让出事件循环；`/blocking/acct-17` 在路由里直接执行三次同步读取，事件循环要等 3 × 60 = 180 ms 的合成阻塞结束才能处理 `/health`。`/offloaded` 把同一个同步函数放进 asyncio 默认 executor，`/sync-route` 由 FastAPI 交给 AnyIO 工作线程；这两条路都让事件循环继续运行，但各自占用不同的线程容量，而且把工作挪到线程上并不减少下游数据库或文件操作本身的开销。`/reports` 还通过 `Depends(load_settings)` 用了一个普通 `def` 依赖：由 FastAPI 调用的同步依赖会进入 AnyIO 工作线程，这和在 `async` 路由里自己调用同步函数是两回事。
+示例中，`/reports/acct-17` 的三页顺序读取共有 3 × 40 = 120 ms 的合成等待，分三次让出。`/blocking/acct-17` 直接调用同步函数，约 3 × 60 = 180 ms 连续占住事件循环。保留同一个同步函数时，`/offloaded/acct-17` 会把它交给 asyncio 默认 executor，`/sync-route/acct-17` 则由框架交给 AnyIO。判断同步函数走哪边，先看是谁调用。比如 `/reports/acct-17` 中的 `load_settings` 交给 `Depends`，所以由框架在线程里调用。
 
 > [!example]- 可运行示例：四种写法
+> 在同一个服务器进程里发起两条请求，先请求报表，再在它读取期间请求 `/health`，就能比较何时有机会处理健康检查。
+>
 > ~~~python
 > import asyncio
 > import time
@@ -80,36 +78,30 @@
 
 ## 交给线程的同步代码，容量有多大？
 
-Starlette 用 AnyIO 运行同步路由、同步依赖和它自己的部分内部同步操作，这些调用共用 AnyIO 默认的 worker thread limiter：40 个并发令牌（AnyIO 4.12.1）。几点含义：
+把阻塞移出事件循环后，等待仍要占工作线程和下游连接。Starlette 的同步路由、同步依赖和部分内部操作共用 AnyIO 的 capacity limiter (容量限制器)。在示例版本的默认配置中，一次调用先借一个 token (令牌)，完成时归还，40 个令牌都借出时，下一次调用要等。调高它意味着允许更多同步调用同时使用线程和下游资源。
 
-- 40 是上限，不是需要填满的目标。调高它会让更多线程同时执行，线程本身和下游数据库的压力都会上升，要按每个进程的线程与连接预算评估。
-- asyncio 默认 executor 不受这个限额约束，`to_thread()` 用的是另一份容量。
-- 并发上限只限制同时运行的调用数，不限制排队数。排队长度要按资源预算另设，并在入口做准入控制（全局的准入与拒绝见[一条异步管线能接多少工作，超出时在哪里拒绝？](../services/capacity-admission-and-backpressure.md)）。
+若同时使用 `asyncio.to_thread()`，还要另算默认 executor 的线程容量。线程数只回答有几个调用能执行，等待它们的请求仍要由入口约束。怎样分配执行与排队预算，见[异步管线的准入与背压](../services/capacity-admission-and-backpressure.md)。
 
 ## 线程能让 CPU 工作并行吗？
 
-在默认的 CPython 构建里，Global Interpreter Lock (全局解释器锁，GIL) 使多个普通 Python 线程通常不能同时执行 Python 字节码。所以把 CPU 密集的纯 Python 函数放进 `asyncio.to_thread()`，只是不再直接占住事件循环，通常得不到多核并行；这类工作更适合交给进程池或独立的 worker 进程。
+同步读页在线程里大部分时间在等 I/O。若改成计算报表，线程能让调用不直接占住事件循环，但默认 CPython 的 Global Interpreter Lock (全局解释器锁，GIL) 使同一进程中的普通线程通常只能轮流执行 Python 字节码。需要让纯 Python 计算用上多个核心时，可以划分任务送进有界进程池，同时把数据序列化和传输计入预算。
 
 > [!info] 版本说明：free-threaded 构建
-> 默认构建要并行执行纯 Python 代码，可以把任务分给进程，但大对象要跨进程传输。CPython 3.13 起提供可选的 free-threaded (自由线程) 构建，3.14 起进入正式支持阶段（PEP 779）。它允许同一进程中的线程同时执行 Python 代码，改用它要检查依赖和共享可变状态。某些扩展可能重新启用 GIL，实际收益需要用目标负载验证。只是等待 I/O、依赖只支持默认构建，或需要独立故障边界时，仍可用已有的线程或进程方案。本章示例使用默认构建的 CPython 3.11。
+> CPython 3.13 起提供可选的 free-threaded (自由线程) 构建，3.14 起进入正式支持阶段（PEP 779）。它允许同一进程中的线程同时执行 Python 代码。某些扩展可能重新启用 GIL，使用前要核对依赖、共享可变状态，并用目标负载验证。本章用的是默认构建的 CPython 3.11。
 
 ## 怎样显式并发，会话怎样隔离？
 
-回到分页，`await fetch_page(...)` 写在循环里，仍是一页一页读取。下一页依赖上一页的游标时，只能按这个顺序推进。若已知几段独立范围，且有空闲连接，才可以并发发出查询，减少串行等待。
+健康检查可以和读页交替运行，报表请求自身仍按页等待。若下一页必须拿到上一页的游标，就保留这个顺序。若报表可以拆成互不依赖的范围，且连接预算留有余量，才值得同时发出多个查询。
 
-可以用 `create_task()` 启动独立查询，也可以用 `asyncio.gather()` 一起等待。默认的 `gather()` 会向调用方传播第一处失败，其他任务却可能继续，用着调用方正准备释放的资源。Python 3.11 的 TaskGroup (任务组) 为同一份结果收集子任务。遇到非取消异常时，它取消剩余任务，等它们退出后才离开作用域。代价是组内任务的失败会联动。若业务要收集每项独立的成功或失败，可用 `gather(return_exceptions=True)`，逐项处理结果。
+把独立查询交给 `create_task()` 或 `asyncio.gather()`，事件循环才有多项查询可推进。若其中任一范围失败就无法组装报表，需要安排其他查询也收尾。默认 `gather()` 会立即传播第一处异常，其他查询此时仍可能在使用连接。Python 3.11 的 TaskGroup (任务组) 在子任务抛出非取消异常时会请求取消其余任务，并等组内任务全部退出。若各范围的成败可以分别交付，则可用 `gather(return_exceptions=True)` 等各项结算后分别处理。
 
-并发的 Task 不能共用同一个 SQLAlchemy `AsyncSession`：会话不是并发安全的，每个 Task 要有自己的会话；请求和 worker 的每次 attempt 也应各自持有短生命周期的会话。会话借出连接的时长怎样决定连接池的容量，见[ORM 会话怎样借用连接，连接池为什么会耗尽？](../data/orm-sessions-and-connection-pools.md)。
+在 SQLAlchemy 2.0 中，`AsyncSession` 维护一次事务的可变状态，所以上面的并发查询各用自己的会话。谁打开会话、谁结束使用，可以在各个 Task 的作用域内决定。一个完整的请求或后台 attempt 则各自借用自己的会话。连接占用如何计入容量，见[ORM 会话和连接池](../data/orm-sessions-and-connection-pools.md)。
 
 ## 吞掉 CancelledError 会怎样？
 
-超时和停机逻辑可以请求取消 Task。客户端断开也可能带来取消，例如流响应的实现检测到断连并停止生成器时。`Task.cancel()` 请求事件循环在下一次调度时向协程抛入 `CancelledError`。在 `finally` 里关闭游标、会话或临时文件，再让异常继续传播，调用方就能据此按取消处理。
+超时或停机可以调用 `Task.cancel()`。事件循环在协程接下来有机会运行时向它抛入 `CancelledError`。Task 可以在 `finally` 里清理自己已用完的资源，再让异常传播。文件或连接若还有在线程里继续使用的人，那一侧有自己的收尾条件。
 
-如果捕获 `CancelledError` 后正常返回，取消就被吞掉了，后果是三处判断同时出错：
-
-- 调用方看到的是正常结果，而不是取消。
-- 若这次取消来自 `asyncio.timeout()`，超时作用域会正常退出，不抛 `TimeoutError`。
-- TaskGroup 会把这个子任务当作正常完成，打乱调用方预期的取消流程。
+`asyncio.timeout()` 要等它发起的取消以 `CancelledError` 传出作用域，才会向外报告 `TimeoutError`。如果协程捕获后正常返回，等待方看到的就是一个正常结果。在 TaskGroup 中，吞掉取消并返回的子任务也会按正常完成处理。
 
 ~~~python
 import asyncio
@@ -144,32 +136,38 @@ CPython 3.11.13 输出 `cleanup done, cancellation swallowed`、`timeout scope e
 
 ## asyncio.timeout 为什么打不断同步阻塞？
 
-`asyncio.timeout(秒数)` 也是靠事件循环调度一次取消来实现的。如果一个同步函数堵住了事件循环，截止时间到了，负责取消的回调也无法运行。
+`asyncio.timeout(0.01)` 把取消回调的触发时间设在约 10 ms 后。如果作用域内直接调用 `time.sleep(0.05)`，这一条线程先被占住约 50 ms。回调到期后仍要等事件循环恢复调度。
 
-在 CPython 3.11.13 上运行：用 `asyncio.timeout(0.01)` 包住 `time.sleep(0.05)`，代码约 0.05 s 后正常离开作用域，没有 `TimeoutError`。阻塞调用返回后，只有协程还在作用域内**等待一个尚未就绪的异步操作**，迟到的取消才有机会生效：紧接着 `await asyncio.sleep(0)` 仍然正常退出，换成等待一段正时长（如 `await asyncio.sleep(0.001)`）才抛出 `TimeoutError`。
+重放时，在前一个脚本中加上 `import time`，把第二个超时块里的 `await propagate()` 换成 `time.sleep(0.05)`，然后分别执行下面三种后续操作。表中是 CPython 3.11.13 默认事件循环的结果。
 
-所以超时不是中断任意同步函数的机制，这一点与 Node 的计时器相同（见[事件循环一章](node-event-loop-and-microtasks.md#长同步回调对计时器做了什么？)）。
+| `time.sleep(0.05)` 之后 | 接下来谁先运行 | 观察到的结果 |
+| --- | --- | --- |
+| 直接离开作用域 | 当前 Task 继续执行，退出作用域时移除还没执行的超时回调 | 正常退出 |
+| `await asyncio.sleep(0)` | Task 让出一轮并先进入就绪队列，已到期的超时回调随后才加到队尾。Task 恢复时先退出作用域 | 正常退出 |
+| `await asyncio.sleep(0.001)` | Task 等待一个新的、晚于超时的计时器。超时回调先运行并请求取消 | 作用域外收到 `TimeoutError` |
+
+这个对照区分了让出线程和让超时回调先运行。阻塞调用要靠它自己的截止时间或取消机制约束，和 [Node 的同步回调挡住计时器](node-event-loop-and-microtasks.md#长同步回调对计时器做了什么？)是同一个问题。
 
 ## 取消等待 to_thread 的 Task，线程会怎样？
 
 取消一个正在等待 `asyncio.to_thread(blocking_call)` 的 Task，只是异步调用方不再等待。函数若已在线程里运行，Python 不会强行杀掉这个线程；只有还在 executor 队列里、尚未开始的工作，才可能在执行前被取消。
 
-线程可能仍在使用文件、连接或其他资源，所以释放连接池、关闭共享句柄之前，要先确认线程已经结束。需要让线程协作停止时，给 `asyncio.to_thread()` 的函数传入一个 `threading.Event` 作为停止信号并定期检查；在 AnyIO 工作线程里，可以调用 `from_thread.check_cancelled()` 做协作式检查。
+如果异步调用方可以先返回，就把线程使用的文件或连接交给线程内的函数打开和清理，关闭共享池的一方仍要等待线程工作收尾。需要协作停止时，可以给 `to_thread()` 的函数传一个 `threading.Event`，让它在有限的工作步骤之间检查。在 AnyIO 工作线程中也可用 `from_thread.check_cancelled()` 检查取消。
 
-远端操作同样不受本地取消影响。客户端超时或断线时，一次写操作可能没到服务端，可能已回滚，也可能已提交而响应丢失；调用方只能通过权威状态查明结果，不能把断线当作失败。主线四的结论是：用同一个幂等键重放请求，取回同一操作的当前状态，见[写请求超时后，怎样查清结果并安全重试？](../services/deadlines-retries-and-unknown-outcomes.md)。
+本地 Task 被取消时，远端请求也要按自己的协议确认结果。一次写入可能还没到服务端，也可能已经提交、只是响应丢失。怎样用同一幂等键重新取得权威结果，见[写请求超时后怎样查清结果](../services/deadlines-retries-and-unknown-outcomes.md)。
 
 ## yield 依赖应该何时释放资源？
 
-资源只在路由函数里用时，可以在函数内打开并在返回前关闭。如果路由返回的是 CSV 生成器，函数先返回，生成器仍要读游标，关闭得太早就会留下半份响应。带 `yield` 的依赖把打开和清理集中到一处，再按最后一个使用者决定清理时点。FastAPI 0.118.0 恢复了在正文发送后清理的默认行为，0.121.0 起也允许在函数返回后主动提前释放：
+直接返回 JSON 时，可以在路由函数里读完数据，关掉会话再返回。换成流式 CSV，路由返回一个 `StreamingResponse` 对象，真正读下一行的是之后运行的正文生成器。沿用原先的清理位置，会让生成器拿到已经关闭的资源。
 
-- 默认 request scope (请求作用域)：FastAPI 调用路由前打开资源，在应用发送完响应正文后清理。“发送完”指 ASGI 的最后一个 `http.response.body` 事件（`more_body=False`）已经发出，不代表客户端已经收齐所有字节。
-- `Depends(scope="function")`（FastAPI 0.121.0 起支持）：function scope (函数作用域)，在路由函数返回之后、响应发送之前清理。
+FastAPI 把带 `yield` 的依赖用作上下文管理器。执行到 `yield` 时把打开的资源交给路由，退出依赖作用域时恢复它以执行清理。选择哪种作用域，取决于资源最后一次被使用的时刻。
 
-两者的差别在响应体的生成方式不同时才显现。返回小型 JSON 时，路由函数内已经读完所需数据，function scope 可以提前释放资源，缩短占用时间。返回 `StreamingResponse` 时，正文生成器要在路由返回**之后**才逐块读取数据库游标；若用 function scope，路由一返回资源就被关闭，后续读取会失败。所以流式响应应让 request scope 覆盖整个正文发送过程，并在依赖的 `finally` 里清理，无论正文正常发完、被中止还是出错。
+- function scope (函数作用域) 通过 `Depends(scope="function")` 选择，在路由返回后、发送响应前清理。JSON 路由已经读完并组装好数据时，可以在这里归还资源。FastAPI 自 0.121.0 支持这项选择。
+- 默认 request scope (请求作用域) 覆盖响应生成和发送，适合发正文时仍要读游标的流。正常完成时，应用先发最后一个 ASGI (异步服务器网关接口) `http.response.body` 事件（`more_body=False`），随后退出依赖。断开连接被框架检测并结束流时，或流抛出异常时，也沿退出路径清理。这个时点描述的是应用向服务器交付正文的进度，客户端是否收齐由网络和客户端确认。FastAPI 自 0.118.0 恢复这一默认行为。
 
-![FastAPI yield 依赖作用域与响应正文的关系](resources/python-fastapi-yield-lifetimes.svg)
+用合成对象 `Store` 代替游标，`close()` 后读它会抛 `RuntimeError`。读图时，在每一行找出 `Store` 的最后一次读取。JSON 在路由内读完，流响应在路由返回之后仍要读取。
 
-下面的最小应用验证这个边界。`Store` 是合成对象：`close()` 之后再调用 `read_row()` 会抛 `RuntimeError`，这是教学用的资源契约，不代表某个数据库驱动的异常类型。
+![找出 JSON 和流响应最后一次读 Store 的时刻，再看各作用域在哪里清理](resources/python-fastapi-yield-lifetimes.svg)
 
 ~~~python
 import asyncio
@@ -215,25 +213,24 @@ async def stream_rows(store: Annotated[Store, Depends(get_store)]):
     return StreamingResponse(body(), media_type="text/csv")
 ~~~
 
-用合成 `Store` 记录 ASGI 事件顺序：`/row` 是 `open → read → close → 发送 JSON`；`/stream` 是 `open → 发送 CSV 表头 → 读取 Store → 发送正文结束 → close`。把 `/stream` 的依赖改成 `scope="function"` 再运行，顺序变成 `open → close → response.start(200) → CSV 表头 → read 抛 RuntimeError`，最后一帧正文也没有发出。
+用合成 `Store` 记录 ASGI 事件，`/row` 是 `open → read → close → 发送 JSON`，`/stream` 是 `open → 发送 CSV 表头 → 读取 Store → 发送正文结束 → close`。把 `/stream` 改成 function scope，`close` 会移动到 `response.start(200)` 之前。生成器先交出无需读 `Store` 的表头，直到获取数据行才读到已关闭的资源并报错。此时应用已发出状态与部分正文，最后一帧还没发。
 
 ## 下一步：需要可查询的结果时
 
-本章的产出是一组 Python 侧的规则：同步代码在 `async def` 里会卡住事件循环，要么换成异步 API，要么交给有上限的线程或进程；取消在 `finally` 里清理后必须继续传播；超时打不断同步阻塞，取消 `to_thread` 只停止等待；资源的作用域要覆盖它最后一次被使用的时刻。
+刚才的响应把游标借到本次正文生成结束。若要让用户日后查询并下载报表，可以把结果交给持久作业生成，每次 attempt 单独借用会话和连接。怎样跨过请求生命周期，见[持久受理](../services/durable-job-acceptance-and-outbox.md)。
 
-直接流式响应把连接、游标和请求的生命周期绑在一起，客户端断开后也留不下可查询的结果。报表需要在后台可靠生成、稍后再下载时，应改用持久受理的 job：受理时写入持久记录，worker 的每次 attempt 重新获取会话和连接，见[耗时任务怎样被持久受理，并保证一定会被唤醒？](../services/durable-job-acceptance-and-outbox.md)。
-
-本主线接下来回到 Node 的导出流水线，看[流怎样把“慢下来”传回源头](stream-backpressure-and-partial-output.md)。对 Python 对象模型本身（名字绑定、生成器、`with`、描述符与 MRO）有疑问的读者，可以先读支线[Python 的名字、对象和属性按什么规则工作](python-object-model.md)。
+接下来的 [Python 支线](python-object-model.md)用一个小 CSV 说明 `yield` 如何暂停、`with` 如何退出，再讨论对象属性。之后主线回到 Node 的 `job-demo-731`，看下游写得慢时怎样[把等待传回读页的源头](stream-backpressure-and-partial-output.md)。
 
 > [!info]- 来源
 > - `async def` 返回协程、Task 等待 Future 时挂起、事件循环一次运行一个 Task：[Python 3.11, Coroutines and Tasks](https://docs.python.org/3.11/library/asyncio-task.html#coroutines)，§Coroutines、§Task Object。对照 [Task Groups](https://docs.python.org/3.11/library/asyncio-task.html#task-groups) 与 [Running Tasks Concurrently](https://docs.python.org/3.11/library/asyncio-task.html#running-tasks-concurrently) 的失败和取消规则。原调度示例于 CPython 3.11.13 重放。
-> - `asyncio.timeout()` 通过取消当前 Task 实现，`asyncio.to_thread()` 在独立线程运行：[Python 3.11, Coroutines and Tasks, §Timeouts、§Running in Threads](https://docs.python.org/3.11/library/asyncio-task.html#timeouts)；已开始运行的 Future 不能被 `cancel()` 终止：[concurrent.futures, `Future.cancel()`](https://docs.python.org/3.11/library/concurrent.futures.html#concurrent.futures.Future.cancel)，2026-11-12 核对；阻塞超时分支与吞掉 `CancelledError` 的对照示例于 CPython 3.11.13 运行。
+> - `asyncio.timeout()` 通过取消当前 Task 实现，`asyncio.to_thread()` 在线程中运行：[Python 3.11, Coroutines and Tasks, §Timeouts、§Running in Threads](https://docs.python.org/3.11/library/asyncio-task.html#timeouts)；已开始运行的 Future 不能被 `cancel()` 终止：[concurrent.futures, `Future.cancel()`](https://docs.python.org/3.11/library/concurrent.futures.html#concurrent.futures.Future.cancel)，2026-11-12 核对。
+> - 阻塞后 `sleep(0)` 的恢复与到期回调的排队顺序：[CPython v3.11.13, `tasks.py` (`Task.__step`、`__sleep0`、`sleep`)](https://github.com/python/cpython/blob/v3.11.13/Lib/asyncio/tasks.py)、[`base_events.py` (`_run_once`)](https://github.com/python/cpython/blob/v3.11.13/Lib/asyncio/base_events.py)、[`timeouts.py` (`Timeout.__aexit__`、`_on_timeout`)](https://github.com/python/cpython/blob/v3.11.13/Lib/asyncio/timeouts.py)，2026-12-03 核对并在 CPython 3.11.13 重放。
 > - `to_thread()` 使用默认线程执行器，CPU 工作可用进程池：[Python 3.11, Event Loop, Executing code in thread or process pools](https://docs.python.org/3.11/library/asyncio-eventloop.html#executing-code-in-thread-or-process-pools)，2026-11-12 核对。
 > - 不能强杀已运行线程，`threading.Event` 作停止信号：[Python 3.11, threading, Event objects](https://docs.python.org/3.11/library/threading.html#event-objects)；AnyIO 工作线程的 `from_thread.check_cancelled()`：[AnyIO, Working with threads, Reacting to cancellation in worker threads](https://anyio.readthedocs.io/en/stable/threads.html)，2026-11-12 核对。
-> - FastAPI 的同步路由和同步依赖在线程池执行，直接调用的普通函数不受影响：[FastAPI, Concurrency and async / await, Very Technical Details](https://fastapi.tiangolo.com/async/)，FastAPI 0.128.0、Starlette 0.47.2、AnyIO 4.12.1 行为于 2026-11-12 核对。
+> - FastAPI 的同步路由和同步依赖在线程池执行，直接调用的普通函数不受影响。四条路由在 FastAPI 0.128.0、Starlette 0.47.2、AnyIO 4.12.1 上用 ASGI 客户端重放，2026-12-03 核对。[FastAPI, Concurrency and async / await, Very Technical Details](https://fastapi.tiangolo.com/async/)
 > - Starlette 用 AnyIO 运行同步端点、依赖与内部同步操作，默认 40 tokens：[Starlette, Thread Pool, Concurrency Limitations](https://starlette.dev/threadpool/#concurrency-limitations)；AnyIO 限额不影响 asyncio 默认 executor：[AnyIO, Working with threads, Adjusting the default maximum worker thread count](https://anyio.readthedocs.io/en/stable/threads.html)，2026-11-12 核对。
 > - 默认 CPython 的 GIL、free-threaded 构建与扩展模块重新启用 GIL：[Python support for free threading](https://docs.python.org/3/howto/free-threading-python.html)，§Installation、§The global interpreter lock in free-threaded Python；3.14 正式支持：[PEP 779](https://peps.python.org/pep-0779/)，§Abstract，2026-11-12 核对。
 > - SQLAlchemy 2.0 的 `AsyncSession` 不可在并发 Task 间共享：[Using AsyncSession with Concurrent Tasks](https://docs.sqlalchemy.org/en/20/orm/extensions/asyncio.html#using-asyncsession-with-concurrent-tasks)，2026-11-12 核对。
-> - `yield` 依赖默认 request scope，function scope 在路由返回后、响应发送前退出：[FastAPI, Dependencies with yield, Early exit and scope](https://fastapi.tiangolo.com/tutorial/dependencies/dependencies-with-yield/)；scope 参数自 [FastAPI 0.121.0](https://fastapi.tiangolo.com/release-notes/#01210) 加入；在 FastAPI 0.128.0、Starlette 0.47.2 上以本机 ASGI trace 核对，2026-11-12。
+> - `yield` 依赖默认 request scope，function scope 在路由返回后、响应发送前退出：[FastAPI, Dependencies with yield, Early exit and scope](https://fastapi.tiangolo.com/tutorial/dependencies/dependencies-with-yield/)；scope 参数自 [FastAPI 0.121.0](https://fastapi.tiangolo.com/release-notes/#01210) 加入；上下文管理器和两处作用域边界见 [FastAPI 0.128.0, `dependencies/utils.py`](https://github.com/fastapi/fastapi/blob/0.128.0/fastapi/dependencies/utils.py#L541-L551)、[`routing.py`](https://github.com/fastapi/fastapi/blob/0.128.0/fastapi/routing.py#L97-L102)，2026-12-03 核对。
 > - Starlette 0.47.2 的 `StreamingResponse` 逐块发送正文，断连或发送错误会结束流生成任务：[pinned responses.py](https://github.com/Kludex/starlette/blob/0.47.2/starlette/responses.py#L220-L278)，2026-11-12 核对；trace 不是 TCP 断线测试。
 > - ASGI 最后一个 `http.response.body` 以 `more_body=False` 表示应用已发完正文：[ASGI HTTP, Response Body](https://asgi.readthedocs.io/en/stable/specs/www.html#response-body-send-event)，2026-11-12 核对。
