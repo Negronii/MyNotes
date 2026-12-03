@@ -1,34 +1,12 @@
 # 训练损失怎样变成每个权重矩阵的更新？
 
-[训练怎样让这些参数变得更会预测？](../model/how-training-updates-parameters.md)已经讲了概念：模型对每个位置算出 logits，和真实的下一个词元比较得到一个标量 cross-entropy (交叉熵) 损失；backpropagation (反向传播) 把误差沿计算图分给每个参数，optimizer (优化器) 再据此改参数。本章把这两步算到矩阵层面：先手算一次矩阵乘法的参数梯度和输入梯度，再跟踪梯度怎样穿过 attention、feed-forward network (前馈网络，FFN)、归一化、残差和 embedding，最后看看几种优化器怎样用梯度更新参数。
+[微调章的算例](fine-tuning-lora-sft-dpo.md#损失怎样到达%20LoRA%20因子？)已经把一个位置的 cross-entropy (交叉熵) 损失传到了局部投影。模型里同一个权重会在许多位置使用，上游的向量也可能分给几条支路。现在要把各处的影响加起来，才能知道每个参数该怎样改。本章先手算共享投影，再沿一层 Transformer 从输出反推到输入，最后把反向传播得到的梯度交给 optimizer (优化器) 更新参数。
 
-与主线一玩具模型的关系只在这里说一次：第一节沿用[模型怎样把提示词算成下一个词元？](../model/next-token-computation.md)那套玩具 tokenizer 的训练样本，但把输出类别缩成两类、输入和权重人为指定，以便手算；它不是玩具 Transformer 的真实隐藏状态。从第二节起改用一般的 block 记号，不再带具体数值。全章数值都是按公式复算的教学值，不是训练测量。
-
-> [!info] 本章记号
-> 全章用行向量右乘：一行是一个位置，`Y=XW`。$G_\bullet$ 总表示损失对某个量的梯度，形状与该量相同，例如 $G_W=\partial L/\partial W$。
->
-> | 记号 | 含义 | 用在 |
-> | --- | --- | --- |
-> | $X,\ W,\ Y,\ P$ | 输入（位置×特征）、权重（特征×类别）、logits、softmax 概率 | 第一节算例 |
-> | $D$ | 损失对 logits 的梯度 $\partial L/\partial Y$（本章只此一义） | 第一节 |
-> | $N_{loss}$ | 参与平均的有效标签数 | 第一节 |
-> | $H_\ell,\ U_\ell$ | 第 $\ell$ 个 block 的输入；attention 残差加法后的中间状态 | 第二节起 |
-> | $R_{att},\ R_{ffn}$ | 两次归一化的输出；self-attention 中 $R=R_Q=R_{KV}=R_{att}$ | attention、FFN |
-> | $Q,K,V,\ S,\ A,\ Z$ | 查询/键/值、分数、attention 权重、加权输出 | attention |
-> | $\mathrm{Mask}$ | 加性因果掩码（0 或 $-\infty$） | attention |
-> | $O,\ W_O$ | 多头拼接后的输出投影结果及其权重 | attention |
-> | $A_g,\ A_u,\ Z_{ffn},\ F^{ffn}_\ell$ | FFN 的 gate/candidate 预激活、门控后表示、FFN 输出 | FFN |
-> | $\gamma_1,\gamma_2$ | 两个归一化层的可学习逐特征缩放 | FFN 一节 |
-> | $E,\ N$ | embedding 表、词表大小 | embedding |
-> | $t$ | 优化器一节之前是位置下标；优化器一节是训练步 | 该节开头再提示 |
-> | $\eta,\ \lambda$ | 学习率、权重衰减系数 | 优化器 |
-> | $m,v,\ \beta_1,\beta_2,\ \epsilon$ | AdamW 的一阶/二阶滑动平均、衰减率、防除零常数 | AdamW |
-> | $M_t,\ \widetilde M_t,\ \mu$ | Muon 动量、Nesterov 型方向、动量系数 | Muon |
-> | $\Delta'_t,\ \Delta_t,\ \kappa$ | Newton–Schulz 输出方向、按形状缩放后的更新、目标更新 RMS | Muon |
+为了让两个位置对同一权重给出不同的信号，先用[主线一的玩具分词样本](../model/next-token-computation.md)取两个位置，只保留两个候选词元，手工指定输入和矩阵。此后再换成通用的 block 形状。全章用行向量右乘 `Y=XW`，一行对应一个位置。上一章 LoRA 手算采用的列向量写法与这里互为转置。$G_W=\partial L/\partial W$ 表示损失对 $W$ 的梯度，形状与 $W$ 相同。
 
 ## 一次矩阵乘法怎样把梯度分给参数和输入？
 
-训练样本 `ababcac` 被切成词元 `[abab, c, a, c]`，每个位置预测它后面的真实词元：`abab` 之后应是 `c`，`[abab, c]` 之后应是 `a`。这里只取这前两个受监督位置，目标是 `[c, a]`；输出类别只留 `[a, c]` 两类，省略 bias (偏置) 和 multi-token prediction (多词元预测，MTP) 等附加损失。
+训练样本 `ababcac` 被切成词元 `[abab, c, a, c]`。取前两个预测位置，位置一读到 `abab`、应预测 `c`，位置二读到 `[abab, c]`、应预测 `a`。下面同一张 $W$ 给两个位置打分，只保留 `[a, c]` 两个输出类别，省略 bias (偏置) 和 multi-token prediction (多词元预测，MTP) 等附加损失。
 
 $X\in\mathbb{R}^{T\times d}$ 的行 `t` 是一个位置，列 `i` 是一个输入特征；$W\in\mathbb{R}^{d\times C}$ 的列 `j` 对应类别 `[a,c]` 之一，$W_{ij}$ 是一个可训练标量。本例 `T=d=C=2`：
 
@@ -44,7 +22,7 @@ $$
 
 ### 从 logits 到损失，再到 logits 梯度 D
 
-`Y` 的每一行是一个位置对 `[a,c]` 的打分，逐行 softmax 后得到
+`Y` 的每一行是一个位置对 `[a,c]` 的 logits，即未归一化分数。逐行做 softmax，把每个指数除以该行指数之和。例如第一行把 `[ln 2, 0]` 变成 `[2, 1]` 再除以 `3`：
 
 $$
 P=\begin{bmatrix}2/3&1/3\\1/2&1/2\end{bmatrix}.
@@ -62,7 +40,7 @@ $$
 \ell(z,y)=\log\!\left(\sum_j e^{z_j}\right)-z_y.
 $$
 
-对第 `j` 个 logit 求导，第一项的斜率是 softmax 概率 $p_j$，第二项只在正确类别减去 `1`，所以单个位置的 logit 梯度是 $p-\operatorname{onehot}(y)$。本例无类别权重、无 label smoothing，两个标签都参与平均，于是
+对第 `j` 个 logit 求导，第一项给出 $e^{z_j}/\sum_k e^{z_k}$，也就是 softmax 概率 $p_j$。第二项只在正确类别减去 `1`。目标向量因此用 one-hot (独热) 表示，`[a,c]` 顺序下两行分别是 `[0,1]`、`[1,0]`。两个位置等权取平均，所以每一行的梯度还要除以 2。
 
 $$
 D=\frac{\partial L}{\partial Y}=\frac{P-\operatorname{onehot}([c,a])}{2}
@@ -81,7 +59,7 @@ $$
 (G_W)_{ij}=\sum_t X_{ti}D_{tj},\qquad G_W=X^TD.
 $$
 
-同一个线性层也把梯度传回输入：
+输入端反过来问：位置 $t$ 的特征 $X_{ti}$ 会改变哪些分数？同一行的每一列 $Y_{tj}$ 都含有 $X_{ti}W_{ij}$，所以把这些列传回的贡献相加。
 
 $$
 (G_X)_{ti}=\sum_j D_{tj}W_{ij},\qquad G_X=DW^T.
@@ -101,7 +79,7 @@ $G_W$ 与 $W$ 同为 $d\times C$，它沿位置轴汇总参数每一次被使用
 
 ![两个位置对共享权重坐标的梯度贡献相加](resources/training-gradients-shared-weight-contribution.svg)
 
-把全部坐标算出：
+例如 $X_{11}$ 同时进两列，传回的梯度是 $\tfrac13\ln 2 +(-\tfrac13)\cdot 0=\tfrac{\ln 2}{3}$。把各坐标都照这两条规则算一遍：
 
 $$
 G_W=\begin{bmatrix}1/12&-1/12\\-1/4&1/4\end{bmatrix},\qquad
@@ -118,7 +96,7 @@ $$
 
 reverse-mode automatic differentiation (反向模式自动微分) 沿用上一节的链式法则，从 $\partial L/\partial L=1$ 开始逆序传播。每个算子用局部规则（例如 $X^TD$ 和 $DW^T$）接着往前传。对一个标量损失，一次反向遍历就能求出所有所需梯度，代价是要保存或重算前向的中间激活。
 
-接下来追踪一个 decoder-only self-attention block。原始 Transformer 在子层加回残差后归一化。Xiong 等人的分析发现，在其初始化假设下，后置归一化容易让靠近输出的梯度偏大，学习率预热可以缓和这一问题。下面用 pre-norm (前置归一化)，进子层前先归一化，残差旁路直接传输入。已有权重仍要按它实际采用的结构求导。设第 $\ell$ 个 block 的输入 $H_\ell$ 有 $T$ 个位置、$d_{model}$ 个特征。
+接下来追踪一个 decoder-only (纯解码器) block。原始 Transformer 在加回残差后归一化，Xiong 等人发现，在其初始化假设下，输出附近的梯度容易偏大，学习率预热可以缓和这个问题。下面用 pre-norm (前置归一化)，进子层前先归一化，残差旁路直接传输入。第 $\ell$ 层的输入 $H_\ell$ 有 $T$ 个位置和 $d_{model}$ 个特征。前半段过 self-attention (自注意力) 得到中间状态 $U_\ell$，后半段过 feed-forward network (前馈网络，FFN) 得到下一层输入 $H_{\ell+1}$。
 
 $$
 R_{att}=\operatorname{Norm}_1(H_\ell),\qquad
@@ -134,11 +112,53 @@ $$
 
 ![前置归一化 block 的 attention 与 FFN 两次残差加法](resources/training-gradients-pre-norm-block.svg)
 
-反向时，梯度从 $H_{\ell+1}$ 进入 block，在每次残差加法处同时流向子层分支和直通旁路，又在共同的输入处相加（合流）。反向实际先经过 FFN，再经过 attention。下面为了先讲最复杂的部分，按前向顺序先展开 attention；它从上游收到的梯度 $G_{U_\ell}$ 在 FFN 一节给出。
+图展示的是前向。反向从右端的 $G_{H_{\ell+1}}$ 开始，每次遇到残差加法，都把上游梯度原样传给子层和旁路。先算完 FFN 及第二次归一化，两条路在 $U_\ell$ 相加。得到 $G_{U_\ell}$ 才能接着算 attention、第一次归一化及其旁路，最后把 $G_{H_\ell}$ 交给前一层。
+
+## FFN、归一化和残差处，梯度怎样分流又合流？
+
+先沿前向关系找反向时要经过的运算。普通 FFN 先升维并激活，再降维回 $d_{model}$。[SwiGLU](../model/next-token-computation.md#SwiGLU%20的门控) 另用一次投影得到 gate (门控) 支路，经 SiLU 激活后逐元素缩放 candidate (候选) 支路。式中的 $\odot$ 将门控和候选按相同坐标相乘。Shazeer 在 T5 对照中把中间宽度从 3072 减到 2048，使三份投影矩阵与原来两份投影矩阵的参数量相同。
+
+$$
+A_g=R_{ffn}W_g,\qquad A_u=R_{ffn}W_u,\qquad
+Z_{ffn}=\operatorname{SiLU}(A_g)\odot A_u,\qquad F_\ell^{ffn}=Z_{ffn}W_d.
+$$
+
+反向时 FFN 最先收到梯度。block 输出端传来 $G_{H_{\ell+1}}$，经过第二次残差加法，FFN 分支收到 $G_{F_\ell^{ffn}}=G_{H_{\ell+1}}$，直通旁路把同一梯度送到 $U_\ell$。
+
+**FFN 内部先分流。** 先反传过下投影，得到 $G_{Z_{ffn}}=G_{F_\ell^{ffn}}W_d^T$。接下来按逐元素乘法的规则，分别用另一支的值做乘数，得到两条支路的梯度。
+
+$$
+G_{A_g}=G_{Z_{ffn}}\odot A_u\odot\operatorname{SiLU}'(A_g),\qquad
+G_{A_u}=G_{Z_{ffn}}\odot\operatorname{SiLU}(A_g).
+$$
+
+**权重梯度和输入合流。** $G_{W_g}=R_{ffn}^TG_{A_g}$，$G_{W_u}=R_{ffn}^TG_{A_u}$，$G_{W_d}=Z_{ffn}^TG_{F_\ell^{ffn}}$。两条支路穿过各自投影后，在共同输入 $R_{ffn}$ 处相加。
+
+$$
+G_{R_{ffn}}=G_{A_g}W_g^T+G_{A_u}W_u^T.
+$$
+
+![门控 FFN 的梯度穿过两条支路，并在共同输入处相加](resources/training-gradients-ffn-branches.svg)
+
+**归一化怎样传回输入。** 以 root mean square normalization (均方根归一化，RMSNorm) 为例。对一行宽度为 $d$ 的输入 $x$，先用 $s=\sqrt{\epsilon+\sum_i x_i^2/d}$ 计算共享的缩放分母，再输出 $R_i=\gamma_i x_i/s$。其中 $\epsilon$ 保证分母为正，$\gamma_i$ 是可学习的缩放。改变 $x_i$ 既会改变第 $i$ 项的分子，也会通过 $\partial s/\partial x_i=x_i/(ds)$ 改变整行的分母。令 $g_j=(G_R)_j\gamma_j$，两条贡献相加：
+
+$$
+(G_x)_i=\frac{g_i}{s}-\frac{x_i}{d s^3}\sum_j g_j x_j.
+$$
+
+缩放参数本身也有梯度。每个位置对 $\gamma_i$ 的贡献是输出梯度 $(G_R)_{ti}$ 乘归一化值 $x_{ti}/s_t$，各位置相加。若归一化还有偏置，也按位置累加。两次归一化分别使用各自的参数和输入。
+
+**第二次残差处合流。** 将 $R=R_{ffn}$ 和这次归一化的输入 $x$（$U_\ell$ 每一行）代入，就能把 $G_{R_{ffn}}$ 传回为 FFN 分支的贡献 $G_{U_\ell}^{ffn}$。再加上从输出直接走旁路的梯度，有
+
+$$
+G_{U_\ell}=G_{H_{\ell+1}}+G_{U_\ell}^{ffn}.
+$$
+
+这份合流后的梯度是前半段 attention 的上游输入。
 
 ## Attention 的反向（一）：从输出回到分数和 Q、K、V
 
-只看一个样本、一个 attention head (注意力头)，省略投影偏置和 attention dropout (注意力随机失活)；启用 dropout 时，梯度要按前向实际用的掩码和缩放回传。RoPE 放到下一节处理。本节和下一节的 `t`、`j`、`k` 都是位置下标。
+FFN 和第二次残差已经提供了 $G_{U_\ell}$，第一次残差把它送给整个 attention 的输出。为看清单个 attention head (注意力头) 内部怎么算，先从分给这一头的 $G_Z$ 推起，多头怎样分开见下一节。这里先省略投影偏置和位置旋转。若前向用了 attention dropout (注意力随机失活)，反向须沿实际掩码和缩放通过。
 
 设 $Q\in\mathbb{R}^{T_q\times d_h}$、$K,V\in\mathbb{R}^{T_k\times d_h}$，$d_h$ 是一个 head 的宽度，$T_q$、$T_k$ 是 query 轴和 key/value 轴的位置数。$\mathrm{Mask}\in\mathbb{R}^{T_q\times T_k}$ 是固定的加性掩码：可读位置加 `0`，屏蔽位置加 $-\infty$。分数沿 key 轴逐行归一化，得到 attention 权重 $A$ 和加权输出 $Z$：
 
@@ -157,7 +177,7 @@ G_V=A^TG_Z\in\mathbb{R}^{T_k\times d_h},\qquad
 G_A=G_ZV^T\in\mathbb{R}^{T_q\times T_k}.
 $$
 
-**第二步：穿过逐行 softmax。** 一行共用同一个分母，一个分数变了会影响该行所有权重。对 query 位置 `t`、key 位置 `j`：
+**第二步：穿过逐行 softmax。** 提高 query 位置 `t` 对 key `j` 的分数，会把权重分给 `j`、从同一行其他位置收回权重。因此它对损失的影响，取决于这一位置的权重梯度高出整行加权平均多少。用 `k` 遍历该行的 key：
 
 $$
 (G_S)_{tj}=A_{tj}\left((G_A)_{tj}-\sum_k A_{tk}(G_A)_{tk}\right).
@@ -180,7 +200,7 @@ $$
 
 ## Attention 的反向（二）：从 Q、K、V 回到投影、输入和多个头
 
-$Q$、$K$、$V$ 由三个投影得到。投影输入记为 $R_Q\in\mathbb{R}^{T_q\times d_{model}}$ 和 $R_{KV}\in\mathbb{R}^{T_k\times d_{model}}$，权重形状为 $d_{model}\times d_h$：
+上一节给出对 $Q$、$K$、$V$ 的三份梯度。下面把它们穿过三个投影，一份留给各自的权重，另一份送回投影输入。query 的来源 $R_Q$ 有 $T_q$ 行，key/value 的来源 $R_{KV}$ 有 $T_k$ 行。每行宽度都是 $d_{model}$，三个投影分别将它映到宽度 $d_h$。
 
 $$
 Q=R_QW_Q,\qquad K=R_{KV}W_K,\qquad V=R_{KV}W_V.
@@ -204,7 +224,7 @@ $$
 
 ![Q、K、V 投影输入梯度相加到共同表示 R](resources/training-gradients-attention-input-gradient.svg)
 
-图里只画这一处局部合流。由于 $R=\operatorname{Norm}_1(H_\ell)$，$G_R$ 还要穿过归一化的局部导数，才成为 attention 分支对 $H_\ell$ 的贡献 $G_{H_\ell}^{attn}$；它再与残差直通的梯度相加，才是完整的 $G_{H_\ell}$（见 FFN 一节末尾）。
+图的加号是 Q、K、V 回到共同投影输入 $R$ 的位置。等所有头的贡献都加到这里，再一起穿过第一次归一化。
 
 上面的 self-attention 从同一串表示取 Q、K 和 V。翻译的解码器还要读源句，cross-attention (交叉注意力) 就用目标句的 Q 去查源句的 K/V。投影和加权运算相同，梯度要分别传回两份输入。
 
@@ -231,57 +251,19 @@ $$
 
 再沿拼接轴把 $G_{H_{cat}}$ 切回各头的 $G_{Z_i}$，分别走上一节和本节的路径。各头共享同一个输入但用各自的投影权重，所以各头传回输入的梯度也要相加。
 
-在本 block 的记号里，$O$ 就是 $F_\ell^{att}$，它进入 $U_\ell=H_\ell+F_\ell^{att}$。加法把上游梯度原样分给两个加数，所以 attention 分支收到 $G_O=G_{U_\ell}$；这个 $G_{U_\ell}$ 已经包含从 FFN 和第二次残差传回的梯度。
-
-## FFN、归一化和残差处，梯度怎样分流又合流？
-
-普通 FFN 先升维并激活，再降维回 $d_{model}$。[SwiGLU](../model/next-token-computation.md#SwiGLU%20的门控) 用同一个输入再做一次投影，得到 gate (门控) 支路，经 SiLU 激活后逐元素缩放 candidate (候选) 支路。反向也多一条梯度路径。Shazeer 在 T5 对照中把中间宽度从 3072 减到 2048，让三份矩阵与原来两份的参数量相同。
+回到整层的记号，$O=F_\ell^{att}$，所以它收到的 $G_O=G_{U_\ell}$。按刚才的路径拆头、算每个头对投影权重的梯度，再汇总所有头对 $R_{att}$ 的梯度。接着像 FFN 一样反传过 $\operatorname{Norm}_1$，得到 attention 分支对 $H_\ell$ 的贡献 $G_{H_\ell}^{att}$。旁路从 $U_\ell$ 直接传回 $G_{U_\ell}$，因此交给前一层的是
 
 $$
-A_g=R_{ffn}W_g,\qquad A_u=R_{ffn}W_u,\qquad
-Z_{ffn}=\operatorname{SiLU}(A_g)\odot A_u,\qquad F_\ell^{ffn}=Z_{ffn}W_d.
+G_{H_\ell}=G_{U_\ell}+G_{H_\ell}^{att}.
 $$
 
-反向时 FFN 最先收到梯度。block 输出端传来 $G_{H_{\ell+1}}$，经过第二次残差加法，FFN 分支收到 $G_{F_\ell^{ffn}}=G_{H_{\ell+1}}$，直通旁路把同一梯度送到 $U_\ell$。
-
-**FFN 内部先分流。** 先过下投影：$G_{Z_{ffn}}=G_{F_\ell^{ffn}}W_d^T$。逐元素乘法再把它分到两条支路，这里只是分流，还没有相加：
-
-$$
-G_{A_g}=G_{Z_{ffn}}\odot A_u\odot\operatorname{SiLU}'(A_g),\qquad
-G_{A_u}=G_{Z_{ffn}}\odot\operatorname{SiLU}(A_g).
-$$
-
-**权重梯度和输入合流。** $G_{W_g}=R_{ffn}^TG_{A_g}$，$G_{W_u}=R_{ffn}^TG_{A_u}$，$G_{W_d}=Z_{ffn}^TG_{F_\ell^{ffn}}$。两条支路穿过各自投影后，在共同输入处相加：
-
-$$
-G_{R_{ffn}}=G_{A_g}W_g^T+G_{A_u}W_u^T.
-$$
-
-![门控 FFN 的梯度穿过两条支路，并在共同输入处相加](resources/training-gradients-ffn-branches.svg)
-
-**归一化层有两条不同的梯度路径。** 若归一化带可学习的逐特征缩放，它会收到自己的参数梯度。令 $\widehat H_\ell$、$\widehat U_\ell$ 为 $\operatorname{Norm}_1$、$\operatorname{Norm}_2$ 归一化后、乘缩放前的值；每个缩放坐标在所有位置共用，梯度沿位置轴相加：
-
-$$
-(G_{\gamma_1})_i=\sum_{t=1}^{T}(G_{R_{att}})_{ti}\widehat H_{\ell,ti},\qquad
-(G_{\gamma_2})_i=\sum_{t=1}^{T}(G_{R_{ffn}})_{ti}\widehat U_{\ell,ti}.
-$$
-
-`i` 是特征坐标，`t` 是位置；带可学习偏置时，其梯度同样沿位置轴累加。这是归一化层的参数梯度；穿过归一化局部导数、传回 $H_\ell$ 或 $U_\ell$ 的是另一条路径的输入梯度。
-
-**两次残差处合流。** $G_{R_{ffn}}$ 穿过 $\operatorname{Norm}_2$ 的局部导数，成为 FFN 分支对 $U_\ell$ 的贡献 $G_{U_\ell}^{ffn}$；attention 一节的 $G_R$ 穿过 $\operatorname{Norm}_1$，成为 $G_{H_\ell}^{attn}$。每个残差式一项来自子层分支，一项来自直通路径：
-
-$$
-G_{U_\ell}=G_{H_{\ell+1}}+G_{U_\ell}^{ffn},\qquad
-G_{H_\ell}=G_{U_\ell}+G_{H_\ell}^{attn}.
-$$
-
-梯度先经第二次残差回到 $U_\ell$，再经 attention 残差回到 $H_\ell$。如果把单条残差流扩成 [mHC 的多条残差流](../model/architecture-variants.md#mHC：把一条残差流扩成四条)，还要沿各条流和混合系数的计算路径传回梯度。
+若一层有 [mHC 的多条残差流](../model/architecture-variants.md#mHC：把一条残差流扩成四条)，还要沿各条流和混合系数的计算路径回传。
 
 ## 梯度怎样到达 embedding，共享词表头时又怎样相加？
 
 梯度最终到达最底层的 embedding。embedding lookup (嵌入查表) 从 $E\in\mathbb{R}^{N\times d}$ 中按整数 ID 取一行：位置 `t` 的 ID 是 `q` 时，$X_t=E_{q,:}$。反向把该位置的 $G_{X,t}$ 加到 $G_E$ 的第 `q` 行。同一 ID 出现多次，贡献累加；ID 本身是离散整数，不从连续损失得到普通梯度。
 
-embedding 和 language model head (语言模型头，LM head) 可以分别学习。若都用大小为 $N$ 的词表、宽度都是 $d$，各存一份共 $2Nd$ 个参数。weight tying (权重共享) 用同一份表查输入词元、给输出词元打分，省去 $Nd$ 个参数，两处用法也要共同接受梯度。若需要独立表示，可以保留两份。绑定后按行向量约定有 $C=N$ 且 $W=E^T$，所以 $E$ 要接收两条路径的梯度。
+记刚才由输入查表积累的梯度为 $G_{lookup}$。embedding 和 language model head (语言模型头，LM head) 若分别存大小为 $N\times d$ 的表，共有 $2Nd$ 个参数。采用 weight tying (权重共享) 后，模型用同一张 $E$ 查表，也用它的转置 $W=E^T$ 给词表打分，只存 $Nd$ 个参数。词表打分一侧的 $G_W$ 对应转置后的坐标，转回去才能和 $G_{lookup}$ 相加。
 
 $$
 G_E=G_{lookup}+G_W^T.
@@ -336,7 +318,7 @@ $$
 W_t=(1-\eta\lambda)W_{t-1}-\eta\frac{\widehat m_t}{\sqrt{\widehat v_t}+\epsilon}.
 $$
 
-`⊙`、平方根、除法和衰减都逐坐标执行。$\beta_1$、$\beta_2$ 控制新梯度替换旧历史的速度，偏差校正补偿状态从零开始造成的初期低估，$\epsilon$ 防止除零。decoupled weight decay (解耦权重衰减) 直接缩小参数，$m_t$ 和 $v_t$ 只由梯度更新。SGD 已能稳定达到同一训练目标时，仍可用它节省优化器状态。
+乘法 $\odot$、平方根、除法和衰减都按坐标执行。$m_t$ 带符号，反映最近梯度的方向。$v_t$ 记录梯度平方，用于估计这个坐标的梯度尺度。$\beta_1$、$\beta_2$ 越大，旧历史保留越多。偏差校正补偿状态从零开始的初期低估，$\epsilon$ 防止除零。decoupled weight decay (解耦权重衰减) 直接缩小参数，$\lambda$ 控制衰减量，$m_t$ 和 $v_t$ 只由梯度更新。SGD 已能稳定达到同一训练目标时，仍可用它节省优化器状态。
 
 > [!example] AdamW 第一步怎样更新 $W_{11}$？
 > 沿用 $W_{11}=\ln2$、$G_{11}=1/12$，从 $m_0=v_0=0$ 开始，取 $\eta=0.01$、$\lambda=0.1$、$\beta_1=0.9$、$\beta_2=0.95$、$\epsilon=10^{-20}$（相对梯度可忽略）。偏差校正后 $\widehat m_1=1/12$、$\widehat v_1=(1/12)^2$，自适应项约为 `1`。参数先由衰减从 $\ln2$ 缩为 $0.999\ln2$，再减去 `0.01`，得到 $W_{11}\approx0.682454$。
@@ -345,7 +327,7 @@ $$
 
 ### Muon：把整个矩阵梯度变成正交化方向
 
-AdamW 按坐标缩放梯度，Muon 则直接调整整个更新矩阵的方向强度。以下面的对角矩阵 $\operatorname{diag}(9,1)$ 为例，整张矩阵乘同一个标量仍保留 9:1 的比例。Muon 用矩阵动量把非零奇异值拉近，代价是多做矩阵迭代，分片时还可能多通信。对标量、向量和输入输出层，Jordan 的原始说明建议继续用 AdamW。
+SGD 给梯度矩阵统一乘学习率。比如把 $\operatorname{diag}(9,1)$ 整体缩小后，第一个方向的更新仍是第二个的 9 倍。AdamW 利用历史梯度按坐标调步长。Muon 在矩阵表示的各个方向上调节更新强弱。它先用历史梯度组成矩阵方向，再近似拉齐其中的非零奇异值。计算需额外做矩阵乘法，分片时还可能多通信。对标量、向量和输入输出层，Jordan 的原始说明建议继续用 AdamW。
 
 **动量与 Nesterov 型方向。** 按 DeepSeek-V4 报告 Algorithm 1 的写法，先累积矩阵动量，再形成要正交化的方向（其他实现的动量写法可能不同）：
 
@@ -353,9 +335,9 @@ $$
 M_t=\mu M_{t-1}+G_t,\qquad \widetilde M_t=\mu M_t+G_t.
 $$
 
-**正交化：把所有奇异值拉到 1。** 设 $W\in\mathbb{R}^{n\times m}$，$M_t$、$\widetilde M_t$ 同形。用 compact singular value decomposition (紧致奇异值分解，SVD) 写 $\widetilde M_t=U_r\Sigma_rV_r^T$，`r` 是秩，$\Sigma_r$ 的奇异值描述沿配对方向的伸缩（这里的 $U_r$、$V_r$ 只是 SVD 因子）。理想的正交化方向是 $U_rV_r^T$：保留非零奇异方向，把伸缩倍数都改成 `1`，零方向仍为零。实际不每步做完整 SVD，而是从 $\widetilde M_t/\lVert\widetilde M_t\rVert_F$ 开始，用 Newton–Schulz (牛顿–舒尔茨，NS) 迭代的矩阵多项式逼近这个方向。归一化要求 $\widetilde M_t\ne0$。
+**正交化：拉齐非零奇异值。** 设 $W\in\mathbb{R}^{n\times m}$，$M_t$、$\widetilde M_t$ 同形。用 compact singular value decomposition (紧致奇异值分解，SVD) 写 $\widetilde M_t=U_r\Sigma_rV_r^T$，`r` 是秩。矩阵沿 $V_r$ 给出的方向取分量，再按 $\Sigma_r$ 伸缩，最后转到 $U_r$ 给出的方向。理想目标 $U_rV_r^T$ 保留这两组方向，把非零伸缩倍数都改成 1。实际可以从 $\widetilde M_t/\lVert\widetilde M_t\rVert_F$ 开始，用 Newton–Schulz (牛顿–舒尔茨，NS) 的矩阵迭代逼近这个方向。这里的归一化要求 $\widetilde M_t\ne0$。
 
-**按形状缩放并更新。**
+**按形状缩放并更新。** 正交化决定了矩阵内各方向的相对大小。还要定整个更新有多大，下面以 DeepSeek-V4 的缩放为例。
 
 $$
 \Delta'_t=\operatorname{NewtonSchulz}(\widetilde M_t),\qquad
@@ -363,7 +345,7 @@ $$
 W_t=(1-\eta\lambda)W_{t-1}-\eta\Delta_t.
 $$
 
-为什么乘 $\sqrt{\max(n,m)}$：若 $\Delta'_t$ 满秩且奇异值约为 `1`，其 Frobenius norm (弗罗贝尼乌斯范数) 约为 $\sqrt{\min(n,m)}$，摊到 $nm$ 个元素上，每元素均方根约为 $1/\sqrt{\max(n,m)}$；乘上 $\sqrt{\max(n,m)}$ 后约为 `1`，再由 $\kappa$ 设定更新的整体 RMS。秩不足时，达到 `1` 的方向更少，实际 RMS 低于这个估算。$\Delta_t$ 是从梯度变换出的更新方向，不会把模型权重 $W$ 本身变成正交矩阵。
+Frobenius norm (弗罗贝尼乌斯范数) 是把元素平方求和再开方，也等于奇异值平方和的平方根。若 $\Delta'_t$ 满秩且奇异值都约为 1，范数约为 $\sqrt{\min(n,m)}$。再除以 $\sqrt{nm}$ 就是每元素的 root mean square (均方根，RMS)，约为 $1/\sqrt{\max(n,m)}$。于是先乘 $\sqrt{\max(n,m)}$ 抵消矩阵尺寸的影响，再乘 $\kappa$ 控制更新幅度。秩不足时，接近 1 的方向少，实际 RMS 会更小。上述变换作用于更新 $\Delta_t$，而 $W_t$ 仍由旧权重减去这次更新得到。
 
 **为什么要完整矩阵。** NS 迭代的矩阵乘法把不同行列方向耦合起来，把一张逻辑权重切块后各自迭代，通常不等价于对完整矩阵迭代。
 
@@ -391,14 +373,15 @@ DeepSeek-V4 要在沿用 AdamW 学习率的同时控制每个矩阵的更新幅�
 
 ![Muon 的有限步 Newton-Schulz 迭代使两个非零奇异值逼近一](resources/training-gradients-muon-singular-values.svg)
 
-图中每一步按奇异值从大到小排序，所以和上表的对角顺序可能不同。
+表始终跟踪原对角线的两个位置，图则在每一步按大小重新排序。第 8 步排序已经交换，两个视图仍是同一对数值。
 
 ## 新参数接回下一步训练
 
-一步结束时，参数从 $W_{t-1}$ 变为 $W_t$，优化器状态同步更新；下一步用 $W_t$ 重新前向、算新的损失和梯度。本章的规则在两条支线里直接复用：微调时，[LoRA 冻结基础矩阵、只让梯度落到低秩因子上](fine-tuning-lora-sft-dpo.md)；强化学习时，[检查器的奖励变成每个已采样词元的优势权重](reward-based-reasoning-training.md)，之后同样经反向传播和优化器更新参数。
+一步结束后，用更新后的 $W_t$ 重新前向，算下一步的损失和梯度。SFT 给出的标量来自示范词元的交叉熵。如果只有检查器给的一整条回答的分数，下一章先解决[怎样为每个已采样词元构造可求导的目标](reward-based-reasoning-training.md)。从那个标量开始，仍用这里的反向传播和优化器更新参数。
 
 > [!info]- 来源
 > - **前置与后置归一化的初始化梯度对照。** Xiong et al., [*On Layer Normalization in the Transformer Architecture*](https://proceedings.mlr.press/v119/xiong20b.html)，ICML 2020，§§2–4：归一化位置、输出端梯度与学习率 warm-up，结论限于论文的初始化分析和实验。
+> - **RMSNorm 的输入与缩放梯度。** [PyTorch `RMSNorm` 的前向定义](https://github.com/pytorch/pytorch/blob/main/torch/nn/modules/normalization.py)，主分支于 2026-12-03 核对。正文从共享的均方根分母和逐特征缩放用链式法则推导。
 > - **FFN 激活与门控、输入输出词嵌入共享。** Shazeer, [*GLU Variants Improve Transformer*](https://arxiv.org/abs/2002.05202)，2020，§§1–3；Press and Wolf, [*Using the Output Embedding to Improve Language Models*](https://aclanthology.org/E17-2025/)，EACL 2017，§§2–3。梯度与参数量按正文形状推导。
 > - **交叉熵与反向模式（第一、二节；“冻结、detach”一节）。** [PyTorch `CrossEntropyLoss` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.nn.CrossEntropyLoss.html)：输入为未归一化 logits，类别索引目标、忽略位置与平均规则；本例取无类别权重、无 label smoothing。[PyTorch Autograd mechanics 2.15](https://docs.pytorch.org/docs/2.15/notes/autograd.html)：“How autograd encodes the history” 说明计算图沿链式法则反向求导，“Setting `requires_grad`” 说明只有启用梯度的叶参数累积参数梯度、所需输入梯度仍沿已记录运算传播。[`torch.Tensor.detach` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.Tensor.detach.html)：detach 返回与当前图分离的张量。[Baydin et al., *Automatic Differentiation in Machine Learning: A Survey*, arXiv v4, 2018-02-05, §§3.2、4.2](https://arxiv.org/html/1502.05767v4#S3.SS2)：反向模式从标量目标沿计算图计算对多个输入的导数。
 > - **Attention 与位置旋转（两节 attention 反向）。** [*Attention Is All You Need*, v7, §3.2](https://arxiv.org/html/1706.03762v7#S3.SS2) 给出 $QK^T$、softmax 与 $AV$ 的前向结构；[RoFormer, v5, §3.2.2, equations 14–16](https://arxiv.org/html/2104.09864v5#S3.SS2) 定义 Q/K 位置旋转。反向式由本章按链式法则从这些前向关系推导，RoPE 的转置来自对右乘矩阵求导。

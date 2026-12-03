@@ -1,208 +1,105 @@
 # 一次 AI 运行断线或崩溃后，凭什么恢复？
 
-主线三结束时，应用放行了一个写动作，并留下几件持久记录：用户批准的那一份精确草稿及其摘要、审批记录、执行时要用的 grant 引用，以及发送前登记的发送意图。本章从这些记录出发回答：浏览器断线、worker (工作进程)崩溃或远端迟迟不回话之后，应用凭什么判断运行到了哪一步、外部动作有没有发生。本章还给出主线四共用的退款案例、状态机总图和标识符词汇表，后续各章都从这里取状态名和标识符。
+客户在等退款时，浏览器断了，支付请求也没有收到回执。前一个断线让客户看不到进度，后一个超时让应用暂时无法判断钱有没有退。这时要回答两个问题：应用自己已经做到哪一步，支付方已经做到哪一步？两边的答案来自不同的记录。
 
 ## 退款助手的一笔退款停在了哪里？
 
-主线四用一个合成的退款助手做贯穿案例，下面的标识符、金额和账户都是教学设定。客户 `cust-55` 在聊天窗口里说：“订单 `O-73` 的商品坏了，请退款。”这笔订单由已成功扣款的原支付 `P-73` 付款，可退金额是 `20.00 USD`。退款助手是商户 `M-9` 接入的第三方客服应用：商户通过 OAuth 把支付账户 `acct-M9` 的退款写权限委托给它，应用保存的 grant 引用是 `g-58`。具体的支付接口以 Stripe API v1 的 `POST /v1/refunds` 为例（核对于 2026-11-12）；`P-73` 是 Charge 的教学别名，真实请求要换成提供方的 `ch_...` ID。
+以下是这条主线的合成案例。客户 `cust-55` 说订单 `O-73` 的商品坏了，要求退款。原支付 `P-73` 已成功扣款，还可退 `20.00 USD`，也就是 `2000` 美分。
 
-服务为这次请求建立运行 `run-o73-1`。在第一次执行中，模型先发起工具调用 `call-r1` 读取订单与退款资格，得知 `P-73` 已扣款成功、仍可退 `2000` 美分；接着模型发起 `call-r2`，提议“为 `O-73` 退款 `20.00 USD`”。这只是一个请求：应用用自己的代码重新核验客户、订单归属和当前政策，生成不可变的退款方案 `Q-204`，展示给客户。客户确认了 `Q-204`。确认事务同时保存退款操作 `R-204`：它记着完整请求参数和发给提供方的幂等键 `K-R204`。
+应用把这次任务记为 `run-o73-1`。模型先用工具请求 `call-r1` 请应用读取订单和可退金额，再根据返回的资料，用 `call-r2` 提议退 `20.00 USD`。应用核验客户、订单和退款政策后，生成不可变的方案 `Q-204`。方案摘要 `plan_digest` 由方案内容计算，用来核对客户确认的是否就是这一份。客户确认后，应用保存退款操作 `R-204`，记录要发送的确切参数和支付方用来识别同一次写入的 idempotency key (幂等键) `K-R204`。
 
-随后，第二次执行通过了发送前的全部检查，在操作记录里登记了发送意图，然后向提供方发出退款请求。请求发出后迟迟没有回执，HTTP 客户端报告读超时；几乎同时，客户的浏览器也断线了。
+发请求还需要支付账户 `acct-M9` 的写权限。商户 `M-9` 经 OAuth 把权限委托给退款助手，应用用 `g-58` 引用这份 grant (授权委托)。主线三的建单案例里，同一个人给出了内容确认和写入授权，这里分别由客户和商户负责。[应用怎样核验内容确认与写入授权？](../actions/authorization-gates-for-actions.md)
 
-此刻没人能凭记忆回答“退款到底发生了没有”。能依靠的是主线三放行时留下的四类记录。主线三的建单案例里，批准草稿的人和授予 grant 的人是同一个用户；退款案例把这两件事分给两方：客户 `cust-55` 确认方案内容，商户 `M-9` 提供写权限。字段名也随案例换了：主线三的 `payload_digest` 在这里叫 `plan_digest`，“远端操作键”就是提供方幂等键 `K-R204`。
-
-| 主线三的交接记录 | 在退款案例中 | 恢复时用来回答 |
-|---|---|---|
-| 获批草稿（不可变待审版本） | 方案 `Q-204`：`runId=run-o73-1`、提出它的 `tool_call_id=call-r2`、订单 `O-73`、原支付 `P-73`、金额 `2000`、币种 `usd`、证据引用 `call-r1`，以及覆盖这些字段的 `plan_digest` | 将要发出的究竟是哪一份内容 |
-| 审批记录 | 确认编号、确认人 `cust-55`、确认时间、决定、所针对的 `plan_digest`；本例还记下执行时使用的 `grantRef=g-58`。按主线三“资格变了批准即失效”的规则，`g-58` 被撤销或换成新 grant，这次确认就失效，见[撤权与重新授权](revocation-and-reauthorization.md) | 这份内容是否被有资格的人确认过，现在是否仍有效 |
-| grant 引用 | `grantRef=g-58`：商户 `M-9` 对支付账户 `acct-M9` 的委托，记着目标资源（支付 API）、实际授予的退款写 scope、秘密引用的版本；令牌在加密秘密存储里，记录只存引用 | 现在是否仍有权代表商户写入或读取对账 |
-| 发送意图 | 记在退款操作 `R-204` 上：`runId`、`tool_call_id=call-r2`、发送时的 attempt（本例为 2）、`K-R204`、`plan_digest`、`grantRef=g-58`、首次意图时间 | 请求是否可能已经发出，用哪个键去查或去重 |
-
-审批为什么要绑定精确内容、grant 为什么不等于审批，属于主线三[模型提出 `create_issue` 后，应用要过哪几道关才能放行](../actions/authorization-gates-for-actions.md)。本主线只读这些记录，不重新论证它们。
+worker (工作进程)在发请求之前，先给 `R-204` 留下一条发送意图，记下谁获准发出哪一份请求。请求发出后等回执超时，几乎同时，客户的浏览器也断了。原方案、确认记录和授权引用说明了准备做什么。发送意图说明请求从什么时候起**可能**已经发出，要确认结果还需查支付方。
 
 ## 谁持有运行的权威状态？
 
-可重做的只读问答可以在同一条 HTTP 请求里完成。若退款也只靠这条连接交付，断线后就分不清是退款成功但客户没收到答复，还是支付方还没执行退款。应用用条件事务保存进度和发送意图，重连后先找回原操作，必要时再去支付方对账。这样要维护检查点和操作账本，HTTP 响应与事件流仍负责交付。
+可重做的只读问答可以在同一条 HTTP 连接里执行并交付。退款进度若只留在处理请求的进程内存里，进程退出后服务就失去了查找原任务和原退款的依据。应用把状态存进各个 worker 都能访问的持久记录。即使浏览器断线或后台换了进程，也能从同一份记录接续。
+
+之后每次更新都在数据库事务里核对前置条件。例如保存 `Q-204` 的同时，要检查运行仍处在拟方案的状态、提交者仍有推进权。这两件事放在同一笔事务里，才能在其他进程接手或客户取消后拒绝迟到的写入。
 
 ## 运行、工具调用和执行各用什么身份？
 
-恢复时要分清三层身份，它们回答不同的问题，不能互相代替：
-
-- **`runId`（运行标识）** 标识一次逻辑任务。本例是 `run-o73-1`：从受理到最终答复，无论中间换了几个 worker、客户断线几次，都是这一个运行。客户端重连、查询结果、提交取消都用它定位。
-- **`tool_call_id`（工具调用 ID）** 把模型的一个工具请求和它的结果配对。`call-r1` 配对订单读取与返回的资格信息，`call-r2` 配对退款提议与“已生成待确认方案 `Q-204`”这个结果。它只在模型对话里有意义，不是外部系统的去重键；配对规则见[模型“调用工具”时实际发生了什么](../actions/tool-calls-are-requests.md)。
-- **`attempt`（执行代次）** 标识 worker 取得租约后的一次执行。本例中 attempt 1 读订单并生成方案，attempt 2 负责发送，之后接手对账的是 attempt 3。代次只增不减，每一次推进本地状态都要核验“当前代次仍是我、我的 lease (租约)尚未过期”，所以它同时充当 fencing token (栅栏令牌)：被新代次取代的旧 worker 即使还活着，也写不进运行记录。它约束不了的是远端：旧 worker 若在登记发送意图后暂停，醒来后仍可能把请求发出去。
-
-这三层之外，还有两组标识符会在后面出现。客户端提交请求时带的 `Idempotency-Key` 只用来让重复提交找回同一个 `runId`，见[请求受理后，怎样保证任务最终被执行且不被两个 worker 同时推进](accepting-queuing-and-claiming-runs.md)；退款操作 `R-204` 和发给提供方的 `K-R204` 标识外部写入本身，见[退款请求超时后，怎样查清结果而不重复扣款](external-writes-and-reconciliation.md)。完整对照在本章末的词汇表。
+- **`runId`（运行标识）** 定位客户这一次任务。客户换设备，或后台换了 worker，受理、查询、取消指向的仍然是 `run-o73-1`。
+- **`tool_call_id`（工具调用标识）** 给模型的工具请求配回结果。`call-r1` 配订单资格，`call-r2` 配已生成的 `Q-204`。应用也可用它追溯方案来自哪次模型提议。支付方凭 `K-R204` 识别退款请求。[模型提出工具请求后，应用怎样把结果交回去？](../actions/tool-calls-are-requests.md)
+- **`attempt`（执行代次）** 区分哪一次领取有权推进本地记录。第一次领取的 attempt 1 拟方案后交还 lease (租约)。客户确认后，再领取的 attempt 2 负责发送，超时后由 attempt 3 接手对账。每次领取才增加代次，每次本地提交都要核对当前代次和 lease。旧 worker 即使醒来，代次核验也会挡住它的写入，所以这里的代次是 fencing token (栅栏令牌)。旧 worker 若已拿到发送许可，还有可能把请求发到支付方。[发送闸门如何约束远端请求？](external-writes-and-reconciliation.md#发送前，闸门要核验什么？)
 
 ## 哪些记录能证明运行到了哪一步？
 
-恢复时会碰到六类记录或通道。它们看起来都“记得”这次运行，能证明的事情却很不一样：
+接手退款时，先读运行记录定位下一步，再从 checkpoint (检查点)取回已完成的工作。若曾登记发送意图，就到操作账本查这一笔退款的证据。
 
-| 记录或通道 | 本例中的内容 | 能证明什么 | 不能证明什么 |
-|---|---|---|---|
-| 运行记录 | `run-o73-1`、调用者 `cust-55`、订单范围 `O-73`、当前状态、当前 attempt 与 lease 期限、截止时间、终态答复或错误 | 这次逻辑任务现在处于哪个状态、谁有权推进 | 外部退款是否已创建 |
-| 检查点 | 已完成的步骤、`call-r1` 的订单与资格观察、`call-r2` 的提议、`Q-204` 引用与确认记录 | 哪些观察和决策已经记录，下一步从哪里继续 | 记录之后发生的远端动作 |
-| 副作用记录（操作账本） | `R-204`、`plan_digest`、账户范围、完整请求参数、`K-R204`、每次发送意图、提供方退款 ID 与状态 | 外部动作是否已发起、已确认，或仍结果未知 | 意图之后请求是否真的送达 |
-| 交付连接：HTTP 响应、事件流、WebSocket | `202` 受理回执、“正在处理退款”之类的进度事件 | 这一次交付送到了哪里 | 断线不改变运行事实 |
-| 模型上下文与 KV cache / prompt cache | 本轮输入、可复用的计算状态 | 这轮给模型提供了什么材料、哪些计算能复用 | 审批、运行状态或外部结果 |
-| 队列消息 | “`run-o73-1` 可以被处理”的唤醒信号 | 有一项工作等着领取 | 可能被重投，不是状态的权威记录 |
+| 应用保存的记录 | `run-o73-1` 里的内容 | 恢复时怎样用 |
+|---|---|---|
+| 运行记录 | 调用者 `cust-55`、订单范围 `O-73`、当前状态、attempt、lease 期限、运行截止时间、终态答复或错误 | 找到当前进度，判定谁可以推进。已有终态答复时可直接读取 |
+| 检查点 | `call-r1` 的观察、`call-r2` 提议的 `Q-204`、确认记录。方案摘要覆盖运行、提议、订单、原支付、金额、币种及证据引用。确认记录有编号，并绑定确认人、决定、时间、所针对的摘要和 `grantRef=g-58` | 继续用已经核验的资料，并找回客户确认的确切版本 |
+| 操作账本 | `R-204` 关联运行与工具调用，保存账户、完整请求参数、`plan_digest`、`K-R204`、各次发送意图，以及核实过的支付方退款标识和状态 | 看到首次意图及其后的发送记录，据此查原操作。只有经核实的回执或对账结果才能确定已知的远端状态 |
 
-前三类由应用在条件事务里写入，是恢复的依据；后三类只是让工作发生或让人看到工作的通道。队列消息只是唤醒线索，broker 的投递和消费者的确认都不证明业务完成，见[发布确认、消费者确认和业务完成各证明什么？](../../engineering-foundations/services/queue-delivery-and-acknowledgement.md)。主线三交来的记录分别落在这里：获批草稿和审批记录在检查点里，grant 引用在单独的授权记录里，发送意图在操作账本里。
+授权记录另外保存 `g-58` 的目标资源、实际授予的 scope (授权范围)和秘密引用版本。恢复时按当前授权核验能不能继续写，或能不能只读查询原账户。确认所绑定的 grant 失效时，重获写权限也要[重新核验客户确认](revocation-and-reauthorization.md#重新授权得到的是一份新%20grant)。
+
+这几份记录供应用判断实际进度。HTTP 响应、事件流或 WebSocket 运送受理回执和进度。模型上下文为这轮生成提供材料。队列消息提示 worker 去数据库查看有没有工作可领，消息重投时运行可能早已推进。[发布确认、消费者确认和业务完成各证明什么？](../../engineering-foundations/services/queue-delivery-and-acknowledgement.md)
 
 ## 检查点和推理缓存各恢复什么？
 
-检查点保存应用已经掌握的事实，包括工具调用及结果、确认过的方案、外部结果标识和下一步。模型上下文为生成提供材料，前缀缓存和 KV cache 负责[复用推理计算](../model/prefix-reuse-and-prompt-caching.md)。供应商的会话或回复 ID 可以用来[续接服务端 thread](../context/context-budget-and-state-layers.md#服务端%20thread%20只改变传输方式)，把保存过的消息组装回模型输入。运行从哪一步继续、外部动作还要核对什么，仍由检查点和操作账本决定。
-
-从检查点重建运行时若要再次调用模型，输出可能和上次不同，还会再产生费用。如果某个外部动作结果未知，必须先对账，不能让新一轮生成去决定是否重做。
-
-## 事件历史能恢复什么？
-
-退款这条固定路径可以用运行表和队列恢复。若加了计时器和并行活动，比如计时器到期时两个活动只完成了一个，应用就得另外记录哪个结果已收到、下一步该等谁。
-
-Temporal 把调度、计时器和活动结果记进 event history (事件历史)。worker 崩溃后，重放工作流代码来重建编排状态，直接读取已记录的活动结果。这要维护额外的运行时，并让工作流代码可以确定地重放。模型调用放在 Activity (活动)里，远端写入若尚无结果记录，仍凭原操作做幂等核验或对账。
-
-> [!info] 实例：Qwen Code v0.28.6 的 Action parking (托管会话挂起)
-> 原先等审批时，协调器持续读事件流、给派发租约续期，久等会占着连接与协调器线程。若可恢复的待审或待答项 `Action` 是唯一在途工作，Action parking 可在空闲期过后封存会话，凭证记录原 `Prompt` 的 ID、下次唤醒时刻和审批版本。
->
-> 控制面核对凭证后释放派发租约。收到决定、取消、审批模式变更，或到唤醒时刻，再派发原轮次 `Turn`，接手的 harness 重载会话并恢复同一个 `Action`。功能默认关闭，开启时依赖 `wake-dispatch.enabled`。即使开启，默认审批在 10 分钟到期，挂起需空闲 10 分钟再加最多 10% 抖动。按设计估计，审批一般会先到期，挂起很少触发。
+检查点若只存到 `call-r1`，接手者可以用已经读到的订单资料继续拟方案。若 `Q-204` 及其确认也已保存，接手者就直接使用这份方案。要再调用模型时，供应商会话或回复 ID 可以帮应用找回会话消息、组装下一次输入，prefix cache (前缀缓存)和 KV cache 则复用推理计算。再次生成的输出可能不同，也会再次产生费用。操作账本里若还有结果未知的写入，先核对那笔操作，再决定能否继续。[模型调用怎样续接服务端 thread？](../context/context-budget-and-state-layers.md#服务端%20thread%20只改变传输方式) · [缓存怎样复用计算？](../model/prefix-reuse-and-prompt-caching.md)
 
 ## 退款运行会经过哪些状态？
 
-退款若只记“处理中”，恢复时就分不清该请客户确认还是去支付方查回执。`run-o73-1` 为这两种等待分别保存状态。每次转移用条件事务核验上一状态，有执行者时也核验当前 attempt 与 lease。受理时的 outbox (事务发件箱)保存之后要发布的唤醒事件。
+如果进度只存“处理中”，接手者就要猜现在该请客户确认，还是到支付方查结果。下面沿一笔退款看每一步留下的状态和记录。第 1 步里的 transactional outbox (事务发件箱)用来把待发布的唤醒和运行一起写入数据库。浏览器在第 5 步断开，客户重连后可以读取第 7 步保存的答复。
 
 ```mermaid
-stateDiagram-v2
-    [*] --> accepted: 持久化运行记录<br/>与 outbox
-    accepted --> queued: 发布器准备投递唤醒
-    queued --> running: 领取 attempt<br/>与 lease
-    running --> queued: lease 过期<br/>且无发送意图
-    running --> awaiting_input: 提问后挂起
-    awaiting_input --> queued: 答复或到期
-    running --> awaiting_approval: 保存 Q-204
-    awaiting_approval --> queued: 确认，建 R-204
-    awaiting_approval --> rejected: 客户拒绝
-    running --> effect_in_flight: 发送闸门<br/>登记意图
-    running --> failed: 无意图的<br/>不可恢复错误
-    effect_in_flight --> completed
-    effect_in_flight --> provider_pending
-    effect_in_flight --> failed: 契约证明<br/>未产生退款
-    effect_in_flight --> effect_unknown: 超时、结果不明的 500<br/>或 lease 过期
-    effect_unknown --> effect_unknown: 对账无结论<br/>或同键重放
-    effect_unknown --> provider_pending
-    effect_unknown --> completed
-    effect_unknown --> failed
-    provider_pending --> completed
-    provider_pending --> failed
-    effect_in_flight --> cancel_requested: 取消
-    effect_unknown --> cancel_requested: 取消
-    cancel_requested --> completed
-    cancel_requested --> failed
-    cancel_requested --> canceled: 证实没有<br/>也不会有退款
-    accepted --> canceled
-    queued --> canceled
-    running --> canceled
-    awaiting_input --> canceled
-    awaiting_approval --> canceled
+%%{init: {"flowchart": {"wrappingWidth": 480, "rankSpacing": 30}}}%%
+flowchart TD
+    A["1. accepted → queued<br/>保存 run-o73-1 和 outbox，再投递唤醒"]
+    B["2. running → awaiting_approval<br/>attempt 1 保存订单观察和方案 Q-204，结束 lease"]
+    C["3. queued<br/>客户确认 Q-204，应用保存 R-204 和 K-R204"]
+    D["4. running → effect_in_flight<br/>attempt 2 领取，登记发送意图后发请求"]
+    E["5. effect_unknown<br/>支付请求读超时，保留 R-204 并安排对账"]
+    F["6. provider_pending<br/>attempt 3 从验签后的事件取候选 ID<br/>读取 re_demo_204，核实状态为 pending"]
+    G["7. completed<br/>再查读到 succeeded，保存结果与客户答复"]
+    A --> B --> C --> D --> E --> F --> G
 ```
 
-| 状态 | 含义 | 谁能推进它 | 详见 |
-|---|---|---|---|
-| `accepted` | 运行记录和 outbox 事件已在同一事务写入，唤醒尚未投递 | outbox 发布器 | [受理与领取](accepting-queuing-and-claiming-runs.md) |
-| `queued` | 已可领取，没有有效 lease，唤醒可由 outbox 补投 | 收到唤醒的 worker，条件领取下一 attempt | 同上 |
-| `running` | 某个 attempt 持有有效 lease，执行读订单、调模型、拟方案等不产生外部写入的步骤 | 当前 attempt；lease 过期后由扫描器放回 `queued` | 同上；模型调用的边界见[有界的模型 API 调用](bounded-model-api-calls.md) |
-| `awaiting_input` | 向客户提的问题已保存在待答记录里，不依赖答案的步骤已做完，等答复或截止时刻；期间没有执行 lease | 只消费这条待答记录的答复、超时或取消事务 | [断线、取消与用户输入](disconnect-cancel-and-user-input.md) |
-| `awaiting_approval` | 不可变方案 `Q-204` 已保存，等客户确认；期间没有执行 lease | 只消费当前待审版本的确认、拒绝或取消事务 | [外部写入与对账](external-writes-and-reconciliation.md) |
-| `effect_in_flight` | 当前 attempt 已登记发送意图，请求可能正在发送或处理 | 当前 attempt 按回执推进：`succeeded` 转 `completed`，`pending` 或 `requires_action` 转 `provider_pending`；lease 过期后由扫描器转 `effect_unknown` | 同上 |
-| `effect_unknown` | 已登记意图，但没有可判定的结果 | 对账 worker：找到 `pending` 或 `requires_action` 对象转 `provider_pending`，`succeeded` 转 `completed`，`failed` 或 `canceled` 转 `failed`；满足全部前提时才可同键重放 | 同上 |
-| `provider_pending` | 回执或对账给出的提供方退款对象已核实，仍是 `pending` 或 `requires_action` | 读取提供方对象的 worker 或已验签事件：读到 `succeeded` 转 `completed`，读到 `failed` 或 `canceled` 转 `failed` | 同上 |
-| `cancel_requested` | 已有发送意图时收到取消；停止新动作，只读对账 | 对账 worker：确认已退款转 `completed`，读到 `failed` 或 `canceled` 对象转 `failed`，证实没有也不会有退款则转 `canceled` | [断线、取消与用户输入](disconnect-cancel-and-user-input.md) |
-| `completed` | 终态：提供方确认退款 `succeeded`，答复已保存 | 不再变化 | — |
-| `rejected` | 终态：客户拒绝方案，未产生发送意图 | 不再变化 | — |
-| `canceled` | 终态：证实没有退款，也不会再有退款被提交。尚未登记发送意图的 `accepted`、`queued`、`running`、`awaiting_input`、`awaiting_approval` 收到取消时直接进入 | 不再变化 | 取消的完整条件见[断线、取消与用户输入](disconnect-cancel-and-user-input.md) |
-| `failed` | 终态：确定没有未知外部效果的失败，例如无意图的不可恢复错误，或提供方明确返回 `failed`、`canceled` | 不再变化 | — |
+第 6 步找到退款对象后，应用知道支付方在处理哪一笔，仍要等它到达终态。第 7 步先保存答复，之后客户端随时可以查询。
 
-本主线跟踪的是其中一条路径。下图把它分成 7 步展开：每一步由谁发起、写下哪条记录、带着哪个标识符，以及运行此刻处在哪个状态。
+途中若缺资料，可以进入 `awaiting_input` 等客户补充。客户拒绝方案会进入 `rejected`。取消时，有发送意图的运行要先核实外部结果，可能经过 `cancel_requested`。能够确认这次退款没有发生且以后也不会发生，才可以结束为 `canceled`。`failed` 也要有可判定的失败依据，例如读单发现订单不存在，或支付方确认退款失败。[中途输入与取消](disconnect-cancel-and-user-input.md) · [外部写入的状态和转移](external-writes-and-reconciliation.md)
 
-```mermaid
-%%{init: {"sequence": {"actorMargin": 30, "width": 100, "noteMargin": 6}}}%%
-sequenceDiagram
-    participant C as 客户端
-    participant API as 服务与<br/>运行记录
-    participant W as worker
-    participant M as 模型 API
-    participant L as 操作账本
-    participant P as 支付提供方
-    Note over C,P: 第 1 步：受理
-    C->>API: POST /runs<br/>Idempotency-Key:<br/>cli-o73-1
-    API-->>C: 202<br/>runId=run-o73-1
-    Note over API: accepted → queued<br/>然后投递唤醒
-    Note over C,P: 第 2 步：attempt 1 拟出方案
-    API->>W: attempt 1<br/>条件领取<br/>取得 lease
-    Note over API: running
-    W->>M: 模型请求
-    M-->>W: 工具调用 call-r1：<br/>读订单与<br/>退款资格
-    Note over W: 应用执行 call-r1：<br/>P-73 已扣款，<br/>可退 2000 美分
-    W->>M: 带上 call-r1 的<br/>结果再请求
-    M-->>W: 工具调用 call-r2：<br/>为 O-73 退款<br/>20.00 USD
-    W->>API: 应用核验后保存<br/>不可变方案 Q-204<br/>与 plan_digest，<br/>结束 lease
-    Note over API: awaiting_approval
-    Note over C,P: 第 3 步：客户确认
-    C->>API: cust-55 确认<br/>Q-204（针对<br/>plan_digest）
-    API->>L: 同一事务保存 R-204：<br/>完整参数、K-R204，<br/>发送意图为空
-    Note over API: queued
-    Note over C,P: 第 4 步：attempt 2 过发送闸门
-    API->>W: attempt 2<br/>条件领取
-    W->>L: 登记发送意图：<br/>attempt 2、K-R204、<br/>plan_digest、grantRef=g-58
-    Note over API: effect_in_flight
-    W->>P: POST /v1/refunds，Idempotency-Key: K-R204<br/>charge=P-73、amount=2000、<br/>metadata[operation_id]=R-204
-    Note over C,P: 第 5 步：结果未知
-    Note over W,P: 读超时，没有回执
-    Note over C: 几乎同时<br/>浏览器断线
-    W->>API: 条件事务转<br/>effect_unknown，<br/>结束 lease
-    Note over API: effect_unknown：<br/>保留 R-204、K-R204<br/>和发送意图
-    Note over C,P: 第 6 步：attempt 3 只读对账
-    API->>W: attempt 3<br/>条件领取
-    W->>P: 按候选 ID 读取 re_demo_204
-    P-->>W: pending；账户、P-73、2000、<br/>usd、R-204 关联都相符
-    W->>L: 把 re_demo_204<br/>绑定到 R-204
-    Note over API: provider_pending
-    Note over C,P: 第 7 步：完成
-    W->>P: 再次读取 re_demo_204
-    P-->>W: succeeded
-    W->>API: 同一事务保存<br/>对象、最终答复<br/>和 completed
-    C->>API: 重连：GET<br/>/runs/run-o73-1
-    API-->>C: 已保存的答复<br/>不重跑模型
-```
+## 事件历史能恢复什么？
 
-第 1–2 步的受理、领取和崩溃恢复见[受理与领取](accepting-queuing-and-claiming-runs.md)；第 3–7 步的写入、对账和重放条件见[外部写入与对账](external-writes-and-reconciliation.md)；断线、取消和中途向客户提问见[断线、取消与用户输入](disconnect-cancel-and-user-input.md)；商户在第 4–6 步之间撤销 `g-58` 的情形见[撤权与重新授权](revocation-and-reauthorization.md)。
+这条退款路径在运行表里记下当前状态，就能决定下一步。若应用同时启动两个活动、再设置一个计时器，到期时可能只有一个活动返回。只保存“等待中”就无法恢复这个进度，应用还要记下已经返回的结果、哪些活动仍需等待，以及计时器是否已触发。
+
+Temporal 把调度、计时器和活动结果存入 event history (事件历史)。接手的 worker 重新执行工作流代码，遇到已经记录的步骤便使用事件里的结果。例如，重放时读到计时器已触发、活动 A 已完成，就能重建“按到期分支处理，活动 B 尚未返回”的编排状态。这需要额外的运行时，并要求工作流代码在同一份历史下做出相同的编排决策。模型调用可以放在 Activity (活动)里，使用已经记录的返回值。支付请求若尚无结果记录，仍要按原操作对账。
+
+> [!info] 实例：Qwen Code v0.28.6 的 Action parking (托管会话挂起)
+> 能保存等待点以后，还可以在等待期间腾出执行资源。原先 Qwen 的协调进程在等审批时会持续读事件流、给派发 lease 续期。若唯一在途工作是可恢复的待审或待答项 `Action`，Action parking 可以在空闲计时结束后封存会话，凭证记录原输入 `Prompt` 的 ID、唤醒时刻和审批版本。
+>
+> 控制面核验凭证后释放派发 lease。收到客户决定、取消、审批模式变更，或到了唤醒时刻，再派发原轮次 `Turn`，新的执行进程加载会话并继续同一个 `Action`。功能默认关闭，开启还依赖 `wake-dispatch.enabled`。按默认值，审批在 10 分钟到期，挂起至少要等 10 分钟，另有最多 1 分钟抖动（10 分钟的 10%），所以通常先到审批期限。
 
 ## 本主线用到哪些标识符？
 
-| 标识符 | 本例取值 | 由谁生成 | 标识什么 | 不能拿来做什么 |
-|---|---|---|---|---|
-| 客户端 `Idempotency-Key` | `cli-o73-1` | 客户端 | 一次“发起退款运行”的提交；与调用者、订单范围和请求摘要绑定 | 不是发给支付提供方的键 |
-| `request_digest` | 规范化请求的摘要 | 服务端 | 原始请求的内容 | 不能代替方案摘要 |
-| `runId` | `run-o73-1` | 服务端 | 一次逻辑任务 | 不是 OAuth 凭据，也不是授权依据 |
-| `tool_call_id` | `call-r1`、`call-r2` | 模型 API | 一个工具请求与它的结果 | 不是外部去重键 |
-| `attempt` 与 lease | 1、2、3，各带期限 | 数据库条件领取 | 谁此刻有权推进本地状态 | 阻止不了旧进程向远端发请求 |
-| 方案 `Q-204` 与 `plan_digest` | `O-73`、`P-73`、`2000`、`usd` 的摘要 | 应用 | 客户确认的那一份不可变方案 | 摘要只用于比对，不能还原内容，也不单独证明有人确认过 |
-| `grantRef` | `g-58` | 应用（OAuth 绑定后） | 商户对 `acct-M9` 退款权限的委托 | 不批准任何一笔具体退款 |
-| 退款操作 ID | `R-204` | 应用 | 一次外部写入及其全部发送意图 | 订单号不能代替它：同一订单可有多笔部分退款 |
-| 提供方幂等键 | `K-R204` | 应用，随请求头发出 | 让提供方识别同一次写入 | 是否去重、保留多久由提供方契约决定；不保证能按键查询 |
-| 提供方退款 ID | `re_demo_204` | 支付提供方 | 提供方那一侧的退款对象 | 只有核实账户、原支付、金额、币种和操作关联后，才能绑定到 `R-204` |
-| 事件序号 | `seq=10`、`11`… | 服务端 | 交付给客户端的事件位置 | 只在服务端仍保留事件时能续读 |
+| 标识符 | 本例取值 | 由谁生成，在哪里使用 |
+|---|---|---|
+| 客户端 `Idempotency-Key` | `cli-o73-1` | 客户端标明同一次提交，受理端按调用者和键查找原运行 |
+| `request_digest` | 原始请求内容的摘要 | 应用核对同键提交的内容是否一致 |
+| `runId` | `run-o73-1` | 应用为逻辑任务分配，供授权后的查询、重连和取消定位 |
+| `tool_call_id` | `call-r1`、`call-r2` | 模型 API 用来配对工具请求和结果，应用也可保留作关联 |
+| `attempt` 与 lease | `1`、`2`、`3`，各有期限 | 数据库在条件领取时分配，供本地提交时检查推进权 |
+| `Q-204` 与 `plan_digest` | 方案编号与该版本的内容摘要 | 应用保存原方案，客户的确认绑定摘要 |
+| `grantRef` | `g-58` | 应用引用商户对 `acct-M9` 的退款委托 |
+| 外部操作 ID | `R-204` | 应用标识一笔退款动作及其所有发送意图。同一订单可能先后有多笔部分退款 |
+| 支付方幂等键 | `K-R204` | 应用随退款请求发送，去重效力以支付方契约为准 |
+| 支付方退款 ID | `re_demo_204` | 支付方分配。应用核实对象和操作关联后，把它绑定到 `R-204` |
+| 事件序号 | `seq=10`、`11`… | 应用给交付事件编号，浏览器可从最后已应用的事件位置续读 |
 
-接入 harness 后，可把产品的会话或轮次 ID 作为关联字段，映射到本例跨执行代次的 `runId`。例如 Qwen 也用 `runId` 这个名字，它在[事件调度](../actions/coding-agent-harness.md#一轮运行怎样响应模型、工具和用户的事件？)中只标识一次内存中的循环。
+接入 harness (智能体执行框架)时，产品的会话或轮次 ID 可以作为运行记录的关联字段。比如 Qwen 在事件调度中也有一个 `runId`，用来定位单次内存循环。应用可以把这一轮关联到本例的 `run-o73-1`，换 worker 后仍沿用应用的运行标识。[Qwen 的一轮运行和事件怎样关联？](../actions/coding-agent-harness.md#一轮运行怎样响应模型、工具和用户的事件？)
 
 ## 恢复靠应用持有的记录，接着要让每一步有界并只被一个执行者推进
 
-本章确立了主线四的基础：应用自己持有运行记录、检查点和操作账本，连接、流、worker、队列消息和模型缓存都只是参与者；`runId`、`tool_call_id` 和 `attempt` 各管一层；状态机总图和词汇表是后续各章的共同语言。运行处在 `running` 时，每一次模型调用本身也要有界，否则一个卡住的请求会拖住整个运行，这是下一章[怎样让一次模型 API 调用在限额、失败和截止时间内有界](bounded-model-api-calls.md)的问题。之后，[请求受理后，怎样保证任务最终被执行且不被两个 worker 同时推进](accepting-queuing-and-claiming-runs.md)从第 1 步开始，把一次提交变成只被一个 attempt 推进的运行。
+第 2 步里，attempt 1 拿着 lease 等模型给出退款提议。如果单次调用把时间耗在排队、联网或多层重试，运行就难以按计划推进。下一章先给[一次模型 API 调用设定边界](bounded-model-api-calls.md)，然后回到[第 1 步的受理、唤醒和领取](accepting-queuing-and-claiming-runs.md)。
 
 > [!info]- 来源
 >
-> - **事件记录、确定性重放与活动结果**（“事件历史能恢复什么？”）。Temporal，[Event History](https://docs.temporal.io/encyclopedia/event-history)、“Replay”及 [Durable execution](https://docs.temporal.io/encyclopedia/durable-execution) 的 worker 恢复说明。
+> - **事件记录、确定性重放与活动结果**（“事件历史能恢复什么？”）。Temporal，[Event History](https://docs.temporal.io/encyclopedia/event-history)、“Replay”及 [Durable execution](https://docs.temporal.io/encyclopedia/durable-execution) 的 worker 恢复说明。活动 A、B 和计时器是教学设定。
 > - **驻留等待的资源成本、默认时限、封存凭证与重新派发**（托管会话实例）。Qwen Code v0.28.6，2026-11-26，[Managed Action Parking](https://github.com/QwenLM/qwen-code/blob/v0.28.6/docs/design/2026-11-21-managed-action-parking.md)，§§1.3–1.4、§§3–4、§9，[PR #18115](https://github.com/QwenLM/qwen-code/pull/18115)及[配置表](https://github.com/QwenLM/qwen-code/blob/v0.28.6/docs/users/managed-agent-configuration-reference.md#L37)的 `action-parking.enabled` 和 `wake-dispatch.enabled`。
 > - **循环标识的作用域**（“本主线用到哪些标识符？”）。Qwen Code v0.28.6，[事件总线设计](https://github.com/QwenLM/qwen-code/blob/v0.28.6/docs/design/2026-11-11-event-bus-agent-loop.md#identity-and-event-mapping)，Identity and event mapping。
 > - **缓存如何复用计算、服务端会话如何重建输入**（“检查点和推理缓存各恢复什么？”）。见[前缀缓存一章](../model/prefix-reuse-and-prompt-caching.md#API%20的%20prompt%20cache%20承诺了什么？)和[服务端 thread 实例](../context/context-budget-and-state-layers.md#服务端%20thread%20只改变传输方式)的来源。
-> - **退款案例的接口与对象**（“退款助手的一笔退款停在了哪里”、词汇表）。Stripe，[Create a refund](https://docs.stripe.com/api/refunds/create)（同一 Charge 可多次部分退款，支持 metadata）与 [Refund object](https://docs.stripe.com/api/refunds/object)（退款对象有唯一 ID，状态含 pending、requires_action、succeeded、failed、canceled；金额用最小货币单位），核对日期 2026-11-12。案例中的商户、grant、标识符与金额都是合成设定。
+> - **同一支付可以多次部分退款、退款对象的标识和状态**（退款案例与标识符表）。Stripe，[Create a refund](https://docs.stripe.com/api/refunds/create) 与 [Refund object](https://docs.stripe.com/api/refunds/object)，核对日期 2026-11-12。

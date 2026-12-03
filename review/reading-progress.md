@@ -7,7 +7,7 @@
 个人待追问内容可写在下方受管区域之外；同步会逐字保留区域外内容。
 若笔记路径被重命名或移除，请先将本页备份到仓库外，移走本页后运行同步生成新清单，再对照备份手动恢复勾选与个人笔记；不要直接修改受管区域内的路径。
 <!-- MYNOTES:READING-PROGRESS:BEGIN -->
-<!-- MYNOTES:READING-PROGRESS:SNAPSHOT sha256=2ab670f052486f676d52606dc210cfd2b30d93b498e4fcf16fa02aa6a2d38e5d -->
+<!-- MYNOTES:READING-PROGRESS:SNAPSHOT sha256=4903a33ef1766373f969c21a427f3e6ed072d43f44f650f0cde723c2ebd547d3 -->
 ## AI Engineering
 
 - [ ] 1. [一次 AI 回答经过了哪几步？](../ai-engineering/overview/how-an-ai-answer-is-produced.md)
@@ -38,7 +38,7 @@
 - [ ] 26. [一次 AI 运行断线或崩溃后，凭什么恢复？](../ai-engineering/runs/run-identity-and-authoritative-state.md)
 - [ ] 27. [怎样让一次模型 API 调用在限额、失败和截止时间内有界？](../ai-engineering/runs/bounded-model-api-calls.md)
 - [ ] 28. [请求受理后，怎样保证任务最终被执行且不被两个 worker 同时推进？](../ai-engineering/runs/accepting-queuing-and-claiming-runs.md)
-- [ ] 29. [退款请求超时后，怎样查清结果而不重复扣款？](../ai-engineering/runs/external-writes-and-reconciliation.md)
+- [ ] 29. [退款请求超时后，怎样查清结果而不重复退款？](../ai-engineering/runs/external-writes-and-reconciliation.md)
 - [ ] 30. [LangGraph 能恢复什么，又不替应用记住什么？](../ai-engineering/runs/langgraph-recovery-boundaries.md)
 - [ ] 31. [用户撤权或令牌失效后，进行中的写入怎样安全恢复？](../ai-engineering/runs/revocation-and-reauthorization.md)
 - [ ] 32. [用户断线、取消或要回答一个问题时，同一次运行怎样继续？](../ai-engineering/runs/disconnect-cancel-and-user-input.md)

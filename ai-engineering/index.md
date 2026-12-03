@@ -8,7 +8,7 @@
 
 ### 一、模型怎样算出下一个词元，代价落在哪？
 
-文本先变成词元，再变成向量，逐层经过 attention 和 FFN，最后为词表打分、采样。训练用每个位置的预测误差更新这些参数。生成时每层留下 KV：每条有多宽、一共多少条，决定了显存和能接的并发；长上下文架构都在改这几个量。重复的前缀可以复用计算，这在 API 账单上体现为 prompt cache。
+文本先变成词元，再变成向量，逐层经过 attention 和 FFN，最后为词表打分，再贪心选词或按概率采样。训练用每个位置的预测误差更新这些参数。生成时每层留下 KV：每条有多宽、一共多少条，决定了显存和能接的并发；长上下文架构都在改这几个量。重复的前缀可以复用计算，这在 API 账单上体现为 prompt cache。
 
 - [模型怎样把提示词算成下一个词元？](model/next-token-computation.md)
   - 支线：[MoE、mHC 和 MTP 分别改了 Transformer 的哪一块？](model/architecture-variants.md)
@@ -52,14 +52,14 @@
 - [一次 AI 运行断线或崩溃后，凭什么恢复？](runs/run-identity-and-authoritative-state.md)
 - [怎样让一次模型 API 调用在限额、失败和截止时间内有界？](runs/bounded-model-api-calls.md)
 - [请求受理后，怎样保证任务最终被执行且不被两个 worker 同时推进？](runs/accepting-queuing-and-claiming-runs.md)
-- [退款请求超时后，怎样查清结果而不重复扣款？](runs/external-writes-and-reconciliation.md)
+- [退款请求超时后，怎样查清结果而不重复退款？](runs/external-writes-and-reconciliation.md)
   - 支线：[LangGraph 能恢复什么，又不替应用记住什么？](runs/langgraph-recovery-boundaries.md)
   - 支线：[用户撤权或令牌失效后，进行中的写入怎样安全恢复？](runs/revocation-and-reauthorization.md)
 - [用户断线、取消或要回答一个问题时，同一次运行怎样继续？](runs/disconnect-cancel-and-user-input.md)
 
 ### 五、改动怎样证明值得保留并上线？
 
-先把“好”写成可检查的任务契约。用开发集调候选，再用冻结的独立验收集做配对比较；分母按观察单位定。线上用 trace 把失败接回定位链，用户反馈有偏，只能当候选样本的来源。每次只改一层，顺序是提示词、上下文、工具、脚手架，最后才是权重。发布的是一整套版本组合，分阶段放量；回滚撤不回已经发生的副作用。
+先把“好”写成可检查的任务契约。用开发集调候选，再用冻结的独立验收集做配对比较；分母按观察单位定。线上用 trace 把失败接回定位链，用户反馈有偏，只能当候选样本的来源。先定位失败出在哪一层，再在那一层做最小的对照改动；提示词、上下文、工具和脚手架都改不动时才动权重。发布的是一整套版本组合，分阶段放量；回滚撤不回已经发生的副作用。
 
 - [“回答得好”怎样写成可检查的任务契约？](evaluation-and-release/task-contracts-and-quality-dimensions.md)
 - [候选 B 比 A 好，是真改善还是抽样波动？](evaluation-and-release/holdout-acceptance-and-paired-statistics.md)
@@ -124,7 +124,7 @@
 - [一次 AI 运行断线或崩溃后，凭什么恢复？](runs/run-identity-and-authoritative-state.md)
 - [怎样让一次模型 API 调用在限额、失败和截止时间内有界？](runs/bounded-model-api-calls.md)
 - [请求受理后，怎样保证任务最终被执行且不被两个 worker 同时推进？](runs/accepting-queuing-and-claiming-runs.md)
-- [退款请求超时后，怎样查清结果而不重复扣款？](runs/external-writes-and-reconciliation.md)
+- [退款请求超时后，怎样查清结果而不重复退款？](runs/external-writes-and-reconciliation.md)
 - [LangGraph 能恢复什么，又不替应用记住什么？](runs/langgraph-recovery-boundaries.md)
 - [用户撤权或令牌失效后，进行中的写入怎样安全恢复？](runs/revocation-and-reauthorization.md)
 - [用户断线、取消或要回答一个问题时，同一次运行怎样继续？](runs/disconnect-cancel-and-user-input.md)
