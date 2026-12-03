@@ -4,42 +4,24 @@
 
 ## 一次 new 的全过程
 
-先看案例。`makeReportHandler` 用闭包保存计数，`format` 放在 `ReportService.prototype` 上：
+沿用上一章定义的 `ReportService`。`prefix` 和 `onReport` 由构造器写入，`format` 已经放在 `ReportService.prototype` 上。本次 `new` 要交出一个能访问这两处成员的实例 `salesService`。在上一章的定义之后运行这段代码。
 
 ~~~javascript
-function makeReportHandler(tag) {
-  let calls = 0;
-  return function onReport(report) {
-    "use strict";
-    calls += 1;
-    return this.format(report, tag, calls);
-  };
-}
-
-function ReportService(prefix) {
-  this.prefix = prefix;
-  this.onReport = makeReportHandler("daily");
-}
-
-ReportService.prototype.format = function (report, tag, sequence) {
-  return this.prefix + "/" + tag + ": " + report.title + " #" + sequence;
-};
-
-const service = new ReportService("Sales");
-Object.getPrototypeOf(service) === ReportService.prototype; // true
-service.prefix;                    // "Sales"
-service.onReport({ title: "May" }); // "Sales/daily: May #1"
+const salesService = new ReportService("Sales");
+Object.getPrototypeOf(salesService) === ReportService.prototype; // true
+salesService.prefix; // "Sales"
+salesService.onReport({ label: "May report" }); // "Sales/daily: May report #1"
 ~~~
 
-`new C(a, b)` 对普通基类构造器依次做五件事：
+`new C(a, b)` 对普通基类构造器依次做五件事。下面的 `newTarget` 记下此次构造的目标，用来选新对象的原型。直接 `new C(...)` 时它就是 `C`。派生类调用 `super()` 时，用来选原型和实际运行构造逻辑的可以是两个函数。
 
 1. 求值构造器表达式 `C` 和实参 `a`、`b`。
 2. 检查 `C` 能否构造，不能就抛 `TypeError`。
-3. 读 `newTarget.prototype` 选定原型，创建新对象，即 receiver (接收者)。直接 `new C(...)` 时，`newTarget` 就是 `C`。
+3. 读 `newTarget.prototype` 选定原型，创建新对象，即 receiver (接收者)。
 4. 以接收者为 `this` 初始化实例字段（若有），再运行构造器函数体。
 5. 看函数体的返回值：是对象就用它，否则用接收者。
 
-本例中 `ReportService.prototype` 是对象，函数体运行前接收者就已连上它；函数体把 `prefix` 和 `onReport` 写在接收者上；没有显式 `return`，所以 `service` 就是这个接收者。之后 `service.onReport(...)` 以 `service` 为 `this`，处理器沿原型找到 `format`，再从接收者读 `prefix`。共享方法怎样被找到，见[读写一个属性时，JavaScript 沿什么规则查找、落在哪里？](./objects-properties-and-prototypes.md)。
+本例的接收者起初只连着 `ReportService.prototype`，随后函数体才在它身上写 `prefix` 和 `onReport`。函数体没有显式返回值，因此 `salesService` 得到这个接收者。此时它就能按上一章的规则查到共享的 `format`。
 
 任一步抛错，本次构造就中断，不会正常返回。下面几节逐步展开，派生 `class`、`new.target` 和绑定函数各自改变其中某一步。
 
@@ -77,14 +59,14 @@ try {
 
 ## 原型取自 newTarget.prototype
 
-通过检查后，普通基类构造先读 `newTarget.prototype`，再创建接收者：
+通过检查后，普通基类构造先读 `newTarget.prototype`，再创建接收者。图中右支的 realm (执行域)指一套全局对象和内建对象，例如一个 iframe 有自己的 `Object.prototype`。
 
 ~~~mermaid
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%
 flowchart TD
   P["读取 newTarget.prototype"] --> T{"读到的值是对象？"}
   T -->|是，函数也算| V["用这个对象作原型"]
-  T -->|否，包括 null| R["用 newTarget 所属 Realm 的<br/>Object.prototype"]
+  T -->|否，包括 null| R["用 newTarget 所属 realm 的<br/>Object.prototype"]
   V --> I["创建接收者，绑定为 this<br/>初始化实例字段（若有）"]
   R --> I
 ~~~
@@ -99,10 +81,10 @@ Object.getPrototypeOf(new Child()) === Parent; // true
 
 function FallbackDemo() {}
 FallbackDemo.prototype = null;
-Object.getPrototypeOf(new FallbackDemo()) === Object.prototype; // true（同一 Realm）
+Object.getPrototypeOf(new FallbackDemo()) === Object.prototype; // true（同一 realm）
 ~~~
 
-右支的回退值取自 `newTarget` 所属的 Realm (执行域)。每个 Realm（例如一个 iframe）有自己的一套内建对象，所以跨 Realm 构造时，回退得到的不一定是当前代码所在 Realm 的 `Object.prototype`。
+右支取的是 `newTarget` 所属 realm 的内建原型。跨 iframe 调用构造器时，先确认这一套内建对象属于谁，再判断能否与当前代码中的 `Object.prototype` 比出相等。
 
 ## 构造器的返回值可能替换接收者
 
@@ -112,11 +94,11 @@ Object.getPrototypeOf(new FallbackDemo()) === Object.prototype; // true（同一
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%
 flowchart TD
   I["接收者作为 this<br/>运行构造器函数体"] --> T{"返回值是对象？"}
-  T -->|是，函数也算| O["返回这个对象<br/>新建的接收者被丢弃"]
+  T -->|是，函数也算| O["new 得到构造器返回的对象"]
   T -->|否，包括 null 和 undefined| N["返回新建的接收者"]
 ~~~
 
-数字、字符串、布尔值、Symbol、BigInt、`null`、`undefined` 都是 primitive value (原始值)，不会替换接收者。没有 `return` 相当于返回 `undefined`，报表案例走的就是右支。
+替换只决定 `new` 表达式交出哪个对象，函数体已经执行过的写入仍然有效。没有 `return` 相当于返回原始值 `undefined`，报表案例因此走右支。
 
 ~~~javascript
 function ReturnsPrimitive() {
@@ -145,7 +127,22 @@ typeof new ReturnsFunction(); // "function"
 
 ## 派生 class 的 this 由 super() 初始化
 
-区域服务只需调用基础报表服务时，可以用普通对象持有它。如果派生实例自己也要沿用基类方法，旧的函数构造器可以手接原型链，再用 `Base.call(this, ...args)` 复用普通初始化函数。基类换成 `class` 后，它不能这样被调用。派生 `class` 把前面的第 3 步交给 `super()`：它用**同一个** `newTarget` 调用基类构造器，把构造结果绑定为派生层的 `this`，再初始化派生类自己的实例字段。调用 `super()` 之前不能读写 `this`。
+区域服务需要沿用 `ReportService` 的初始化和 `format`，还要有自己的实例原型。这里 `new RegionalReportService("Sales")` 先进入派生构造器，执行 `super(prefix)` 时才交给基类分配接收者。`super()` 把 `RegionalReportService` 作为 `newTarget` 传下去，所以基类的初始化写进了一个连着 `RegionalReportService.prototype` 的对象。这个对象返回后才成为派生层的 `this`，接下来才能初始化派生层的字段。
+
+~~~javascript
+class RegionalReportService extends ReportService {
+  constructor(prefix) {
+    super(prefix);
+    this.createdBy = new.target;
+  }
+}
+
+const regional = new RegionalReportService("Sales");
+Object.getPrototypeOf(regional) === RegionalReportService.prototype; // true
+regional.onReport({ label: "May report" }); // "Sales/daily: May report #1"
+~~~
+
+旧式函数构造器可以手接原型，再用 `Base.call(this, ...args)` 复用普通初始化逻辑。`class` 构造器需要走构造步骤，派生 `class` 通过 `super()` 复用它。`super()` 之前，派生层还没有可用的 `this`。
 
 派生构造器的返回规则也比基类严格：
 
@@ -184,7 +181,7 @@ class UninitializedReport extends ReportService {
 try { new UninitializedReport(); } catch (error) { error.name; } // "ReferenceError"
 ~~~
 
-基类显式返回对象时，`super()` 把这个对象绑定为派生层的 `this`，派生层接着往它身上写。三层例子里，每一层都在基类返回的那个普通对象上继续初始化：
+再把层次加深一层，观察一个例外。如果基类显式返回对象，`super()` 交回的是那个对象。即使 `newTarget` 是最外层的 `LeafLayer`，中间层和最外层也都在基类返回的普通对象上继续写入。
 
 ~~~javascript
 class ReplacementBase {
@@ -221,21 +218,7 @@ const leaf = new LeafLayer();
 
 `new.target` 读的是本次构造的 `newTarget`。普通 `new C()` 中它是 `C`；普通调用时是 `undefined`。派生类每次 `super()` 都把同一个 `newTarget` 传给基类，所以多层继承里每一层看到的都是最初那次 `new` 的目标——上例基类里的 `new.target` 是 `LeafLayer`，不是“当前正在执行的构造器”。
 
-这也是派生类实例能连上派生类原型的原因：基类按 `newTarget.prototype` 选原型。
-
-~~~javascript
-class RegionalReportService extends ReportService {
-  constructor(prefix) {
-    super(prefix);
-    this.createdBy = new.target;
-  }
-}
-
-const regional = new RegionalReportService("Sales");
-regional.createdBy === RegionalReportService;                          // true
-Object.getPrototypeOf(regional) === RegionalReportService.prototype;   // true
-regional.onReport({ title: "May" });                                    // "Sales/daily: May #1"
-~~~
+回看正常的区域服务，`regional.createdBy === RegionalReportService` 为 `true`，基类也用的正是这个目标来选原型。三层例子里的 `leaf` 则跟着显式返回的对象走，因此保留最外层的 `new.target` 记录，同时没有 `LeafLayer.prototype` 这段继承关系。
 
 箭头函数没有自己的 `new.target`，沿词法环境读外层那次调用收到的值：
 
@@ -272,7 +255,7 @@ const reflected = Reflect.construct(BaseReader, [], AlternateTarget);
 
 ## 绑定函数构造时丢弃保存的 this
 
-如果只需为北区设好前缀，可以写 `title => new BuildReport("North", title)`。但调用点若要求传入一个仍能用 `new` 调用的构造器，这个箭头函数无法使用。bound function (绑定函数)能否构造取决于目标：目标可构造，`bind` 返回的函数也可构造。用 `new` 调用它时：
+如果只需为北区设好前缀，可以写 `title => new BuildReport("North", title)`。若调用点还要用 `new`，可以用 `bind` 得到一个构造入口。普通调用中，bound function (绑定函数)保存一个接收者和前置参数。能否构造取决于原目标，用 `new` 调用时，对这两份保存值的处理不同。
 
 - 已保存的 `this` 被忽略，接收者照常新建；
 - 保存的前置参数仍放在实参列表前面；
@@ -298,7 +281,7 @@ const builtReport = new boundBuildReport("May");
 
 ## 把步骤串成一个简化模型
 
-把原型选择、接收者绑定和返回值替换串起来，可以写一个教学模型。它只覆盖当前 Realm 中直接使用的普通基类函数构造器，并假设：目标已知可构造；函数体不依赖 `new.target`；`fn.prototype` 和返回值都不是浏览器的历史遗留对象 `document.all`（它的 `typeof` 是 `"undefined"`，语言却把它当对象，模型会判错）。
+下面把普通构造的三步分别写成可观察的代码。先选原型并用 `Object.create` 得到接收者，再用 `Reflect.apply` 让函数体以它为 `this` 执行，最后从返回值和接收者中选择结果。输入限于当前 realm 中已知可构造的普通基类函数，函数体不能依赖 `new.target`。模型用 `typeof` 判断对象，浏览器历史对象 `document.all` 在这一点上超出范围。
 
 ~~~javascript
 function emulateNew(fn, ...args) {

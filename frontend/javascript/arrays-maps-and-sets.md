@@ -1,10 +1,10 @@
 # 数组、Map、Set 和普通对象怎样选，空位和去重有哪些坑？
 
-本章回答：一组记录该放进数组、`Map`、`Set` 还是普通对象，以及数组里的空位、去重、删除、排序和展平各按什么规则处理。读者手上有前两章的行数据 `first`、`retry` 和带空位的 `rows`，还有主线一的 May、April 两行；读完应能为“按 `id` 去重”“为某个行对象记状态”“按日期排序”各选出结构，并预测每个数组方法遇到空位时的结果。
+报表页要合并同一行的两次响应，也要为具体的行对象记下选中状态。两处都在说“同一行”，前者按业务 `id`，后者按对象身份。先从这两个需求选集合，再检验数组的空位怎样影响查找、删除和排序。
 
 ## 案例：重复的行与缺失的位置
 
-沿用主线一的报表页和前两章的数据：
+取回值和对象两章的行数据。
 
 ~~~javascript
 const owner = { id: "u-17", name: "Ada" };
@@ -13,7 +13,7 @@ const retry = { id: "r-104", amount: 120, owner: { id: "u-17", name: "Ada" } };
 const rows = [first, , retry]; // 索引 1 是空位
 ~~~
 
-`first` 和 `retry` 是同一行 `r-104` 的两次响应，页面最终只该显示一条；`rows` 中间缺了一个位置。实际业务数组通常是稠密的，这里留空位是为了看清各个操作怎样对待缺失的索引。排序部分改用主线一的两行：
+`rows` 用同一条 May 行的两次响应测试去重，中间的空位用来观察数组方法。按日期重排行则需要至少两条不同的行。那里会用下面这份 `records`，它保存 May 和 April 的日期与标题。
 
 ~~~javascript
 const records = [
@@ -37,13 +37,13 @@ const records = [
 
 SameValueZero 是三种相等规则之一：`NaN` 等于自身，`+0` 与 `-0` 相同，对象只比身份，规则对照见[JavaScript 的值有哪些类型，“相等”又有几种？](values-types-and-equality.md#三种相等规则：===、Object.is%20与%20SameValueZero)。
 
-案例的两类需求据此落到不同结构：页面要按 `id` 每行只留一条，用以 `id` 为键的 `Map`；要为某个具体行对象记“是否选中”，用以对象为键的 `Map`（或下文的 `WeakMap`）。
+页面要按 `id` 每行只留一条，可以用以 `id` 为键的 `Map`。给某个具体行对象记选中状态时，则直接用对象作键。原来的 `rows` 还保留了输入顺序和空位，先看它在遍历时会交出什么。
 
 ## 空位：没有元素、存了 undefined 与读出 undefined
 
-先分清三件事：hole (空位)是该索引上根本没有自有属性；显式 `undefined` 是有属性、值为 `undefined`；读取空位时得到的 `undefined` 只是“查到原型链末端也没找到”的结果。三者读出来都是 `undefined`，结构上却不同。
+比较 `[,]` 和 `[undefined]`。两者直接读索引 `0` 通常都得到 `undefined`，但前者的索引 `0` 没有自有属性，这叫 hole (空位)，后者在该位置存了值。看结构用 `Object.hasOwn`，沿原型链检查有没有这个键用 `in`，直接读取则只得到值。
 
-数组方法按两类策略对待空位：
+预测一个方法是否处理空位，先看它访问索引前是否检查键的存在。
 
 - **先检查再访问**：`map`、`filter`、`forEach`、`some`、`every`、`reduce` 等先用 `HasProperty` 检查索引是否存在，不存在就跳过。`HasProperty` 也查原型链，原型上若有同一索引，就会访问那个继承值。
 - **直接按索引读或走迭代器**：`find` 系列、`for...of`、数组展开、`Array.from` 逐个读取索引，空位读成 `undefined`（原型链提供该索引时读到继承值）。
@@ -56,10 +56,13 @@ SameValueZero 是三种相等规则之一：`NaN` 等于自身，`+0` 与 `-0` �
 | `filter` | 跳过，结果只含通过的现存值 | 否 |
 | `forEach`、`some`、`every`、`reduce` | 不调用回调；`reduce` 无初始值且没有现存项时抛 `TypeError` | 否 |
 | `find`、`findIndex`、`findLast`、`findLastIndex` | 按方向读取，空位以 `undefined` 传给回调，命中即停 | 否 |
-| `for...of`、展开、`Array.from` | 走迭代器，空位读成 `undefined`，结果是稠密的 | 否 |
+| `indexOf`、`includes` | `indexOf` 跳过空位，`includes` 将空位读成 `undefined` 再比较 | 否 |
+| `for...of`、展开、`Array.from` | 迭代时交出 `undefined`，展开和 `Array.from` 将它写进稠密数组 | 否 |
 | `flat` | 被展平层级中的空位不写入结果 | 否 |
 | `sort`、`reverse`、`splice` | 原地操作，稀疏结构可能改变 | 是 |
 | `toSorted`、`toReversed`、`toSpliced`、`with` | 生成副本，空位写成显式 `undefined` | 否 |
+
+下面用 `[, "x"]` 单独观察空位。它只含两个位置，先看空位 `0`，再看各操作交出什么。
 
 ~~~javascript
 const sparse = [, "x"];
@@ -107,7 +110,7 @@ for (const value of enumerableArray) values.push(value);
 values; // [10, 20]
 ~~~
 
-`some` 和 `every` 在答案确定后提前停止，也跳过空位。空数组上 `some` 为 `false`、`every` 为 `true`；全是空位的数组同理。业务若要求“全部满足且至少有一项”，要另判空：
+`some` 遇到第一个符合条件的元素就返回 `true`，`every` 遇到第一个不符合的元素就返回 `false`。一项都没访问到时，前者找不到匹配，后者也找不到反例。若业务要求“至少实际访问到一项，而且都满足”，可以先用 `some(() => true)` 检查是否有可访问的项。长度大于 `0` 的稀疏数组也可能全是空位。
 
 ~~~javascript
 [].some(() => true);             // false
@@ -132,7 +135,7 @@ values.filter((value, index) => values.indexOf(value) === index); // [1]
 [...new Set(values)];                                             // [NaN, 1]
 ~~~
 
-回到案例：`first` 和 `retry` 是两个对象，`Set` 会都留下。要按业务字段判重，就以 `id` 为键建 `Map`。重复的 `id` 让后来的记录替换旧值，但该键的遍历位置仍是首次插入时的位置：
+回到案例，`Set` 按对象身份会留下 `first` 和 `retry`。要按 `id` 判重，可以让两次写入用同一个键。`forEach` 在索引 `0` 写入 `"r-104" → first`，跳过索引 `1`，在索引 `2` 把这个键的值换成 `retry`，所以最后只取出金额 `120` 的那份响应。
 
 ~~~javascript
 function uniqueById(items) {
@@ -146,7 +149,7 @@ uniqueById(rows); // [retry]：保留最后一次写入
 
 “同 `id` 保留最后一条”是本例的业务策略（重试结果更新），不是 `Map` 推断出来的对象相等。若要按版本号或时间决定哪条更新，必须先比较再决定是否 `set`。输入里若可能有显式 `undefined`，`forEach` 不会跳过它，要在边界另行校验。
 
-结果允许改变顺序时，还可以先排序副本，让相同的记录相邻，再逐个比较相邻项。这个策略保留的是“排序后每组的第一项”。`sort` 是稳定排序，两条 `r-104` 比较结果相等，保持原来的先后，所以结果留下 `first`（金额 `0`），与 `Map` 策略留下 `retry`（金额 `120`）不同：
+结果允许改变顺序、重复项能按同一个比较规则排在一起时，还可以先排序副本，再遍历相邻的项。这个例子要保留每组第一项。按 `id` 比较时，两条 `r-104` 得到 `0`，稳定排序会维持它们的先后，所以留下金额 `0` 的 `first`。这里保留哪一项取决于应用的去重策略。
 
 ~~~javascript
 function uniqueSorted(items, compare, same) {
@@ -189,7 +192,7 @@ removeWithSet([NaN, 1, NaN], NaN); // [1]
 
 长度为 n 的输入、m 个排除值时，第一种至多做 n×m 次比较；第二种建一次 `Set`，再逐项查询。规范只要求 `Set` 的平均访问时间相对集合大小是次线性的，不规定具体常数。按记录的业务 id 删除时，先从记录取出 id 再比较，不要拿一个“字段相同”的新对象去匹配。
 
-调用方明确要求原地修改时，用 `splice`。删掉一个元素后，后面的元素左移一位，所以命中时索引不能加一，否则会漏检下一个：
+调用方明确要求原地修改时，用 `splice`。例如从 `[1, 1, 2, 3]` 删除所有的 `1`，删掉索引 `0` 之后，第二个 `1` 移到了同一个位置。下一轮仍检查索引 `0`，连续命中的项才能都被删掉。
 
 ~~~javascript
 function removeInPlace(items, ...excluded) {
@@ -201,7 +204,7 @@ function removeInPlace(items, ...excluded) {
   return items;
 }
 
-const mutable = [1, 2, 1, 3];
+const mutable = [1, 1, 2, 3];
 removeInPlace(mutable, 1); // mutable 变为 [2, 3]
 ~~~
 
@@ -225,11 +228,11 @@ removeInPlace([, 1], undefined);     // [1]：空位读成 undefined，被删除
 ["1", "2", "3"].map(Number);                     // [1, 2, 3]
 ~~~
 
-把任何多参数函数直接传给数组方法前，都要先确认它会怎样解读多出来的参数。
+`Number` 只用第一个参数，所以这里不会把索引当成进制。用箭头函数包装 `parseInt` 时，则可以显式选十进制并控制传入哪些实参。这个做法会在[包装函数一章](wrapping-functions.md)用到。
 
 ## 从可迭代对象或类数组创建数组
 
-`Array.from` 既能消费可迭代对象，也能按 `length` 和数字索引读取 array-like object (类数组对象：有 `length` 和数字索引、但不是数组)。第二个参数是映射函数，在创建时转换元素。它读稀疏数组时走迭代器，结果是稠密的。数组展开也走迭代器，但不能处理不可迭代的类数组对象。
+手上已有一份数据、却需要数组方法时，先看能怎样取出它的元素。`Array.from` 优先使用迭代器，也就是逐项取值的接口；数组和 `Set` 都提供它。没有该接口时，`Array.from` 可以按 `length` 和数字索引读取 array-like object (类数组对象)。第二个参数可在取值时做转换。数组展开只走迭代器，所以能展开 `Set`，但不能展开下面只有 `length` 和索引的对象。
 
 ~~~javascript
 Array.from(rows);                                // [first, undefined, retry]
@@ -265,7 +268,7 @@ records.map(record => record.label); // ["May report", "April report"]：原数�
 oldest[0] === records[1];            // true：只是新顺序，行对象仍共享
 ~~~
 
-`date` 是 `YYYY-MM-DD` 格式的字符串，字典序与时间顺序一致，所以可以直接比较字符串。新数组只是行引用的新排列，改 `oldest[0]` 的属性，`records[1]` 也会变，这是浅复制的问题，见[复制一个对象到底复制了什么？](copying-and-object-graphs.md)。旧运行时是否支持 `toSorted`，见[用一个新 API 之前，怎样确认运行时真的支持？](feature-availability.md)；50,000 行排序的耗时怎样测，见[用户觉得慢时，怎样从指标走到证据？](../delivery/performance-metrics-and-diagnosis.md)。
+`date` 用固定宽度的 `YYYY-MM-DD`，年、月、日按从大到小的单位排列，所以上例可直接比较字符串。当前列表是稠密的。如果要给稀疏数组排序并保留空位，可用 `slice()` 复制后 `sort()`，而 `toSorted()` 会把末尾的空位写成 `undefined`。旧运行时是否支持 `toSorted`，见[新 API 的运行时支持检查](feature-availability.md)。新排序后的行对象为何仍共享，下一章接着讲。50,000 行的排序耗时怎样测，见[从性能指标走到证据](../delivery/performance-metrics-and-diagnosis.md)。
 
 ## 展平：flat 与旧写法的空位差异
 
@@ -279,7 +282,9 @@ sparseNested.flat(Infinity);    // [1]
 [1, [2, [3]], 4].flat(Infinity); // [1, 2, 3, 4]
 ~~~
 
-另一种旧写法是递归循环。它按数字索引逐个读，空位变成 `undefined`，与 `flat` 不同；嵌套极深时可能耗尽调用栈：
+第一行结果可以拆成两步。`...sparseNested` 先交出两个实参 `undefined` 和 `[, 1]`，然后 `concat` 追加第一个值、拼接第二个数组，保留其中索引 `0` 的空位。`flat(Infinity)` 则在两层都跳过空位，只交出 `1`。
+
+另一种旧写法是递归循环。两层都按索引读取时，两个空位都会变成 `undefined`。嵌套极深时，递归还可能耗尽调用栈。
 
 ~~~javascript
 function flattenNested(items) {
@@ -314,7 +319,7 @@ function flattenByLevels(items) {
 
 ## 大数组不要展开成实参
 
-`Math.max(...values)` 和 `Math.max.apply(null, values)` 都把每个元素变成一个函数实参。实参数量有引擎上限，数组很大时会抛 `RangeError`；阈值取决于引擎和栈大小，在 Node.js v26.13.1 下 120,000 个元素还能通过、150,000 个就抛错。用循环每次只传两个参数，还能写明空数组和非法值的处理：
+`Math.max(...values)` 和 `Math.max.apply(null, values)` 都把每个元素变成一个函数实参。实参数量有引擎上限，数组很大时会抛 `RangeError`。已有的一次 Node.js v26.13.1 实测中，120,000 项的调用通过，150,000 项的调用抛错。用循环累积当前最大值，每次只给 `Math.max` 两个参数；这个版本沿用它的数值转换规则，遇到 `NaN` 会继续传出 `NaN`。
 
 ~~~javascript
 function maxOfNumbers(values) {
@@ -355,7 +360,7 @@ byObject.set(firstKey, "reselected");
 [...byObject.keys()];             // ["next", firstKey]：删后再插，位于末尾
 ~~~
 
-常用操作是 `set`、`get`、`has`、`delete`、`clear` 和 `size`。`keys()`、`values()`、`entries()` 返回迭代器；默认迭代器产出 `[key, value]`，可以直接解构；`forEach` 的回调参数顺序是 `(value, key, map)`，与解构顺序相反。
+常用操作是 `set`、`get`、`has`、`delete`、`clear` 和 `size`。`keys()`、`values()`、`entries()` 分别逐项交出键、值或键值对。`for (const [key, value] of byObject)` 直接取键值对；改用 `forEach` 时，回调顺序是 `(value, key, map)`。
 
 `get(key)` 返回 `undefined` 时，可能是没有这个键，也可能是键存在且存了 `undefined`；要区分就用 `has`：
 
@@ -365,16 +370,11 @@ const optionalValue = new Map([["cached", undefined]]);
 [optionalValue.get("missing"), optionalValue.has("missing")]; // [undefined, false]
 ~~~
 
-回到案例的两类需求：
+上面的去重把 `first.id` 当键。给一个具体的行对象附加状态时，则保留对象本身作键。
 
 ~~~javascript
-const rowById = new Map();
-rowById.set(first.id, first);
-rowById.set(retry.id, retry);
-rowById.get("r-104") === retry; // true：后一次写入替换值
-rowById.size;                   // 1
-
 const metadataByRow = new Map([[first, { selected: true }]]);
+metadataByRow.get(first).selected; // true
 metadataByRow.has(retry);       // false：重试记录是另一个对象
 ~~~
 
@@ -392,13 +392,15 @@ new Set([first, retry]).size;               // 2：按对象身份
 
 常用操作是 `add`、`has`、`delete`、`clear` 和 `size`。`keys()` 与 `values()` 产出相同成员；`entries()` 为了和 `Map` 兼容，产出 `[value, value]`；`forEach` 的参数是 `(value, value, set)`。
 
-找出启用功能里当前可用的项，可以遍历启用集合，再用另一个集合的 `has` 过滤。单处求交很容易写，也能明确按哪一侧排序。交、差、包含关系遍布代码时，每处都要维护自己的循环、空集与提前返回规则。ECMAScript 2025 给 `Set` 加了集合运算：`union` (并)、`intersection` (交)、`difference` (差)、`symmetricDifference` (对称差)、`isSubsetOf`、`isSupersetOf`、`isDisjointFrom`。它们延续集合的成员语义。需要固定遍历顺序或兼容缺少 API 的运行时时，仍可手动写。接收者必须是真正的 `Set`。参数可以是 set-like object (类 Set 对象)，但必须提供三个成员：
+找出用户启用且当前可用的功能，可以遍历启用集合，用可用集合的 `has` 做过滤。只有一处时，手写过滤也便于固定展示顺序。多处都要做交、差和包含判断时，可以复用 ECMAScript 2025 的集合运算。先看 `intersection` (交)怎样保留两边都有的成员，再看它为什么也接受 `Map`。
 
-- `size`：转成数值后为 `NaN` 抛 `TypeError`，为负数抛 `RangeError`；
+运算要写在真正的 `Set` 上。传给它的参数只要能报告规模、判断成员、逐个交出键，就可以作为 set-like object (类 Set 对象)。
+
+- `size`：转成数值后为 `NaN` 抛 `TypeError`，转成整数后为负则抛 `RangeError`；
 - `has(value)`：判断成员，不可调用抛 `TypeError`；
 - `keys()`：返回带 `next` 方法的迭代器，不可调用抛 `TypeError`。
 
-所以数组不能直接作参数：它能被 `for...of` 遍历，却没有 `size` 和 `has`。`Map` 满足这组接口，按键参与运算。
+`Map` 的 `size`、`has` 和 `keys` 正好都以键为单位，所以它可以拿键参与运算。数组缺少 `size` 和 `has`，即使能被 `for...of` 遍历也无法作为这类参数。
 
 ~~~javascript
 const enabled = new Set(["search", "export"]);
@@ -408,7 +410,11 @@ enabled.isSubsetOf(available);        // true
 
 const availableByName = new Map([["search", true], ["admin", true]]);
 [...enabled.intersection(availableByName)]; // ["search"]：按 Map 的键
+~~~
 
+求交还涉及结果顺序。`intersection` 选择较小的一侧来遍历，两侧一样大时遍历接收者。下面让同样的 `"review"` 和 `"export"` 在两侧以相反的顺序出现，分别看两种大小关系下的输出。
+
+~~~javascript
 const requestedInOrder = new Set(["review", "export", "search"]);
 const supported = new Set(["export", "review"]);
 [...requestedInOrder.intersection(supported)]; // ["export", "review"]
@@ -424,28 +430,23 @@ const arrayAsKeys = {
 // requestedInOrder.intersection(arrayAsKeys); // TypeError
 ~~~
 
-结果顺序取决于算法遍历哪一侧。`intersection` 遍历较小的一侧：接收者成员数不大于参数的 `size` 时，按接收者顺序逐个用参数的 `has` 检查；接收者更大时，改按参数 `keys()` 的顺序检查。所以 `requestedInOrder`（3 个）与 `supported`（2 个）求交按 `supported` 的顺序产出；两个同为 2 个成员的集合求交按接收者顺序。`arrayAsKeys` 报告的 `size` 为 2，小于接收者的 3，算法于是调用它的 `keys()`，因返回值不是迭代器而抛错。结果顺序要用于展示时，显式排序。
+`requestedInOrder` 有 3 项，`supported` 有 2 项，算法走参数的 `keys()`，所以 `export` 在前。两个集合都有 2 项时，算法改走接收者的顺序，用参数的 `has` 逐项判断，`review` 在前。`arrayAsKeys` 也报告 `size: 2`，但它的 `keys()` 被调用后交出的是数组，无法直接调用 `next()`，所以抛错。展示顺序若须固定，可以按业务顺序过滤或给结果显式排序。
+
+同一组 API 还包括 `union` (并)、`difference` (差)、`symmetricDifference` (对称差)，以及判断关系的 `isSubsetOf`、`isSupersetOf`、`isDisjointFrom`。
 
 > [!info] 支持情况（MDN，核对于 2026-11-17）
 > Set 运算方法自 2024 年 6 月起在主流浏览器当前版本中可用（Chrome 122、Firefox 127、Safari 17）。面向更旧的运行时，先按[用一个新 API 之前，怎样确认运行时真的支持？](feature-availability.md)的方法确认。
 
 ## 普通对象作字典
 
-像 `{ id, amount, owner }` 这样字段固定的记录，用普通对象最清楚。拿它当字典时要记住两点。第一，键会先转成字符串或 Symbol：`123` 和 `"123"` 是同一个属性，两个不同的行对象会撞在 `"[object Object]"` 上，无法转成原始值的对象作键会抛 `TypeError`，规则见[读写一个属性时，JavaScript 沿什么规则查找、落在哪里？](objects-properties-and-prototypes.md#属性键只有字符串和%20Symbol)。第二，默认继承 `Object.prototype` 的属性，`"toString" in dictionary` 为 `true`。
-
-不想要继承键时，用 `Object.create(null)` 创建字典，用 `Object.hasOwn` 检查自有属性；它不受对象覆盖 `hasOwnProperty` 或没有原型的影响。去掉原型不改变键转换规则。
-
-遍历顺序也与 `Map` 不同：`Object.keys` 先按数值升序列出数组索引形式的键，再按创建顺序列出其他字符串键，且不列 Symbol 键：
+`{ id, amount, owner }` 这样的固定字段用普通对象即可。用它做字典时，[属性键转换](objects-properties-and-prototypes.md#属性键只有字符串和%20Symbol)会让 `123` 和 `"123"` 撞到同一处；[无原型字典](objects-properties-and-prototypes.md#没有原型的字典与对象形状)能避开继承键，仍沿用同样的键转换。如果键恰好是 `"104"`、`"103"` 这类数字形式的 ID，还要看枚举顺序是否符合业务需求。
 
 ~~~javascript
-const orderedObject = {};
-orderedObject.z = "created first";
-orderedObject["10"] = "index ten";
-orderedObject["2"] = "index two";
-Object.keys(orderedObject); // ["2", "10", "z"]
+const rowsByNumber = { "104": "May report", "103": "April report" };
+Object.keys(rowsByNumber); // ["103", "104"]
 ~~~
 
-所以用对象存 `{ "104": row, "103": row }` 这样以数字形式 ID 为键的字典时，遍历顺序是数值顺序，不是插入顺序。处理结果依赖插入顺序时，用 `Map`。
+两个键都满足[普通对象的数组索引排序规则](objects-properties-and-prototypes.md#列举与复制属性：keys、entries、assign%20与展开)，所以 `103` 在前。处理结果依赖插入顺序时，可用 `Map` 保留先写 `104`、后写 `103` 的顺序。
 
 ## 成本与生命周期也是选择条件
 
@@ -458,7 +459,7 @@ Object.keys(orderedObject); // ["2", "10", "z"]
 > [!info] 版本
 > 本节以 Lodash 4.18.1（2026-04-01 发布）为准，示例在 npm 安装的 4.18.1 上复跑于 2026-11-26。
 
-只按日期排序，原生 `toSorted` 和一个比较函数就够了。若已有 Lodash，且表格要按多个字段分别指定升降序，`_.orderBy` 能让调用方直接给出字段和方向，省去逐个比较与处理平局的代码。使用前仍要核对返回值、判等、空位和构建依赖，尤其是从原生写法迁移时。
+只按日期排序，原生 `toSorted` 和一个比较函数就够了。若已有 Lodash，还要在日期相同时按 ID 降序，可以用 `_.orderBy(records, ["date", "id"], ["asc", "desc"])` 表达这两个顺位。下面先沿用只有一个排序条件的 `records`，便于和上文的 `toSorted` 比较输入与结果。
 
 `_.orderBy` 按指定字段和方向返回新数组，不改输入；`_.sortBy` 同样返回新数组，只按升序。和 `toSorted` 一样，新数组只是行引用的新顺序：
 
@@ -470,6 +471,8 @@ oldest[0] === records[1];            // true：仍共享 April 行对象
 ~~~
 
 报表页的排序方式由 URL 的 `sort` 决定。组件拿到完整数据时才适合本地排序；客户端只拿到分页中的一页时，本地排序只排了这一页，得不到正确的整体顺序。排序状态归谁，见[一份界面状态该由谁持有？](../ui-state/state-ownership-and-composition.md)。
+
+常用方法按上文的几个决策查阅。去重看判等，遍历看空位，变换还要看返回的对象是否与输入共享。
 
 | 方法 | 契约 |
 |---|---|
@@ -487,9 +490,7 @@ oldest[0] === records[1];            // true：仍共享 April 行对象
 
 ## 选好集合之后：副本里到底有什么
 
-本章为案例选定了结构：按 `id` 去重用 `Map`，保留最后一次写入；为行对象记状态用以对象为键的 `Map` 或 `WeakMap`；排序用带比较函数的 `toSorted`，不改原数组。空位在“先检查”的方法里被跳过，在走迭代器的写法里变成 `undefined`。
-
-多处结果都提醒了同一件事：`toSorted`、`orderBy`、`filter` 返回的新数组仍共享原来的行对象。下一章接着问：复制一个对象或数组时，究竟哪些节点是新的、哪些仍然共享？见[复制一个对象到底复制了什么？](copying-and-object-graphs.md)。
+`uniqueById(rows)` 留下的是 `retry` 本身，`toSorted` 也只是重新排列了 `records` 中的行引用。这些结果可以拿来显示，但如果编辑抽屉把其中一行的负责人改掉，列表也可能看到变化。下一章沿对象之间的引用追查 [编辑快照需要复制哪些对象](copying-and-object-graphs.md)。
 
 > [!info]- 来源
 > - 数组方法对缺失索引的处理（`HasProperty` 检查、`find` 系列直接读取）、回调参数、`concat`、`flat`、`toSorted` 等副本方法（“空位”“回调参数”“展平”）：[ECMAScript 2026 §23.1.3 Properties of the Array Prototype Object](https://tc39.es/ecma262/2026/multipage/indexed-collections.html)，含 [§23.1.3.2 concat](https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-array.prototype.concat)、[§23.1.3.13 flat](https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-array.prototype.flat)、[§23.1.3.34 toSorted](https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-array.prototype.tosorted)。

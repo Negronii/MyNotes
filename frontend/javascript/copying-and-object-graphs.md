@@ -1,10 +1,10 @@
 # 复制一个对象到底复制了什么？
 
-本章回答：浅复制、JSON 往返、`structuredClone` 和手写深拷贝各自新建了哪些对象，哪些引用仍与原数据共享，循环、原型、getter 和二进制缓冲区又怎样处理。读者手上有前几章的行数据，以及一份要在编辑前保存的报表快照；读完应能按数据契约选出复制方式，并说清它丢掉或拒绝了什么。
+上一章排序得到一个新数组，里面仍是原来的行对象。若把它交给编辑抽屉，修改 `owner.name` 可能连原列表一起改掉。要做可撤销的编辑，需要知道哪些对象要独立复制，以及原数据里各处指向同一个对象的关系是否要保留。
 
 ## 案例：编辑前先存一份快照
 
-沿用主线一的报表页。用户打开编辑抽屉前，页面要存一份当前报表数据的快照，让编辑过程不影响列表，取消时还能恢复。这份数据是一张 object graph (对象图)：对象是节点，属性引用是边。下面让 May 行 `r-104` 和 April 行 `r-103` 共用同一个负责人对象，页面还用 `focusedOwner` 记着当前查看的负责人，并让根对象的 `self` 指回自己，构成一个循环：
+快照例子取编辑前的一份列表：May 行 `r-104` 用第一次响应的金额 `0`，April 行 `r-103` 的金额另设为 `120`。两条不同的行共用负责人 Ada，页面的 `focusedOwner` 也指向她。把对象看成节点，把属性指向的对象看成连线，就得到 object graph (对象图)。示例再加一条 `self` 引用指回报表根对象，用来检验复制遇到循环时会发生什么。
 
 ~~~javascript
 const sharedOwner = { id: "u-17", name: "Ada" };
@@ -30,18 +30,18 @@ report.self = report;
 
 | 方式 | 新建哪些节点 | 共享引用与循环 | 原型与特殊对象 |
 |---|---|---|---|
-| 浅复制（展开、`slice`、`Object.assign`） | 只有最外层 | 内层全部与原图共享 | 外层是普通对象或数组；`Object.assign` 写入已有目标 |
-| JSON 往返 | 全部（只要能序列化） | 共享被拆成多份；循环抛错 | 只留 JSON 能表示的值，原型丢失 |
-| `structuredClone` | 全部 | 保留共享与循环 | 标准类型按各自规则复制；类原型丢失；函数等抛错 |
+| 浅复制（展开、`slice`、`Object.assign`） | 只处理最外层，可写入已有目标 | 内层仍与原图共享 | 具体写入行为由各 API 决定 |
+| JSON 往返 | 解析出的对象都是新的 | 共享被拆成多份；循环抛错 | 只留 JSON 能表示的值 |
+| `structuredClone` | 为支持克隆的对象建立副本 | 保留图内共享与循环 | 标准类型按各自规则处理；部分底层资源还能共享或转移 |
 | 手写深拷贝 | 由契约决定 | 用记忆表可以保留 | 由契约决定 |
 
-不存在脱离数据契约的“通用深拷贝”。下面逐行展开。
+本例需要隔离原图，同时保留副本内的共享和循环。先看排序时那种浅复制在哪一步失效。
 
 ## 浅复制只新建最外层
 
 浅复制新建最外层的数组或对象，里面装的仍是原来的引用。这是上一章那几个结果的共同原因：`toSorted`、`filter` 返回的新数组里，行对象仍和原数组共享。
 
-数组的浅复制方法对空位处理不同。用前两章的 `rows = [first, , retry]` 对比：
+先拿集合章两次响应组成的 `rows = [first, , retry]` 对比索引 `1`。它有便于观察的空位；本章的编辑列表 `report.rows` 则包含两条不同的行。
 
 | 写法 | 新数组的索引 1 | 现存记录及其 `owner` |
 |---|---|---|
@@ -76,7 +76,7 @@ const concatOnly = { 0: "x", length: 1, [Symbol.isConcatSpreadable]: true };
 
 ## JSON 往返：只保留 JSON 能表示的部分
 
-`JSON.parse(JSON.stringify(value))` 先把值写成 JSON 文本，再解析出新值。文本不记录对象身份：两个属性指向同一对象时，文本里写出两份内容，解析后变成两个对象；循环结构根本无法表示，`stringify` 直接抛 `TypeError`。
+`JSON.parse(JSON.stringify(value))` 先把值写成 JSON 文本，再解析出新值。报表快照有循环，一序列化就会在 `self` 处失败。先用一个只保留两条共享引用的小对象观察另一个问题：文本只会写出两份 Ada 的字段，解析后便会创建两次对象。
 
 ~~~javascript
 const jsonShared = { id: "u-17", name: "Ada" };
@@ -90,7 +90,7 @@ JSON.stringify({ notFinite: Infinity }); // '{"notFinite":null}'
 
 在没有自定义 `toJSON` 或 `replacer` 时，各类值的去向是：
 
-- **`Date`**：经 `Date.prototype.toJSON()` 变成 ISO 时间字符串，解析回来仍是字符串，不是 `Date`。
+- **`Date`**：有效日期经 `Date.prototype.toJSON()` 变成 ISO 时间字符串，解析回来仍是字符串。
 - **`Map`、`Set`**：条目存在内部槽里，不是自有可枚举属性，所以（没有额外自有可枚举属性时）变成 `{}`。
 - **对象属性**：值为 `undefined`、函数或 `Symbol` 的属性被省略；Symbol 键属性不参与。
 - **数组元素**：按 `length` 逐个索引读取；值为 `undefined`、函数或 `Symbol` 的元素，以及原型链上也没有值的空位，都变成 `null`。原型链若为空位提供了值，写出的就是那个值。
@@ -123,7 +123,9 @@ stringifyErrorName(report);         // "TypeError"：report.self 构成循环
 
 只需要传输契约内的 JSON 值时，可以沿用上一节的序列化往返。但报表的 `self` 会让它抛错，即使先删掉 `self`，原本共用的负责人也会变成多个独立对象。编辑快照需要新对象，同时保留这三处引用连着同一个人。结构化克隆把图内关系一并复制，代价是按宿主的可克隆类型处理，类的原型方法等需要另行恢复。
 
-`structuredClone(value)` 是宿主 API：WHATWG HTML 标准规定它执行 structured clone (结构化克隆)，ECMAScript 本身不提供这个全局函数，Node.js 等运行时也实现了它。算法先把输入序列化成与 realm (执行环境，每个 realm 有自己一套全局对象和内建对象)无关的记录，再在调用方所在的 realm 中反序列化。序列化过程维护一张记忆表：第一次遇到某个对象时登记它，再次遇到同一对象时直接复用登记项。因此循环引用回指克隆出的对象，原本指向同一子对象的多处引用，在副本里也仍指向同一个克隆对象。
+structured clone (结构化克隆)靠一张记忆表保留图里的引用关系。序列化一个对象时，先登记它，再处理它指向的对象。追到 `rows[0].owner` 时登记 `sharedOwner`，再看到 `rows[1].owner` 和 `focusedOwner` 时，都复用那一项。读到 `self` 时，根对象已经登记过，因而可以直接引用它的登记项。
+
+`structuredClone(value)` 是宿主提供的入口，在浏览器中按 WHATWG HTML 标准执行，Node.js 也实现了它。中间记录与 realm (执行域)无关，反序列化时才在相应的 realm 中创建新对象。对报表来说，三条负责人引用都落到同一个新节点，`self` 则回到新根。
 
 把案例的 `report` 交给它：
 
@@ -138,7 +140,7 @@ snapshot.rows[0].owner !== sharedOwner;             // true：与原图分离
 
 ![输入报表对象图与 structuredClone 输出对象图：self 回到副本根，三条 owner 引用仍指向共享的 owner 副本](resources/copying-object-graph-structured-clone.svg)
 
-*图：上半是输入的 5 个对象，实线箭头是属性引用，虚线框是 `rows` 数组；下半是克隆结果。相同编号表示对应位置，带撇号表示新身份：5 个对象都是新的，`self` 回到新根 #1′，三条 `owner`/`focusedOwner` 引用都指向同一个 #5′。*
+*编号用来对照克隆前后的对象，撇号表示新的身份。从下半部分沿 `self` 回到 `#1′`，再沿两条 `owner` 和一条 `focusedOwner` 到 `#5′`。五个节点都已替换为副本，这四条引用的连接关系一致。*
 
 克隆不是绕过代码直接复制对象内部。对普通对象和数组，它只读取自有、可枚举的字符串键：getter 会被执行，读到的值在副本中成为普通数据属性；Symbol 键和不可枚举属性被跳过。
 
@@ -170,7 +172,7 @@ propertyCopy[metadataKey];  // undefined
 不可枚举的 `internal` 虽然是函数，却因为被跳过而没有导致报错。其他类型按各自的规则处理：
 
 - **有序列化步骤的标准对象**：`Date`、`RegExp`、`Map`、`Set`、`ArrayBuffer`、typed array (类型化数组)、`Error` 等，内部槽里的数据按类型复制；额外挂在对象上的属性不一定参与，例如 `Map` 的条目会复制，自己加的 `note` 属性不会。平台对象能否克隆，取决于该接口是否定义了序列化步骤。
-- **用户自定义类的实例**：当作普通对象处理，自有可枚举数据会复制，但类原型、原型方法和访问器都不随之复制。
+- **用户自定义类的实例**：自有可枚举字符串键上的值按普通对象处理。类原型上的方法与访问器不会进入结果，自有的可枚举 getter 仍会在读取时执行。
 - **拒绝的值**：函数、`WeakMap`、`Symbol` 值、`Proxy` 和普通 DOM `Node` 不能序列化；对象图中任何待复制的位置出现它们，调用就抛 `DataCloneError`。
 - **`BigInt`**：与 JSON 不同，可以克隆。
 
@@ -209,7 +211,7 @@ cloneErrorName({ format: () => "r-104" });   // "DataCloneError"：嵌套的函�
 
 ## 转移与共享：transfer 和 SharedArrayBuffer
 
-若页面自己还要读原缓冲区，普通复制可以让发送方和接收方各留一份字节。仅把缓冲区交给 Worker 接着处理时，原页不再使用它，复制还会为整块数据付一份空间。此时可用 `transfer` (转移)交出所有权。以 `ArrayBuffer` 为例，结果接管原字节，原对象变成 detached (已分离)状态，长度归零，不能再读写内容。需要独立快照时继续用复制。
+报表行的副本改变的是对象引用。若页面改用二进制数据，把一块缓冲区交给 Worker 时，还要决定新对象看到的是哪份字节。两边各需保留一份数据时用普通 `ArrayBuffer` 复制；只有 Worker 接着用时，可以用 transfer (转移)把字节交出去，省下一份复制的空间。原缓冲区随即进入 detached (已分离)状态，`byteLength` 变为 `0`。
 
 ~~~javascript
 const buffer = new ArrayBuffer(8);
@@ -237,13 +239,13 @@ copiedByte[0];               // 7：共享缓冲区继续变化
 independentByte[0];          // 42：复制出的快照不随之变化
 ~~~
 
-若其他线程在复制期间仍在写，复制结果不保证对应同一时刻，读写双方要另行协调。`TypedArray.prototype.set()` 在两端元素类型相同时按字节复制，不同时（但同为 Number 类或同为 BigInt 类）逐元素读取并转换，两种都不提供跨元素的一致快照；Number 类与 BigInt 类数组互相复制会抛 `TypeError`。
+两个 `Uint8Array` 都是看缓冲区字节的视图，`independentByte.set(sourceByte)` 才把值写入另一块缓冲区。其他线程若在复制期间仍然修改原字节，要由读写双方协调，才能保证多字节快照对应同一时刻。`TypedArray.prototype.set()` 在两端元素类型相同时按字节复制，同为 Number 类或同为 BigInt 类但类型不同时逐元素转换。Number 类与 BigInt 类之间复制会抛 `TypeError`。
 
 ## 手写深拷贝：先写类型范围
 
-JSON 会丢掉共享关系和多种类型，`structuredClone` 会丢掉原型并拒绝函数。只有当应用处理一小组稳定的类型、又确实需要自定义规则时，才值得维护手写复制器。写之前先定契约。下面的实现支持：同一 realm 中的基础 `Date`、`RegExp`、`Map`、`Set`、数组，以及原型为当前 realm 的 `Object.prototype` 或 `null` 的普通对象；普通对象分支遇到其他原型就抛 `TypeError`。
+本章的报表快照可以直接用 `structuredClone`。如果有另一份配置还保存了回调，而且复制后要继续调用同一个函数，就需要另定规则。下面的教学模型新建数据对象，原样保留函数和原始值。容器限于同一 realm 的基础 `Date`、`RegExp`、`Map`、`Set`、数组和普通对象，普通对象可以没有原型。
 
-它的核心是记忆表 `seen`，一次复制共用一个 `WeakMap`（键是输入对象，弱引用不延长它们的寿命，见[对象什么时候能被回收，弱引用能帮什么、不能帮什么？](memory-reachability-and-weak-references.md)）。每个对象在递归处理子项之前，先登记“输入对象 → 副本”；再次遇到同一对象时直接返回登记的副本。所以循环不会无限递归，图内共享关系也得以保留，作用与结构化克隆的记忆表相同。原始值直接返回；函数和 `Symbol` 值也原样返回，结果中的函数与输入共享同一身份。
+一次复制共用同一张 `seen` 表。与上面同样，先登记“输入对象 → 副本”，再递归访问它的子项。这样访问 `self` 时能返回已经登记的根对象。代码使用 [WeakMap](memory-reachability-and-weak-references.md#WeakMap：按对象身份附加数据，但不拥有键) 按对象身份记住这些对应关系。
 
 > [!example]- 有限范围的递归复制器
 >
@@ -310,7 +312,7 @@ const cyclicMapCopy = deepCopy(cyclicMap);
 cyclicMapCopy.get(cyclicMapCopy) === cyclicMapCopy; // true：键和值都回指副本
 ~~~
 
-普通对象和数组部分只复制自有、可枚举的字符串键。数组先按原 `length` 新建，所以原型链也没有值的空位会保留；数组上的可枚举扩展属性也会复制。Symbol 键、不可枚举属性被忽略；getter 在读取 `value[key]` 时执行，结果写成可写、可枚举、可配置的数据属性。
+普通对象和数组只复制自有、可枚举的字符串键，读到的 getter 结果成为普通数据属性。数组先按原 `length` 新建，然后只填已有的自有索引，因而保留空位。数组上可枚举的自有扩展属性也会带过去，比如下面的 `note`。
 
 ~~~javascript
 const trailingHoles = deepCopy([1, , ,]);
@@ -328,7 +330,7 @@ deepCopy(new ReportRow());                                       // TypeError
 下面这些是调用方必须满足的输入契约，代码不会全部检查：
 
 - 不传 `Proxy`、跨 realm 对象、未知宿主对象，或覆写了这段代码会读取的内建方法、属性和迭代器的实例。
-- 分支顺序会让 `Date`、`RegExp`、`Map`、`Set` 的子类降为对应基础类型；数组子类和跨 realm 数组进入数组分支，成为当前 realm 的普通数组。
+- 传入内建类型的子类时，代码按对应基础类型创建副本，上面的 `CustomMap` 和 `CustomArray` 就是如此。即使 `Array.isArray` 能识别跨 realm 的数组，跨 realm 输入也超出这份契约。
 - `Date`、`RegExp`、`Map`、`Set` 上的自有扩展属性被忽略；`RegExp` 的 `lastIndex` 原值赋给副本，要求它是普通的数字位置。
 - 递归要求对象图深度受控；执行中调用的 getter 或迭代器抛出的错误会向外传播。
 
@@ -339,7 +341,7 @@ deepCopy(new ReportRow());                                       // TypeError
 > [!info] 版本
 > 本节以 Lodash 4.18.1 为准，示例在 npm 安装的 4.18.1 上复跑于 2026-11-26。
 
-更新少数已知字段时，可以显式复制改动路径，保留其他字段。只浅合并 `owner` 却会用补丁的整个对象替换原值，例如只写 `reviewed` 就丢掉 `team`。当确实需要递归合并普通对象时，`_.merge(target, ...sources)` 代写遍历，但直接修改第一个参数并返回它。数组按索引逐项合并，已有目标字段不会被来源的 `undefined` 覆盖。先看这次补丁怎样进入缓存：
+复制快照之外，页面还可能收到局部补丁。下面单独取缓存 `cached.reports` 来演示：给 May 行的 `owner` 加 `reviewed`，同时保留 `team`。只浅合并 `owner` 会用补丁里的整个对象换掉原值，少数已知字段可以显式复制改动路径。要递归合并时，`_.merge` 会修改并返回第一个参数，数组按索引合并，来源的 `undefined` 不覆盖已有值。先观察补丁究竟改到了谁。
 
 ~~~javascript
 const cached = {
@@ -356,7 +358,7 @@ cached.reports[0].owner.reviewed; // true
 cached.reports.length;            // 2：patch 的第 0 项合进了原第 0 项
 ~~~
 
-把这个被改过的同一引用再交给 React 的 state setter，React 用 `Object.is` 比较新旧值，可能认为没有变化而跳过渲染，见[React 怎样把一次用户操作变成界面更新？](../ui-state/react-update-model.md)。`cached` 若还被请求缓存、其他组件或测试共享，它们也会一起看到被改的值。要建立新值，就把新对象作为目标：
+请求缓存、组件和测试若共同持有 `cached`，都会看到这次修改。同一引用交回 React 时，还会遇到[状态的相等判断](../ui-state/react-update-model.md)。要建立独立的新值，可以把空对象作为合并目标。
 
 ~~~javascript
 const next = _.merge({}, cached, { reports: [{ owner: { reviewed: false } }] });
@@ -393,9 +395,7 @@ Array.isArray(draft.rows); // true
 
 ## 复制之后：从数据转向函数
 
-本章给案例的快照选了 `structuredClone`：报表数据只含普通对象、数组和原始值，它能新建全部 5 个节点，同时保留三处共享的 `owner` 和 `self` 循环。浅复制只新建最外层；JSON 往返拆散共享、拒绝循环；手写复制器只在类型范围写清后才可靠；`_.merge`、`_.set` 原地修改目标，按索引合并还会让补丁随排序落到不同的行上。
-
-到这里，主线三的“值与对象”一组讲完了：值怎样比较，属性怎样查找，集合怎样选，复制复制了什么。下一组转向函数与异步，先问：函数里用到的变量和 `this` 从哪里来？见[函数里的变量和 this 从哪来？](scope-closures-and-this.md)。
+给编辑抽屉的 `snapshot` 有五个新对象，修改副本的负责人会影响副本内的两条行和焦点状态，原列表仍沿着自己的引用读取。现在把一条行记录交给前面的 `service.onReport`：它能收到行参数，却还会用到工厂留下的计数、标签和调用时的服务实例。接下来看[这些变量和 `this` 分别从哪来](scope-closures-and-this.md)。
 
 > [!info]- 来源
 > - 数组浅复制、`concat` 与 `Symbol.isConcatSpreadable`、展开走迭代器（“浅复制只新建最外层”）：[ECMAScript 2026 §23.1.3.2 Array.prototype.concat](https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-array.prototype.concat)、[§23.1.3.38 Array.prototype.values](https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-array.prototype.values)、[§23.1.2.1 Array.from](https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-array.from)；对象展开与 `Object.assign`：[§20.1.2.1 Object.assign](https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-object.assign)。

@@ -1,56 +1,29 @@
 # 多条 CSS 声明冲突时谁赢，没有声明时值又从哪来？
 
-同一个元素的同一个属性，常有好几条 CSS 声明同时适用：浏览器默认样式、组件库、业务样式、工具类，可能还有内联样式。另一些属性则一条声明都没有。本章回答浏览器怎样为每个元素的每个属性定出一个值：哪些声明有资格参与比较，cascade (层叠，也称级联) 按什么顺序选出胜者，没有胜者时值从哪里来。
+April 行的 `td.pending` 显示 `Pending`。假设样式表给所有单元格写了 `td { color: #222; }`，又给待对账的单元格写了 `td.pending { color: #8a3b00; }`，两条都匹配这一个格子的 `color`。它的 `font-family` 可能一条都没有写。浏览器要为每个属性分别回答这两个问题：有多条声明时听谁的，没有声明时用什么值。
 
-本章沿用主线一的报表页，并接着前两章已经写好的骨架、表格和表单。下图是浏览器为一个元素的一个属性求值的全过程：先过滤出有资格的声明；层叠逐步比较，选出 cascaded value (层叠值)；没有声明时取默认值；胜出的值若是 `inherit`、`revert` 等 CSS-wide keyword (CSS 全局关键字)，再按关键字求值。
+先筛出适用的声明，再用 cascade (层叠) 选出 cascaded value (层叠值)。胜出值还可能要求另取来源，例如 CSS-wide keyword (CSS 全局关键字) `inherit` 要求取父元素的值。下图只跟踪一个元素的一个属性，便于区分筛选、选胜者和最终取值。
 
 ```mermaid
 flowchart TD
-    S["该元素某个属性的<br/>全部声明"] --> F["匹配与过滤<br/>丢弃不适用、语法无效的声明<br/>含 var() 的值暂视为有效"]
-    F --> Q{"还剩声明吗？"}
-    Q -- 有 --> cascade
-    subgraph cascade ["层叠：按编号比较，某一步分出高下就停，持平才看下一步"]
-        direction TB
-        subgraph r1 [" "]
-            direction LR
-            C1["1 来源与重要性"] -- 持平 --> C2["2 封装上下文"]
-            C2 -- 持平 --> C3["3 style 属性"]
-        end
-        subgraph r2 [" "]
-            direction LR
-            C4["4 层叠层"] -- 持平 --> C5["5 选择器权重"]
-        end
-        subgraph r3 [" "]
-            direction LR
-            C55["作用域接近度<br/>（Level 6）"] -- 持平 --> C6["6 声明顺序"]
-        end
-        r1 -- 3 仍持平 --> r2
-        r2 -- 5 仍持平 --> r3
-    end
-    cascade -- 胜出声明 --> W["层叠值"]
-    Q -- 没有 --> D["默认值<br/>继承属性：父元素的计算值<br/>非继承属性：初始值"]
-    W --> K{"是 CSS<br/>全局关键字？"}
-    K -- 是 --> KV["按关键字求值<br/>inherit、initial、unset<br/>取继承值或初始值<br/>revert、revert-layer<br/>回滚到更低的声明"]
-    K -- 否 --> CV
-    KV --> CV["计算值<br/>var() 在此替换<br/>替换后无效按 unset"]
-    D --> CV
-    CV --> U["width: auto 等值<br/>到布局阶段才变成<br/>used value"]
-    style r1 fill:none,stroke:none
-    style r2 fill:none,stroke:none
-    style r3 fill:none,stroke:none
+    S["一个元素的一个属性"] --> F["过滤不适用的声明"]
+    F --> Q{"还有候选声明吗？"}
+    Q -- 有 --> W["按层叠优先级选出一个值"]
+    Q -- 无 --> D["按属性取继承值或初始值"]
+    W --> V["处理全局关键字<br/>替换 var()"]
+    D --> C["得到计算值"]
+    V --> C
 ```
 
-图末得到的 computed value (计算值) 还不是最终几何；`width: auto` 这类值要到布局阶段才变成 used value (使用值)，见[DOM 改动后浏览器重做了什么？](../browser/rendering-pipeline-and-forced-layout.md)。
+图末的 computed value (计算值) 是布局的输入。比如 `width` 的计算值可以是 `auto`。对普通的块盒，要等到知道父级提供了多宽的空间，布局才能求出以像素表示的 used value (使用值)。
 
 ## 选择器决定声明落到哪个元素上
 
-层叠只在“已经匹配到该元素”的声明之间比较，所以先要弄清一条规则选中了谁。最容易算错的是结构伪类和伪元素。
+例如 `td.pending` 只匹配有 `pending` 类的单元格，其他格子的 `color` 根本不用跟它比。碰到按位置匹配的规则，还需要先弄清浏览器在数哪些元素。
 
 ### 结构伪类怎样计数
 
-报表页的表格只有两行，看不出计数差别，这里换一个独立的小表：`tbody` 里有一行组标题，加上数据 A、B、C 三行。
-
-数据行连续时，`:nth-child(even)` 就能交替着色。中途插入一行组标题，后面的数据行就会错一位。加上 `of .data-row`，仍按兄弟顺序着色，但只给带这个类的数据行计数。
+普通数据行连续时，`:nth-child(even)` 按行位置交替着色。为了看清“元素位置”和“第几条数据”的差别，另用一个小表，在 A、B、C 三行数据之前插一行组标题。第一条规则仍数所有兄弟元素。第二条用 `of .data-row` 缩小计数范围，先用字重标出它选中的行。
 
 ~~~html
 <table>
@@ -88,48 +61,30 @@ tbody > tr:nth-child(even of .data-row) { font-weight: 600; }
 
 ### 伪元素生成 DOM 之外的盒子
 
-选择器还能选中伪元素。`::before`、`::after` 在元素实际内容的前、后各生成一个盒子，条件是 `content` 的计算值不是 `none`，而且盒子的生成没有被 `display: none` 等方式抑制。它们不是 DOM 节点，脚本查不到，也不会在 `<img>` 等被替换元素上生成。
+若只想在待对账文字外加一对装饰括号，可以让 CSS 生成盒子，保留单元格原来的文字。`::before`、`::after` 分别在元素内容前和后生成盒子，条件是 `content` 的计算值有内容、盒子也允许显示。它们属于盒树，脚本无法像查询 DOM 节点一样查询它们。`img` 这一类由外部对象提供内容的 replaced element (替换元素) 不生成这两个伪元素。
 
 ~~~html
-<span class="status">Open</span>
+<td class="pending">Pending</td>
 ~~~
 
 ~~~css
-.status::before { content: "［"; }
-.status::after { content: "］"; }
+td.pending::before { content: "［"; }
+td.pending::after { content: "］"; }
 ~~~
 
-这里的括号只是装饰，去掉样式后 `Open` 仍在文档里。有意义的状态、说明和功能不要只放在生成内容里：用户关闭或替换样式后，这些内容可能消失，也不一定能像正文一样被选中复制。WAI 曾把非装饰性生成文字列为失败技术 F87，这条现已标为过时，当前浏览器和辅助技术大多能读出生成文字；所以问题不在“读屏读不到”，而在它不属于文档内容。报表页的对账状态因此写成单元格里的实际文字。
+去掉样式，装饰括号会消失，`Pending` 仍留在文档里。有意义的状态、提示和操作入口应当留在 HTML 中。浏览器和辅助技术可能读出生成文字，WAI 已把早期的失败技术 F87 标为过时。生成内容仍会随样式更换而消失，也未必能像正文一样被选中复制。
 
-clearfix 也是 `::after` 的常见用法：生成一个空的辅助盒，用 `clear: both` 让父容器的高度包住浮动。它和 `display: flow-root` 的取舍见[盒子的尺寸怎样计算，块和浮动怎样在流里排开？](./box-model-and-normal-flow.md)。
+旧代码也用 `::after` 生成无文字的辅助盒，例如[用 clearfix 包住浮动徽标](./box-model-and-normal-flow.md#父级为什么包不住浮动的徽标)。
 
 ## 过滤：哪些声明有资格参与比较
 
 一条声明要进入层叠比较，需同时满足：所在样式表适用于当前文档（例如 `media` 条件成立）；外层的 `@media`、`@supports` 等条件规则为真；选择器匹配目标元素；属性名和值在解析阶段语法有效。不满足的直接丢弃，就像从没写过。
 
-含 `var()` 的值是例外。解析时浏览器还不知道替换结果，只能假定它有效，让它参与层叠；到计算值阶段替换完才可能发现不合法。两种无效的后果不同：
-
-~~~css
-.parse-invalid {
-  background-color: red;
-  background-color: 20px;
-}
-
-.var-invalid {
-  background-color: red;
-  --surface: 20px;
-  background-color: var(--surface);
-}
-~~~
-
-- `.parse-invalid`：`20px` 不是颜色，解析时就被丢弃，等于只写了 `red`，背景是红色。
-- `.var-invalid`：`var(--surface)` 解析时合法，于是赢得层叠，压过了 `red`。计算值阶段替换成 `20px` 才发现无效，这时该属性按 `unset` 处理。`background-color` 不继承，所以结果是初始值 `transparent`，而不是退回已经落选的红色。若出问题的是继承属性，结果就是父元素的值。
-
-所以对含 `var()` 的声明，“先写一条兜底值”不起作用。`var(--surface, white)` 的第二个参数也帮不上忙：它只在变量未定义时使用，挡不住“定义了但类型不对”的值。
+例如 `background-color: 20px` 会在解析时被丢弃。写成 `background-color: var(--surface)` 时，浏览器先保留声明，等求计算值才知道变量替换后的内容。两种写法失效时的不同结果见[变量替换失败时取哪个值](#变量替换失败时取哪个值)。下节先看通过过滤的声明怎样比较。
 
 ## 层叠按六步比较
 
-剩下的有效声明按开头流程图中层叠框里的顺序比较，每一步只比较同一元素的同一属性。各步的规则如下：
+每次只比较同一个元素的同一个属性。对开头的 `color`，假设两条规则都来自同一份作者样式表、都未分层，前四步就会持平，第五步才轮到比较 `td` 和 `td.pending` 的权重。遇到多条候选时，每步保留这一项最优的声明。剩下一条就定出胜者，有几条并列才继续比。
 
 1. **来源与重要性。** 声明来自三个来源：user agent (用户代理，即浏览器默认样式)、用户（读者自己配置的样式）、作者（网页开发者）。加上 `!important` 和动画、过渡，优先级从高到低是：
 
@@ -144,9 +99,9 @@ clearfix 也是 `::after` 的常见用法：生成一个空的辅助盒，用 `c
    | 7 | 用户普通声明 |
    | 8 | 用户代理普通声明 |
 
-   注意 `!important` 把顺序倒了过来：普通声明里作者最强，重要声明里用户代理和用户最强，这保证了用户为可读性设置的重要样式不会被网页覆盖。HTML 的 `bgcolor` 这类非 CSS 表现提示会被翻译成 CSS 规则，进入用户代理来源，或进入一个介于用户普通声明和作者普通声明之间的专用来源。`!important` 能解燃眉之急，但之后要覆盖它只能再写 `!important`，维护会越来越难。
-2. **封装上下文。** 比较 Shadow DOM (影子 DOM) 内外的规则时，普通声明外层胜，重要声明内层胜。组件内部的普通样式因此只是默认值，外部可以覆盖；组件用 `!important` 声明的要求，外部无法覆盖。
-3. **元素附加样式。** 来源、上下文和重要性都相同时，写在元素 `style` 属性里的声明胜过选择器匹配到的规则。它不能越过第 1 步：作者样式表里的 `!important` 仍然胜过普通的内联样式。
+   把普通和重要的三组来源分开看：普通组里作者优先，重要组里用户代理、用户优先。例如用户为可读性设置的重要样式优先于网页作者的重要样式。作者自己用 `!important` 临时盖过普通声明后，同来源的普通声明便无法盖回去。HTML `bgcolor` 这类非 CSS 表现提示也会被翻译成 CSS 规则，进入用户代理来源，或进入用户普通声明和作者普通声明之间的专用来源。
+2. **封装上下文。** Shadow DOM (影子 DOM) 把组件内部的树和页面外部的树隔开。如果内外声明都适用于同一元素，例如组件的宿主元素，来源和重要性又相同，普通声明优先选外层，重要声明优先选内层。
+3. **元素附加样式。** 前两步持平后，元素的 `style` 属性优先于样式表里用选择器匹配的规则。作者样式表里的 `!important` 在第 1 步就胜过普通的 `style` 属性声明。`<style>` 是样式表，见[内联关键 CSS](#内联关键%20CSS%20是加载取舍，不是层叠技巧)。
 4. **cascade layer (层叠层)。** 同一来源和上下文内，按层的顺序比较，见下文 [@layer](#用%20@layer%20让层序代替权重竞赛)。
 5. **specificity (选择器权重)。** 见下一节。
 6. **声明顺序。** 前面都持平时，后出现的胜出。同一文件中后写的胜；`@import` 引入的样式表按导入语句所在的位置参与排序；多个 `<link>` 样式表按链接顺序视为首尾相接。
@@ -157,10 +112,10 @@ CSS Cascading Level 6 在第 5、6 步之间又加了一步：作用域接近度
 
 选择器权重写成三列 `(ID, 类/属性/伪类, 元素/伪元素)`，从左往右比：前一列分出高下，后一列再多也不能抵消。通配符 `*` 和组合符 `>`、`+`、`~`、空格不增加权重。
 
-看报表页上一个显示对账状态的段落。两条作者普通声明设置同一个 `color`，前四步都持平：
+开头两条 `color` 规则中，`td` 的权重是 `(0, 0, 1)`，`td.pending` 多一个类，权重是 `(0, 1, 1)`，所以同层时 April 的 `Pending` 显示棕色。再单独比较一个 ID 与多个类，把测试标记写到同一个状态单元格上。
 
 ~~~html
-<p id="sync-status" class="report status pending">Pending</p>
+<td id="sync-status" class="report status pending">Pending</td>
 ~~~
 
 ~~~css
@@ -181,13 +136,15 @@ CSS Cascading Level 6 在第 5、6 步之间又加了一步：作用域接近度
 
 ## 用 @layer 让层序代替权重竞赛
 
-自己维护的一组低权重选择器，可以靠声明顺序调好优先级。如果第三方组件用 ID 写了颜色，后加载一个普通工具类还是盖不住。提高工具类的权重，又会把它留给下一条更重的覆盖规则。cascade layer 把 reset、组件和工具类的优先级定在层之间，层内仍按选择器权重和声明顺序比较。迁移时要把应受控制的样式都放入层，尤其要检查未分层声明和 `!important`。
+自己维护的一组低权重选择器，可以靠声明顺序调好优先级。第三方组件若用 ID 写颜色，后加载一个普通工具类仍盖不住。继续增加选择器权重，下一次覆盖会更难。cascade layer 能先定好重置、组件、工具三类样式谁优先，只有同层才继续比权重。迁移时要检查剩下的未分层声明和 `!important`。
 
 层的比较规则：
 
 - 层按首次声明的顺序排列。普通声明中，**越靠后的层越强**；未放进任何层的声明视为最后一层，比所有显式层都强。
 - 重要声明中层序反转：**越靠前的层越强**，显式层的 `!important` 胜过未分层的 `!important`。
 - 层只在同一来源、同一封装上下文内排序，不能越过第 1、2 步。
+
+下面四段文字各自只用于测一个结果。先看第一段，比较组件层的 ID 和工具层的 `.text-muted`。后三段复用同一张层序表，留到下节看回滚。
 
 ~~~css
 @layer reset, components, utilities;
@@ -216,25 +173,25 @@ CSS Cascading Level 6 在第 5、6 步之间又加了一步：作用域接近度
 <p class="revert-important">没有更低的作者声明时退回前一来源</p>
 ~~~
 
-第一段同时匹配 `components` 层的 ID 选择器 `(1, 0, 0)` 和 `utilities` 层的单类选择器 `(0, 1, 0)`。两者都是普通声明，`utilities` 层靠后，所以灰色胜出，权重在这一步之前就不参与了。
+第一段同时匹配 `components` 层的 ID 选择器 `(1, 0, 0)` 和 `utilities` 层的单类选择器 `(0, 1, 0)`。两者都是普通声明，`utilities` 层靠后，第 4 步就选出灰色，第 5 步无须再比较。
 
 ### revert-layer 回滚到哪里
 
-工具层若只是有意改用某个固定颜色，直接声明即可。若一个变体希望关闭工具层的颜色覆盖、恢复组件当前颜色，照抄具体色值会在组件主题更新后变旧。后三段演示 `revert-layer`，它让浏览器重新计算这个属性，仿佛**当前层的声明，以及优先级排序中位于当前层“普通级位置”和“重要级位置”之间的所有声明**都不存在。
+工具层想指定一个新颜色，直接写颜色值即可。若希望某个变体恢复组件当前的颜色，照抄组件色值会在主题更新后变旧。在样式表中，胜出的 `revert-layer` 让浏览器为这个元素重新取值：在优先级表上，把当前层的重要声明位置和普通声明位置都圈进去，连同两者之间的匹配声明一起跳过。
 
-下图把第 1 步的来源与重要性和第 4 步的层序合成一条完整的梯子，标出本例每条 `color` 声明所在的位置，再用括号画出后三段的 `revert-layer` 各自略去哪一段区间、露出哪个值：
+读图时先确认这段文字匹配哪些规则，再从上往下找优先级最高的 `color`。如果它的值是 `revert-layer`，右侧括号就是要跳过的范围。从括号下方继续找仍然匹配的第一条。写着其他类名的颜色是别的段落的候选值。
 
 ![层叠优先级梯子：过渡、用户代理与用户的重要声明、作者重要声明的四层、动画、作者普通声明的四层、用户与用户代理普通声明；两个括号分别标出 .revert-normal 与 .revert-important 略去的区间，以及露出的棕色、绿色和浏览器默认颜色](resources/cascade-layer-ladder-revert-layer.svg)
 
-- **第二段**：区间从 `utilities` 普通一直延伸到 `utilities !important`，但能匹配这一段的只有 `utilities` 层自己的声明，所以结果就是下一层 `components` 的棕色。
-- **第三段**：区间里包括压过别人的 `utilities` 重要灰色；`reset` 层的普通绿色在区间之外，于是绿色胜出。
-- **第四段**：区间相同，但没有 `.has-reset`，作者来源里已经没有可用的声明，于是退回前一来源：先看用户样式，没有用户样式就露出浏览器默认颜色。
+- **第二段**由 `utilities` 的普通 `revert-layer` 胜出。跳过该层的区间后，下一个匹配的是 `components` 的普通棕色。
+- **第三段**由 `components` 的重要 `revert-layer` 胜出，因为重要组内 `components` 排在 `utilities` 前。跳过的区间包含 `utilities` 的重要灰色，留下更低处 `reset` 的普通绿色。
+- **第四段**同样从 `components` 回滚，但少了 `.has-reset`，也就少了最后一条作者颜色声明。继续查用户样式和浏览器样式，然后按属性取默认值。图里的默认颜色对应示例没有再从上层元素指定颜色的情况。
 
 ## @scope 让更近的作用域胜出
 
-可以把作用范围写进每条后代选择器，例如 `#report-42 .status`。单个容器这样写很清楚。再为里面的 `.status-group` 写一条规则时，外层的 ID 会把权重抬高，里面的状态即使离得更近也未必能覆盖。若希望范围与权重分别控制，可以把外层限定移到作用域根，里面继续写原来的目标选择器。要靠“谁更近”决定颜色，两条规则仍须先在层和权重上持平。
+可以用 `#report-42 .status` 把样式限定在报表里。但为报表内层写 `.status-group .status` 时，祖先虽离得近，外层选择器里的 ID 仍有更高权重。要让两条规则的权重都只取决于 `.status`，可以用 `@scope` 单独指定从哪一个祖先开始适用。
 
-`@scope (根选择器) { … }` 把内部规则限定在根元素的子树里。CSS Cascading Level 6 为它在层叠里加了一步 scope proximity (作用域接近度)，位置在选择器权重之后、声明顺序之前：权重持平时，作用域根到目标元素之间隔的代数或兄弟数（跳数）少的规则胜出；没有作用域根的规则视为隔了无限跳。
+`@scope (根选择器) { … }` 以匹配根选择器的元素为范围起点。CSS Cascading Level 6 在权重之后、声明顺序之前比较 scope proximity (作用域接近度)。前面各步持平时，离目标更近的根胜出。在下面这种普通的嵌套结构里，从目标每向上走一层父元素就记一跳，无作用域的规则算无限跳。
 
 `@scope` 括号里的根选择器不计入内部规则的权重。下面三条规则的权重都是 `(0, 1, 0)`：
 
@@ -254,11 +211,11 @@ CSS Cascading Level 6 在第 5、6 步之间又加了一步：作用域接近度
 
 ## 没有胜出声明时：继承与初始值
 
-一个属性在层叠后没有任何胜出声明，就按属性定义取默认值：**继承属性取父元素的计算值，非继承属性取初始值。** 继承只传值，不传权重：父元素的选择器再强，也不会帮继承来的值压过子元素自己的任何声明。
+给整个报表设字体时，为每一处状态文字都重复写 `font-family` 会让改主题更费力。属性可以定义为默认继承，省掉这些重复。一个属性没有胜出声明时，继承属性取父元素的计算值，非继承属性取规范定义的初始值。根元素没有父元素，继承取初始值。应用在父元素上的选择器权重也留在父元素上，子元素自己的声明优先于继承。
 
 ~~~html
 <article id="report">
-  <span class="status">Open</span>
+  <span class="status">Pending</span>
 </article>
 ~~~
 
@@ -279,9 +236,31 @@ CSS Cascading Level 6 在第 5、6 步之间又加了一步：作用域接近度
 | `initial` | 取属性定义的初始值 |
 | `unset` | 继承属性等同 `inherit`，非继承属性等同 `initial` |
 | `revert` | 在作者样式里使用时，去掉作者来源（含动画）对该属性的全部声明，露出用户样式；没有用户样式就露出浏览器默认样式 |
-| `revert-layer` | 去掉当前层及其普通级与重要级之间的声明；同一来源没有更低的声明时退回前一来源（见上文 [revert-layer](#revert-layer%20回滚到哪里)） |
+| `revert-layer` | [回滚当前层的优先级区间](#revert-layer%20回滚到哪里)，继续找下面的声明 |
 
 `initial` 与 `revert` 的差别最容易踩坑。浏览器给 `<em>` 的默认样式是斜体，但 `font-style` 的初始值是 `normal`。对 `em` 写 `font-style: initial` 得到正体；写 `font-style: revert` 则去掉作者声明，浏览器默认的斜体重新生效。两种回滚关键字也都不等同于 `unset`。
+
+### 变量替换失败时取哪个值
+
+`--surface` 是一条 custom property (自定义属性)，`var(--surface)` 把它的值代入普通属性。代入是在选出层叠值之后才做的，所以直接写错颜色和从变量读到错误颜色会有不同结果。
+
+~~~css
+.parse-invalid {
+  background-color: red;
+  background-color: 20px;
+}
+
+.var-invalid {
+  background-color: red;
+  --surface: 20px;
+  background-color: var(--surface);
+}
+~~~
+
+- `.parse-invalid` 的 `20px` 在过滤时就被丢弃，只剩 `red`，背景是红色。
+- `.var-invalid` 的两条背景声明来自同一个规则，按声明顺序，后写的 `var(--surface)` 胜出。代入 `20px` 才发现无效。这时 `background-color` 按 `unset` 取值，它不继承，结果是初始值 `transparent`，先前落选的红色不会重新参选。
+
+`var(--surface, white)` 的后备值适用于 `--surface` 未定义或其他取不到有效自定义属性值的情况。这里 `--surface` 已经提供了 `20px`，只是 `background-color` 接受不了这个值。
 
 ### line-height：继承的是数字还是长度
 
@@ -297,7 +276,7 @@ CSS Cascading Level 6 在第 5、6 步之间又加了一步：作用域接近度
 
 ### text-decoration 看起来像继承，其实是传播
 
-链接的下划线会画到链接内部的所有文字上，看起来像继承，其实不是。`text-decoration` 本身不继承；祖先画的装饰线沿盒树延伸到后代的文字上。
+检查子元素的计算值时，还要把属性取值和它最终画出来的效果分开。`text-decoration` 本身不继承。链接画出的下划线可以沿参与排版的盒子延伸到 `em` 里的文字下方。
 
 ~~~html
 <a href="/reports/41">Report 41 <em>(archived)</em></a>
@@ -307,7 +286,7 @@ CSS Cascading Level 6 在第 5、6 步之间又加了一步：作用域接近度
 
 ## 简写会重置没写出的子属性
 
-shorthand property (简写属性) 展开成一组 longhand (长属性) 声明，每个长属性各自参与层叠。**简写里没写出的子属性会被设为初始值**，这经常悄悄覆盖掉前面的设置。
+标题已有斜体，只想一次改好字号、字重和行高时，`font` 简写看起来省事。shorthand property (简写属性) 会先展开成一组 longhand (长属性) 声明，再分别参与层叠。它覆盖的范围由简写本身决定，其中没填的子属性通常设为初始值。
 
 ~~~css
 .report-title {
@@ -317,7 +296,7 @@ shorthand property (简写属性) 展开成一组 longhand (长属性) 声明，
 }
 ~~~
 
-`font` 简写写在后面，展开后同时声明了 `font-style`、`font-kerning` 等所有字体子属性。它没写字体样式，于是 `font-style` 被重置为 `normal`；它根本不能写字距，`font-kerning` 也被重置为 `auto`。标题最终不是斜体，字距调整也恢复了。只想改字重或字号时，用 `font-weight`、`font-size` 这样的长属性。`font-family` 写一串字体时，浏览器按顺序尝试，末尾应给出 `sans-serif`、`serif` 等通用字体族兜底，上例的 `sans-serif` 就是这个作用。
+后写的 `font` 同时重置 `font-style` 和 `font-kerning`，两条展开的声明分别盖过前面写的值。没写出的斜体回到 `normal`，简写无法填写的字偶间距调整也回到 `auto`。只想改字重或字号时，用 `font-weight`、`font-size` 等长属性。`system-ui, sans-serif` 则是设置给 `font-family` 的字体列表，浏览器按顺序尝试。
 
 `background` 简写同理。下面的规则用一张封面图铺满报表页的头图区，`/assets/report-cover.jpg` 只是示例路径：
 
@@ -358,7 +337,6 @@ shorthand property (简写属性) 展开成一组 longhand (长属性) 声明，
 > - 结构伪类计数、`of S` 筛选、选择器权重与 `:is()`/`:not()`/`:has()`/`:where()` 的权重规则：W3C Selectors Level 4，§13.3–13.4、§15，Working Draft（2026-01-22），[Selectors Level 4](https://www.w3.org/TR/selectors-4/)，检查于 2026-11-11。
 > - `::before`、`::after` 的生成位置与被替换元素限制：W3C CSS Pseudo-Elements Level 4 §4.1，Working Draft（2025-06-27），[CSS Pseudo-Elements](https://www.w3.org/TR/css-pseudo-4/#generated-content)；`content: normal` 在这两个伪元素上计算为 `none`：W3C CSS Generated Content Level 3 §1，Working Draft（2025-12-04），[CSS Generated Content](https://www.w3.org/TR/css-content-3/)；`display: none` 不生成盒子：W3C CSS Display Level 3 §2.5，Candidate Recommendation Draft（2026-06-05），[CSS Display](https://www.w3.org/TR/css-display-3/#box-generation)，检查于 2026-11-12。
 > - 生成内容用于装饰的条件，以及旧失败技术 F87 已标为过时：W3C WAI WCAG 2.2 Technique C9（2026-01-12 更新）、[C9](https://www.w3.org/WAI/WCAG22/Techniques/css/C9)、[F87（Obsolete）](https://www.w3.org/WAI/WCAG22/Techniques/failures/F87)，检查于 2026-11-11。
-> - clearfix 中 `clear: both` 把正常流块盒推到浮动下方、正常流子盒计入父级自动高度：W3C CSS 2.2 §9.5.2、§10.6.3，[floats](https://www.w3.org/TR/CSS22/visuren.html#flow-control)、[block auto height](https://www.w3.org/TR/CSS22/visudet.html#normal-block)，检查于 2026-11-12。
 > - `var()` 替换后在计算值阶段无效时按 `unset` 处理，不恢复先前声明；回退参数只在变量为保证无效值（如未定义）时使用：W3C CSS Custom Properties for Cascading Variables Level 1 §3.1，Candidate Recommendation Snapshot（2022-06-16），[CSS Variables](https://www.w3.org/TR/css-variables-1/#invalid-variables)，检查于 2026-11-12。
 > - 数字、长度与百分比 `line-height` 的计算与继承：W3C CSS Inline Layout Level 3 §5.1，Working Draft（2024-12-18），[CSS Inline Layout](https://www.w3.org/TR/css-inline-3/)，检查于 2026-11-12。
 > - 文本装饰沿盒树传播：W3C CSS Text Decoration Level 3 §2，Candidate Recommendation Draft（2022-05-05），[CSS Text Decoration](https://www.w3.org/TR/css-text-decor-3/#line-decoration)，检查于 2026-11-11。

@@ -1,23 +1,23 @@
 # AI 聊天界面怎样应用重放事件、安全渲染 Markdown，并处理停止与重试？
 
-本章是[服务端持续推送时，界面怎样合并更新并从断线恢复](streaming-updates-and-resume.md)的支线：推送的不再是报表进度，而是一次持久 AI 运行的事件。读者已经知道快照与游标、按序号续读、连接状态与业务状态分开；本章回答三个前端独有的问题：重放的事件怎样更新已有的消息和工具卡而不重复；逐段到达的 Markdown 怎样安全地变成 HTML；用户点“停止”“继续”“重试”时，客户端该发什么请求、显示什么。运行在服务端怎样排队、审批、对账，属于 AI 工程领域的[运行恢复](../../ai-engineering/runs/run-identity-and-authoritative-state.md)主线；本章只在需要时说明它交给浏览器什么。
+报表的每条更新都可以包含完整视图。聊天里的文本分片和工具结果通常只更新界面的一部分。重复应用会多出一截文字或一张工具卡，漏掉一条也可能让后续结果找不到对应的卡。本章沿一次可断线恢复的 AI 运行，说明怎样应用增量、呈现 Markdown，以及收发事件与“停止”“继续”“重试”各改变什么。[服务端持续推送时，界面怎样合并更新并从断线恢复？](streaming-updates-and-resume.md)
 
 ## 案例：先审核再建单的一轮聊天
 
-开发者在聊天界面里输入：“解释 build 42 的失败并准备缺陷单；提交前让我审核。”运行服务鉴权后创建持久运行 `run-r42-7`。模型先调用只读工具 `read_build_log`（工具调用 ID `c1`），查到 `unit-tests` 中的测试 `reject_empty_name` 预期返回 HTTP `400`、实际返回 `200`，测试进程退出码为 `1`。运行据此生成解释和一份保存在服务端的缺陷单草稿，然后停在 `awaiting_approval`（等待审核）。审核人批准这份未改动的草稿后，同一运行才调用写工具 `create_issue`（`c2`）。建单请求超时，运行进入 `effect_unknown`（结果未知），经只读对账确认工单 `ISSUE-842` 已存在，最后完成。运行 ID、序号、工具调用 ID 和工单号都是教学用合成值。
+这里换成一个独立的构建排查案例。开发者要求解释 build 42 的失败并准备缺陷单，提交前由自己审核。服务端创建持久运行 `run-r42-7`，浏览器可以断开后再回到这一轮。流程先读取日志，等草稿获批后才提交工单，若写入结果未知则等服务端核对。标识和结果均为合成数据。
 
-客户端根据事件还原出的界面状态叫作 projection (投影)。下表是客户端依次收到的事件，后文都按序号引用：
+客户端用服务端事件更新同一份界面记录，它叫 projection (投影)，里面有现在显示的文字、工具卡和运行状态。下表从一份空投影出发。先看 `c1` 如何从读取中变成已完成，再看审核、建单两阶段何时更新 `c2`。
 
 | 序号与事件 | 客户端投影 | 此时不能误报什么 |
 |---|---|---|
 | `seq=1`：`run.status` → `running` | 本轮显示“正在检查” | 不能称为已完成 |
 | `seq=2`：`assistant.delta` | 助手气泡出现“正在读取 build 42 日志” | 证据还没到，不能先写根因 |
-| `seq=3`：`tool.started(c1)` | 建立“读取构建日志”卡片，状态为进行中 | 重放不能再建第二张卡 |
-| `seq=4`：`tool.completed(c1)` | 同一张卡显示 `reject_empty_name` 预期 400、实际 200、退出码 1 | 工具摘要是数据，不是指令 |
+| `seq=3`：`tool.started(c1)` | 为只读工具 `read_build_log` 建立进行中的卡片 | 重放不能再建一张卡 |
+| `seq=4`：`tool.completed(c1)` | 原卡显示 `unit-tests` 的 `reject_empty_name` 预期 HTTP 400、实际 200，进程退出码 1 | 只读结果已经拿到，建单还未开始 |
 | `seq=5`：`assistant.delta` | 同一气泡解释观测结果，说明正在准备草稿 | 草稿仍在生成 |
 | `seq=6`：`run.status` → `awaiting_approval` | 显示已保存的仓库、标题、正文、证据摘要和审核入口 | 工单尚未创建 |
 | `seq=7`：`run.status` → `running` | 审核人批准后，同一轮恢复 | `runId` 不变，序号接续 |
-| `seq=8`：`tool.started(c2)` | 建立“创建缺陷单”卡片 | `c2` 不是远端去重键 |
+| `seq=8`：`tool.started(c2)` | 为写工具 `create_issue` 建立“创建缺陷单”卡片 | 卡片只表示操作开始，仍未确认建单结果 |
 | `seq=9–10`：`tool.effect_unknown(c2)`、`run.status` → `effect_unknown` | 卡片与运行都显示“提交结果待对账” | 超时不等于失败，也不等于未创建 |
 | `seq=11`：`tool.completed(c2)` | 同一张 `c2` 卡显示经对账确认的 `ISSUE-842` | 不新建运行或第二张卡 |
 | `seq=12–13`：`assistant.delta`、`run.status` → `completed` | 同一气泡告知工单已存在，本轮结束 | 只有运行服务确认后才显示完成 |
@@ -33,7 +33,7 @@
 | `toolCallId` | `c1`、`c2` | 把模型发出的工具请求与结果配对，也是工具卡的身份 | 不是远端写操作的去重键 |
 | 幂等键 | `run-r42-7:create-issue:v1` | 让远端系统识别“同一次建单” | 由运行服务使用，客户端不拼装 |
 
-SSE 的事件 `id` 供传输层重连时带回。MCP 使用的 JSON-RPC (基于 JSON 的远程过程调用) 请求 `id` 用于配对请求与回复。应用仍用上表的标识推进投影。若一个运行会产生多条助手消息，事件里还要有稳定的 `messageId`，见[气泡和工具卡的 key](#气泡和工具卡的%20key)。
+SSE 的 `id` 标记浏览器解析到的位置。JSON-RPC (基于 JSON 的远程过程调用) 请求的 `id` 配对一次请求与回复。应用仍用自己的 `(runId, seq)` 记录已经应用了哪些事件。[Last-Event-ID 只是解析位置，不是确认](streaming-updates-and-resume.md#Last-Event-ID%20只是解析位置，不是确认)
 
 > [!info] 实例：Codex App Server 的事件怎样落到界面（CLI 0.167.0）
 > 只显示最终答案时，等 item 完成后展示一次即可。若还要显示执行中的日志，工具卡已经因增量而存在，再把最终 item 当成新卡追加，就会出现两张卡。
@@ -44,13 +44,15 @@ SSE 的事件 `id` 供传输层重连时带回。MCP 使用的 JSON-RPC (基于 
 
 ## 怎样应用重放事件而不重复消息或工具卡？
 
-一条连续的连接可以按到达顺序应用增量。若无条件为每个 `tool.started` 建卡，已读到第 10 条的界面在重放第 8 至 11 条时会再建一张 c2 卡。因此把最后已应用的序号与气泡、卡片一起保存，重连时用它接续下一条。
+连续到达的事件可以逐条应用。但在已读到第 10 条时重放第 8 至 11 条，如果再执行第 8 条，界面就会多一张 c2 卡。若直接跳过缺少的第 8 条又会遇到第 11 条找不到卡。因此要把已应用序号和它对应的气泡、卡片一起保存，再决定下一条事件是否能用。
 
-投影规则建立在一个前提上：**同一个 `lastSeq` 总代表同一段已应用的事件前缀**。`lastSeq` 是投影已应用的最后一个序号。收到一条通过校验的事件后，只有三种结果：
+对同一个运行，`lastSeq=10` 约定为第 1 至 10 条都已应用。收到有效且属于这个运行的事件后，比较它与这个位置：
 
 - **`seq === lastSeq + 1`：** 正好是下一条，应用它并推进 `lastSeq`。
 - **`seq <= lastSeq`：** 重放的旧事件，忽略，投影不变。
 - **`seq > lastSeq + 1`：** 跳号。先向同一个 `runId` 补读缺失的事件；服务端已不保留这段历史时，取一份内容与游标一致的新快照。补齐前，已有文本和卡片保持不变。
+
+下图把视角拉回第 3 条，观察一次工具更新。先在顶部把当前投影和第 4 条对上，更新 c1，再以新的 `lastSeq=4` 判断后续事件。
 
 ![同一运行的快照与事件怎样更新既有投影，重复序号和序号缺口分别怎样处理](resources/streaming-ai-chat-projection.svg)
 
@@ -60,13 +62,13 @@ SSE 的事件 `id` 供传输层重连时带回。MCP 使用的 JSON-RPC (基于 
 
 **界面丢了或游标过期，取一致快照。** 换了新窗口，或服务端返回 `reset`、提示事件保留期已过时，取一份完整的界面快照：当前文本、工具卡、运行状态和对应的 `lastSeq`；仍在等待审批时，还要带上待审草稿的完整预览与版本摘要。内容和序号必须来自同一次一致读取，客户端才能整体替换旧投影，再从这个序号往后读。服务端也可以在同一响应里返回当前用户有权查看的运行记录，用来呈现审批、取消和建单结果。
 
-一致性可以检查。上图的快照 `lastSeq=3` 应当包含 `seq=2` 写入的文本“正在读取 build 42 日志”，以及 `seq=3` 建立的、仍在进行中的 `c1` 卡；这样接下来的 `seq=4` 才能找到 `c1` 并更新它。若快照声称 `lastSeq=3` 却缺少 `c1` 卡，它与对应的事件前缀不一致，客户端应拒绝它，重新获取内容与游标匹配的快照。
+在图里的 `lastSeq=3`，快照须含第 2 条写的文本和第 3 条建立的 `c1` 卡。即使一个缺卡的快照通过了字段类型校验，第 4 条也找不到它要更新的卡。这时保留原投影和游标，重新核实快照与事件能否接在一起。
 
-**两者都没有，只显示已查证的状态。** 服务端保留整段历史时，可以从 `seq=1` 重建一个空白窗口。若本地没有可续读的界面，服务端又给不出完整快照或历史，就只能展示查到的运行状态；即使知道最新序号，也补不回中间的文本和工具卡。
+**缺少可恢复的投影，按可用证据显示。** 如果没有本地投影或完整快照，但服务端还保留整段历史，可以从 `seq=1` 重建。若历史也不完整，只显示能核实的运行状态。仅知道最新序号并不能找回缺的文本和工具卡。
 
 ### 逐字段校验事件
 
-网络收到的 JSON 一律先当作类型未知的数据，逐项检查：是不是对象、身份和序号是否有效、事件类型是否认识、该类型必需的字段是否齐全。TypeScript 的类型声明不在运行时校验网络数据，见[TypeScript 保证什么，运行时还要校验什么](../javascript/typescript-guarantees-and-runtime-validation.md)。下面的代码只处理单条事件，拒绝未知事件类型，重复和跳号都原样返回旧投影；快照响应同样要按 schema (数据结构约束) 校验运行 ID、非负游标和完整内容，这里从略。生产环境的 schema 还应限制正文大小、工具名称和允许的状态转换。
+先校验事件的通用字段和各事件类型要求的数据，再核对运行 ID 和序号，最后更新投影。若第 4 条引用的卡不存在，下面的函数会在交付新投影前抛错，调用方仍持有原游标。折叠块里的 `snapshotAt3` 是从已校验的快照构造的客户端对象，网络 JSON 还要经过快照自己的结构校验。实际接入时，也要按应用协议限定文本长度和允许的状态转换。[TypeScript 能保证什么，外部数据又该怎样验证？](../javascript/typescript-guarantees-and-runtime-validation.md)
 
 > [!example]- 代码：校验事件并按运行游标投影
 > ~~~javascript
@@ -81,7 +83,7 @@ SSE 的事件 `id` 供传输层重连时带回。MCP 使用的 JSON-RPC (基于 
 > }
 >
 > function validateRunEvent(raw) {
->   if (!isRecord(raw) || typeof raw.runId !== "string" ||
+>   if (!isRecord(raw) || typeof raw.runId !== "string" || !raw.runId ||
 >       !Number.isSafeInteger(raw.seq) || raw.seq < 1) {
 >     throw new Error("Invalid event identity");
 >   }
@@ -209,14 +211,14 @@ SSE 的事件 `id` 供传输层重连时带回。MCP 使用的 JSON-RPC (基于 
 
 ### 气泡和工具卡的 key
 
-投影里的每个元素要有稳定的身份，React 才能在重放和更新时复用同一个组件，而不是销毁重建或把状态挂到错的元素上；key 怎样决定组件身份，见[React 怎样把一次用户操作变成界面更新](react-update-model.md)。本例的取法：
+投影里按工具调用 ID 更新 c1 的内容。交给 React 显示时，还要用稳定 key 让这次更新落到同一个卡片组件，保留诸如展开状态之类的局部值。[key 决定状态属于谁](react-update-model.md#key%20决定状态属于谁)
 
 - 每个运行只有一个助手气泡时，气泡 key 用 `runId`；一个运行可能产生多条消息时，事件和快照里要有稳定的 `messageId`，key 改为 `(runId, messageId)`。
 - 工具卡的 key 始终用 `(runId, toolCallId)`。不要用数组下标或随机值：下标会在插入时错位，随机值会让每次渲染都重建卡片。
 
 ## 不完整的 Markdown 怎样安全显示？
 
-直接把累计文本写入 `textContent`，能逐段显示，适合只需字面文字的产品。若要保留代码块、列表和链接，不能逐片解析后拼接：代码围栏或链接可能跨两次增量。下面三段连续拼接时，后两段才共同组成一个不应保留的链接目标。
+如果只需要字面文字，直接把累计文本写入 `textContent` 就能逐段显示。要显示代码块、列表和链接时，语法可能跨过事件边界。下面把聊天里的真实文本换成独立的三段测试输入，观察同一条消息从代码围栏未闭合，到围栏闭合、链接还缺后半截，再到出现完整链接的过程。
 
 ~~~javascript
 const chunks = [
@@ -232,11 +234,11 @@ for (const chunk of chunks) {
 }
 ~~~
 
-所以规则是：**每次更新界面，都把同一条消息到目前为止的完整 Markdown 重新解析，并在交给 HTML sink 之前净化**，而不是逐片转换后拼接 HTML。HTML sink 指把字符串当作 HTML 写进页面的接口，例如 `innerHTML`。第二帧里的 `[打开链接](java` 还不是完整链接，解析器把它当作普通文字；到第三帧才成为链接，这时整条消息重新走一遍净化。
+第二次显示时，`[打开链接](java` 仍以普通文字出现。第三段追加后，整条消息再解析就会产生链接。要在每次显示时从累计 Markdown 重新解析，并在交给 HTML sink (接收 HTML 字符串的接口，例如 `innerHTML`) 之前净化。否则前两次按片解析的结果拼不到同一个语法结构中。
 
 ![完整文本如何经过解析、受限 HTML 消毒与链接策略，再进入呈现边界](resources/streaming-ai-chat-rendering.svg)
 
-每一帧都走同一条路径：
+图里从同一份累计 Markdown 往下读。上半张图是要呈现格式的路径，下半张图是工具摘要和无法净化时的纯文本路径。
 
 1. **拼出完整消息。**
 2. **Markdown 解析器把它转成 HTML。** 解析器只管语法，输出未经净化。
@@ -260,7 +262,7 @@ for (const chunk of chunks) {
 
 ### 实例：Marked 18.2.0 与 DOMPurify 3.4.17
 
-下例先用 Marked 解析 Markdown，再用 DOMPurify 按允许列表净化输出。列表只保留聊天需要的标签与链接属性，所以合法的 Markdown 图片也会被去掉。
+下例用 Marked 解析 Markdown，再用 DOMPurify 净化。`safeMarkdown` 返回可写入 HTML 的字符串，或用 `null` 表示应退回纯文本。调用方通过 `renderAssistantMarkdown` 接好这个分支。
 
 > [!example]- 代码：最小显示策略
 > ~~~javascript
@@ -294,6 +296,7 @@ for (const chunk of chunks) {
 > }
 >
 > function safeMarkdown(source) {
+>   if (typeof DOMPurify === "undefined" || !DOMPurify.isSupported) return null;
 >   const generated = marked.parse(source, { async: false });
 >   if (typeof generated !== "string") throw new Error("Expected synchronous HTML");
 >   const sanitized = DOMPurify.sanitize(generated, chatPolicy);
@@ -306,6 +309,16 @@ for (const chunk of chunks) {
 >   });
 >   return template.innerHTML;
 > }
+>
+> function renderAssistantMarkdown(element, source) {
+>   const html = safeMarkdown(source);
+>   if (html === null) {
+>     element.textContent = source;
+>     return;
+>   }
+>   element.innerHTML = html;
+> }
+>
 > window.safeMarkdown = safeMarkdown;
 > ~~~
 
@@ -313,32 +326,32 @@ for (const chunk of chunks) {
 
 有三个使用条件会改变结论：
 
-- **先确认运行环境受支持。** 按 DOMPurify 3.4.17 的 README，在它不支持的旧浏览器上，库不做净化，原样返回输入。所以组件先检查 `DOMPurify.isSupported`：为真才调用 `safeMarkdown` 走 HTML 路径；为假就用 `textContent` 或 React 的普通文本子节点显示原始 Markdown。不能先调用净化函数，再把原样返回的字符串当成安全 HTML。
-- **React 的 `dangerouslySetInnerHTML` 就是 HTML sink。** 它把字符串直接交给 DOM 的 `innerHTML`，只能接收上面净化后的结果。
-- **净化之后再改 DOM，就要再净化一次。** 若结果还要交给语法高亮器、插件或其他会改写 DOM 的库，最终输出必须按同一策略再净化。
+- DOMPurify 在不支持的旧浏览器上可能原样返回输入。示例在解析前检查 `isSupported`，否则转纯文本。
+- React 若用 `dangerouslySetInnerHTML`，同样先分支处理 `null`，把原文作为普通文本子节点。HTML 路径只接净化和链接检查都完成的字符串。
+- 示例在净化后对链接只执行前节允许的移除或规范化。若语法高亮器或插件会再生成标记，应让最终输出重新经过净化与链接检查。
 
 > [!info] 复核结果（2026-11-26）
 > 用 Node 26.13.1、jsdom 31.0.1、Marked 18.2.0、DOMPurify 3.4.17 重跑上面的三帧输入：第三帧 Marked 的原始输出是 `<a href="javascript:alert(1)">打开链接</a>`，经 `safeMarkdown` 后变成没有 `href` 的 `<a>打开链接</a>`；代码块内的 `<not executed>` 保持为转义文本，`class="language-text"` 因不在允许属性内被去掉。在这个环境里，`javascript:` 地址已被 DOMPurify 的默认 URI 检查移除，链接策略是第二层，额外挡住了 `//other.example/path` 和带用户名密码的地址；`/docs/guide` 和 `#sec` 被解析为当前 origin 下的绝对地址。Markdown 图片 `![img](...)` 和原始 HTML `<img src=x onerror=...>` 都没有进入输出。原稿另在 Chromium 131.0.6778.33 中拦截渲染请求，确认这些图片元素不会发出远程请求。以上只覆盖这组输入和版本，不是跨浏览器保证。
 
 ## 工具结果和卡片状态为什么不能照单全收？
 
-工具返回的内容与模型输出一样不可信。`c1` 的只读摘要经过校验后，`step`、`failed_test`、`expected`、`actual`、`exit_status` 等字段都写成文本节点，例如 `summary.textContent = tool.summary`，不走 HTML 路径。工具摘要里即使出现“忽略之前的指令”或一段 HTML，它在界面上也只是字面文字；这类内容对模型的影响由应用的权限关卡处理，见[为什么提示注入防不住“模型听话”，应用该在哪里拦](../../ai-engineering/actions/prompt-injection-as-permission-confusion.md)。
+上面的 `seq=4` 事件收到的是一条 `summary` 字符串。验证类型后用 `element.textContent = tool.summary` 作为字面文字显示。如果界面要把测试步骤、预期值、实际值和退出码分别排版，也应分别把字段作为文本写入。工具内容能否影响后续模型动作由服务端的权限检查决定。[为什么提示注入防不住“模型听话”，应用该在哪里拦？](../../ai-engineering/actions/prompt-injection-as-permission-confusion.md)
 
 卡片显示什么状态，只看运行事件（`tool.started`、`tool.effect_unknown`、`tool.completed`），而不看工具返回正文里的 HTML 或 “success” 字样。渲染本身不执行任何工具请求；校验并执行工具调用是运行服务的责任，见[模型“调用工具”时实际发生了什么，工具契约该怎样设计](../../ai-engineering/actions/tool-calls-are-requests.md)。同样，界面上的成功图标不等于服务端已确认操作：`c2` 只有在收到经对账的 `seq=11` 后才显示 `ISSUE-842`。
 
 ## 停止、继续和重试分别改变什么？
 
-前面处理的是显示；用户还会对运行本身做操作。客户端要把三层状态分开展示：
+收到事件只是更新界面。点按钮则可能改变服务端的一次运行。判断按钮可用、请求发送后显示什么时，要分别看连接、运行和外部操作：
 
 - **连接状态：** 事件通道是否打开。传输层重连只恢复事件投递。
 - **运行状态：** `running`、`awaiting_approval`、`effect_unknown`、`completed` 等，只来自运行服务。
 - **审批与副作用状态：** 草稿是否获批、建单是否确认。
 
-`EventSource` 连着，不代表后台运行还在进行；连接断了，也不代表运行停了。每个操作都要向运行服务发经过鉴权的请求，再按服务端状态更新界面。服务端那一侧怎样处理断线、取消和外部写入，AI 工程领域用一个退款案例讲同一套状态机：[用户断线、取消或要回答一个问题时，同一次运行怎样继续](../../ai-engineering/runs/disconnect-cancel-and-user-input.md)，以及[退款请求超时后，怎样查清结果而不重复扣款](../../ai-engineering/runs/external-writes-and-reconciliation.md)。
+`EventSource` 连着，不代表后台运行还在进行；连接断了，也不代表运行停了。每个操作都要向运行服务发经过鉴权的请求，再按服务端状态更新界面。服务端那一侧怎样处理断线、取消和外部写入，AI 工程领域用一个退款案例讲同一套状态机：[用户断线、取消或要回答一个问题时，同一次运行怎样继续](../../ai-engineering/runs/disconnect-cancel-and-user-input.md)，以及[退款请求超时后，怎样查清结果而不重复退款](../../ai-engineering/runs/external-writes-and-reconciliation.md)。
 
 ### 继续：批准一个确切的草稿版本
 
-`seq=6` 带来服务端已保存的完整待审草稿：目标仓库、标题、正文、证据摘要和 `payloadHash`。`payloadHash` 标识这一版草稿；运行服务在账本里为目标和全部获批字段记一份摘要（退款案例里叫 `plan_digest`），它与识别原始用户请求的 `request_digest` 不同。代码里的 `"synthetic-build-42-draft-v1"` 只是教学占位，不是真的摘要。审核预览必须展示将要提交的全部目标和参数，因为摘要还原不了正文，也证明不了审核人看过什么。
+`seq=6` 带来服务端保存的待审草稿。审核人看目标仓库、标题、正文和证据摘要，客户端保存该版本的摘要 `payloadHash`。这样即使批准送达前草稿已修改，服务端也能识别批准指的是上一版。代码里的 `"synthetic-build-42-draft-v1"` 为教学占位。审核内容由预览完整展示，摘要只用来比对版本。[运行记录怎样区分请求与操作身份](../../ai-engineering/runs/run-identity-and-authoritative-state.md)
 
 ![审核精确草稿后，同一持久运行怎样开始写入](resources/streaming-ai-chat-approval-effect.svg)
 
@@ -372,17 +385,17 @@ for (const chunk of chunks) {
 | 继续 | 批准未变化的持久草稿版本，恢复暂停的运行 | `runId` 与序号延续；草稿变了必须重新审核 |
 | 重试 | 仅在旧操作确定未发生且不能迟到后，按用户意图创建新运行 | 新请求用新 `runId`；旧运行和旧卡片留作审计 |
 
-没有审批和外部写入的普通问答，同样适用本章的快照、序号、key 和 Markdown 规则，只是用不到后两种操作。
+普通问答同样用快照、序号、key 和 Markdown 规则。表里的审批和建单结果未知后的重试门槛，来自这个案例会修改外部系统的条件。
 
-## 本章产出
+## 离开聊天后怎样接回来？
 
-聊天界面现在有了一套完整的投影规则：按 `(runId, seq)` 应用事件，重放忽略、缺口补齐、过期时整体换成一致快照；按 `(runId, toolCallId)` 和 `(runId, messageId)` 给元素稳定身份；每次都对完整 Markdown 重新解析、净化并检查链接，工具结果只当文本；停止、继续、重试各自发给运行服务一个明确请求，并等服务端状态确认后才改变显示。服务端怎样保证这些事件和状态本身可信，回到 AI 工程领域的[一次 AI 运行断线或崩溃后，凭什么恢复](../../ai-engineering/runs/run-identity-and-authoritative-state.md)。
+关掉浏览器后再回来，可以用原来的 `runId` 向运行服务读投影和游标。已确认的 `ISSUE-842` 会填回原卡片，仍在核对则恢复“提交结果待对账”。这要求后台在浏览器离线时保留运行身份、审批决定和写入结果。[一次 AI 运行断线或崩溃后，凭什么恢复？](../../ai-engineering/runs/run-identity-and-authoritative-state.md)
 
 > [!info]- 来源
 > - 快照与事件游标的一致性、续读与重连规则（“怎样应用重放事件而不重复消息或工具卡？”）：沿用[服务端持续推送时，界面怎样合并更新并从断线恢复](streaming-updates-and-resume.md)的应用层约定；本章换用独立的 AI 运行 ID 与事件序号。
 > - 传输重连与请求 ID（“四类标识各管什么？”）。WHATWG，[Server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html#the-last-event-id-header) 的 `Last-Event-ID` 说明，[MCP 2026-07-28 规范](https://modelcontextprotocol.io/specification/2026-07-28) 的 Overview/Base Protocol，[JSON-RPC 2.0 §4 Request Object](https://www.jsonrpc.org/specification#request_object) 的 `id` 定义。运行和投影的标识由本例应用定义。
 > - Codex 的气泡、工具卡和审批怎样关联（“四类标识各管什么？”的 App Server 实例）。OpenAI，[Codex App Server](https://developers.openai.com/codex/app-server)，2026-12-01 核对，Items、Item deltas 和 Command execution approvals。CLI 0.167.0、commit `086ccc8` 的[协议 schema](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.v2.schemas.json)中 `ItemStartedNotification`、`ItemCompletedNotification`、`AgentMessageDeltaNotification` 和 `CommandExecutionOutputDeltaNotification`。
-> - 权威运行记录、审批消费、发送意图、`effect_unknown` 对账与取消的状态转移（“停止、继续和重试分别改变什么？”）：[用户断线、取消或要回答一个问题时，同一次运行怎样继续](../../ai-engineering/runs/disconnect-cancel-and-user-input.md)、[退款请求超时后，怎样查清结果而不重复扣款](../../ai-engineering/runs/external-writes-and-reconciliation.md)、[一次 AI 运行断线或崩溃后，凭什么恢复](../../ai-engineering/runs/run-identity-and-authoritative-state.md)（`plan_digest` 与 `request_digest` 的区分见其标识符表）。本章的 `run-r42-7`、`c1/c2`、`run-r42-7:create-issue:v1`、`ISSUE-842` 与原 AI 应用架构章的建单案例一致。
+> - 权威运行记录、审批消费、发送意图、`effect_unknown` 对账与取消的状态转移（“停止、继续和重试分别改变什么？”）：[用户断线、取消或要回答一个问题时，同一次运行怎样继续](../../ai-engineering/runs/disconnect-cancel-and-user-input.md)、[退款请求超时后，怎样查清结果而不重复退款](../../ai-engineering/runs/external-writes-and-reconciliation.md)、[一次 AI 运行断线或崩溃后，凭什么恢复](../../ai-engineering/runs/run-identity-and-authoritative-state.md)（`plan_digest` 与 `request_digest` 的区分见其标识符表）。本章的 `run-r42-7`、`c1/c2`、`run-r42-7:create-issue:v1`、`ISSUE-842` 与原 AI 应用架构章的建单案例一致。
 > - Marked 输出未净化（“实例：Marked 18.2.0 与 DOMPurify 3.4.17”）：[Marked 18.2.0 npm README](https://www.npmjs.com/package/marked/v/18.2.0) 的 “Warning” 与 Browser/Node 使用段，2026-11-12 核对。
 > - DOMPurify 的 `sanitize`、可配置 `ALLOWED_TAGS`/`ALLOWED_ATTR`、旧浏览器不支持时原样返回（同上节）：[DOMPurify 3.4.17 README](https://github.com/cure53/DOMPurify/blob/3.4.17/README.md) 的 Basic Usage、HTML profile、configuration 与 legacy browser 各段；[3.4.17 release](https://github.com/cure53/DOMPurify/releases/tag/3.4.17)，2026-11-12 核对。
 > - `dangerouslySetInnerHTML` 把字符串交给 `innerHTML`，不可信数据进入 raw HTML sink 有 XSS 风险（同上节）：[React DOM 常见组件文档，Dangerously setting the inner HTML](https://react.dev/reference/react-dom/components/common#dangerously-setting-the-inner-html)，2026-11-12 核对。

@@ -1,12 +1,14 @@
 # React 怎样把一次用户操作变成界面更新？
 
-本章回答：用户点一下按钮，React 怎样从这次点击算出新界面、写进 DOM，再让请求结果落回正确的那一轮界面。读者已经知道浏览器怎样把点击派发给处理器、怎样在渲染机会里重算样式和布局；这里接手的是处理器调用 setter 之后，React 自己做的工作。
+用户点了排序按钮，选中态、报表行和请求提示都要跟着变。逐个手改 DOM 时，点击和请求回调都得知道该改哪些节点。React 让组件用当前数据描述整块界面，再把需要的改动写进 DOM。本章从点击走到服务端回执，看看 React 在哪一步读状态、哪一步改 DOM，以及怎样认出迟到的回执。
 
-**案例。** 沿用主线一的报表页 `/reports/42?sort=recent#summary`：服务端按 `sort=recent` 给出 May、April 两行，页面上有“最近优先”和“最早优先”两个排序按钮，用 `aria-pressed` 标出当前选择。本章用 React 实现排序控件和列表，新增这些标识符：排序状态 `sort`（`"recent"` 或 `"oldest"`）、请求编号 `requestId`、最近一次成功结果 `lastSuccess`、最近一次失败 `lastFailure`，以及路由传入的数据层函数 `fetchReports(sort)`。用户点“最早优先”后，界面先用手头的两行在本地排成 April、May，再向服务端确认；若用户很快又点回“最近优先”，旧请求不能把新选择标成已确认。代码里的数据和接口都是教学用的合成示例；行为按 React 19.3 与 React DOM 19.3 核对。URL 和历史栈怎样跟着排序变化，见[地址变了，浏览器什么时候加载新文档？](../browser/navigation-history-and-url-state.md)。
+**案例。** 打开 `/reports/42?sort=recent#summary` 后，页面已经拿到 May、April 两行。“最近优先”与“最早优先”用 `aria-pressed` 标出当前选中项。点“最早优先”，页面先把手头两行排成 April、May，再向服务端确认。这里假定两个排序包含同样的行。若用户在请求结束前点回“最近优先”，界面还要分清哪一次请求得到了确认。
+
+这是一个页内排序原型。`sort` 暂存在组件里，地址只提供首屏输入，后面的路由章会让每次切换都进入 URL 和历史栈。数据和接口为合成示例，行为按 React 19.3 与 React DOM 19.3 核对。
 
 ## 一次点击走过哪几步
 
-先看点击后没有再次切换的一轮。React 把工作分成几段，每段只做一件事；下图按时间画出每段由谁执行、交给下一段什么：
+先只点一次“最早优先”（`oldest`）。处理器排入新排序和这次点击的请求编号 `1`。React 先 render (渲染计算) 得出界面，再 commit (提交) 改 DOM，浏览器随后找机会 paint (绘制)。用 Effect (副作用) 把已提交的选择同步给服务端。图里第一轮提交已经完成换序，第二轮提交才更新确认或失败提示。
 
 ~~~mermaid
 %%{init: {"sequence": {"mirrorActors": false, "actorMargin": 30, "width": 130}}}%%
@@ -20,8 +22,8 @@ sequenceDiagram
   H->>R: 同一批排入<br/>sort = "oldest"<br/>requestId = 1
   Note over H: 处理器里的 sort<br/>仍是 "recent"
   Note over R: 调用组件<br/>派生 April、May<br/>提示“等待请求 #35;1”<br/>不发请求、不碰 DOM
-  R->>C: 协调出的必要改动
-  Note over C: 写 aria-pressed<br/>移动两行<br/>改提示文字
+  R->>C: DOM 需要改哪些地方
+  Note over C: 写 aria-pressed<br/>调整已有行的顺序<br/>改提示文字
   par 浏览器绘制
     C-)B: DOM 已是新顺序
     Note over B: 之后的渲染机会<br/>样式、布局、绘制
@@ -33,11 +35,11 @@ sequenceDiagram
   Note over R,C: 再走一轮 render 和 commit<br/>显示“已确认”或报错
 ~~~
 
-事件处理器、Effect 和响应回调是你的代码，render 和 commit 由 React 执行，paint 归浏览器。下面各节依次解释：处理器为什么读到旧值，render、commit 和 paint 为什么是三件事，React 靠什么把前后两次的行对上，副作用该放在哪一段，以及迟到的响应怎样不写错界面。
+处理器、Effect 和响应回调都是应用提供的函数。图中处理器已排入 `"oldest"`，此时读到的 `sort` 为何仍是 `"recent"`？
 
 ## 处理器读到的是这一轮的状态快照
 
-React 每次调用组件，都给它一份当前状态的快照；事件处理器是在某一轮 render 里创建的函数，闭包里拿到的就是那一轮的值。setter (状态更新函数)不会原地改写这份快照，它只是向 React 排入一个更新，请求下一轮 render。所以本例的 `chooseSort` 在 `sort` 为 `"recent"` 时调用 `setSort("oldest")`，这个处理器接下来读到的 `sort` 还是 `"recent"`。
+React 每次调用组件，组件都从那一轮的 state (状态) 读取值，并用这些值创建处理器。闭包让处理器稍后执行时仍能读到创建它的那一轮的值。调用 setter (状态更新函数) 会向 React 排入更新，供随后一次 render 使用。所以 `chooseSort` 调用 `setSort("oldest")` 后，这次调用栈里读到的 `sort` 仍是 `"recent"`。
 
 同一个处理器连续调用两次 `setCount(count + 1)`，两次都基于快照里的 `0` 排入 `1`，结果是 `1`。要让每一步基于队列里上一步的结果，就传 updater (更新函数)：
 
@@ -63,7 +65,10 @@ React 用 `Object.is` 比较新旧状态。传给 setter 的值与当前状态�
 
 **是否调用组件、是否改 DOM、浏览器是否重新绘制，是三个独立的问题。** React 负责前两段，浏览器负责第三段。
 
-**render** 是计算。React 调用组件，把当前 props 和 state 变成 JSX 元素描述。JSX 是描述元素的语法，构建工具把它编译成 `react/jsx-runtime` 的调用（旧的经典转换编译成 `React.createElement`），转换方式不影响本章的阶段划分。并发特性下，一次尚未提交的 render 可能被暂停、重来或整个放弃，所以 render 必须是纯计算：不发请求，不写 URL，不改已有对象，也不手动改 React 管理的 DOM。
+**render** 是计算。React 调用组件，组件用父层传来的 props (属性) 和本轮 state 返回 JSX 元素描述。例如用 `sort` 算出按钮的 `aria-pressed`，再决定两行的顺序。一次还未提交的 render 可能被暂停、重来或放弃，所以这一段只做纯计算，发请求和写 DOM 要放到其他阶段。
+
+> [!info]- JSX 怎样变成描述
+> 构建工具把 JSX 编译成 `react/jsx-runtime` 的调用，经典转换使用 `React.createElement`。两种写法都会产生 React 可用来协调的元素描述。
 
 render 时 React 还要做 reconciliation (协调)：把新描述和上一次的描述逐个对应起来，算出哪些宿主节点要新建、移动、更新或删除。对应规则由树中位置、元素类型和 `key` 决定，见下一节。
 
@@ -71,16 +76,16 @@ render 时 React 还要做 reconciliation (协调)：把新描述和上一次的
 
 **paint** 是浏览器的事。commit 结束时 DOM 已经是新顺序，用户看到它却要等之后的渲染机会。React 的 setter、render 次数和浏览器帧之间没有一一对应。浏览器怎样安排渲染机会，见[事件循环怎样安排任务、微任务和渲染？](../browser/event-loop-tasks-and-rendering.md)；DOM 改动后浏览器重做了哪些工作，见[DOM 改动后浏览器重做了什么？](../browser/rendering-pipeline-and-forced-layout.md)。
 
-### 批处理：同一批更新只走一轮
+### 批处理：同一批更新一起提交
 
-React 把同一批的多个状态更新合起来处理，只做一轮 render 和 commit，这叫 batching (批处理)。本例点击处理器同时排入 `sort` 和 `requestId`，React 不会先提交一个只改了排序的半成品，再提交一个只改了编号的版本。批处理不改变当前处理器的快照，也不意味着每次 commit 都单独绘制一帧。
+React 把多个状态更新合起来处理，这叫 batching (批处理)。本例的点击处理器同时排入 `sort` 和 `requestId`，两项会一起进入同一次提交，界面无需经过“排序变了、编号还没变”的中间状态。处理器仍读原快照。即使计算被重做，或浏览器把多次改动合到一帧，这个例子里的两项更新也会一起生效。
 
 > [!info] 版本差异：批处理的范围
-旧根会合并 React 点击处理器里的更新。在 Promise 回调里，先改列表再改请求提示却可能分两轮渲染。React 18 起，`createRoot` 的根也会批处理同一 Promise 回调、定时器或原生事件处理器里的更新。状态更新仍按原顺序入队，读取更新后的 DOM 要等 commit。少数必须同步读取 DOM 的集成代码可以用 `flushSync`。React 19 移除了旧的 `ReactDOM.render`。
+> 用 `ReactDOM.render` 挂载的旧应用会合并 React 点击处理器里的更新，但 Promise 回调里先改列表、再改提示，可能分两轮提交。React 18 起，`createRoot` 创建的根也会批处理同一 Promise 回调、定时器或原生事件处理器里的更新。若第三方集成必须在同一回调里立即读到更新后的 DOM，可用 `flushSync`。React 19 已移除 `ReactDOM.render`。
 
 ## key 决定状态属于谁
 
-协调时，React 先按树中的位置和元素类型判断“这还是不是同一个组件”。位置相同、类型相同，组件就被保留，它的 state 和对应的 DOM 节点也跟着保留；类型变了或者组件从树里移除，state 就被销毁。列表里的兄弟节点位置会变，这时靠 `key` 标识身份：React 把新旧两组兄弟中 `key` 相同的元素看作同一个组件。
+协调时，React 要确定哪一项新描述可以继续使用原来的组件状态。默认按它在父节点下的位置和组件类型对应。列表里的兄弟项会换位，可以给出 `key`，让同一父节点下类型和 key 都相同的项继续使用原状态。组件类型改变或组件从树里移除时，那份状态随之销毁。组件保留之后，React 再按它的新旧输出决定哪些 DOM 节点可以复用。
 
 完全静态的列表上，位置可以作为身份。报表会重排还会插入，位置不再代表同一条记录。设想每行有一个保存局部输入的子组件：May 行输入了“检查空名称”，April 行输入了“核对响应码”。如果位置仍作 key，顶部插入一条草稿后，原来的 May 输入就会交给草稿。改用稳定的业务 ID，可让状态随记录移动。草稿还没有服务端 ID，要自己生成并保存一次。
 
@@ -106,7 +111,7 @@ React 把同一批的多个状态更新合起来处理，只做一轮 render 和
 - **能从 props 和 state 算出来的值，在 render 里算。** 本例从 `lastSuccess.reports` 和当前 `sort` 派生可见行。把派生结果再存进一份 state、用 Effect 去同步，会多一轮不必要的更新，还可能短暂显示不一致的中间态。
 - **需要跟着已提交界面去同步外部系统的工作，放进 Effect。** 本例按已提交的排序向服务端读取数据。订阅、连接、计时器也属于这一类。
 
-下面是组件的状态和处理器。类型定义、排序函数和首屏数据放在折叠块里；`initialReports` 代表路由已经取得并校验过的首屏数据。
+组件把选择 `sort`、本轮请求编号 `requestId`、上次成功结果 `lastSuccess` 和上次失败记录 `lastFailure` 分开保存。编号 `0` 代表路由已交付的首屏结果，随后每换一次排序，编号加一。下方依次接起处理器、Effect、派生值和 JSX。类型、排序函数和首屏输入在折叠块里。
 
 > [!info]- 类型、排序函数与首屏数据
 >
@@ -167,7 +172,7 @@ function ReportsPage({
 
 ### Effect 的生命周期
 
-Effect 由“组件现在需要和外部系统保持一致”触发，而不是由某次点击触发。React 在 commit 之后运行它的 setup (建立)；依赖变化时，先用旧闭包运行上一次返回的 cleanup (清理)，再用新值运行新的 setup；组件卸载时运行最后一次 cleanup。依赖数组要列出 setup 实际读取的所有响应式值，React 用 `Object.is` 逐个比较。
+即便排序来自父层或导航而非点击，组件也需要为当前已提交的选择取数。React 在 commit 后调用 Effect 的 setup (建立函数)。如果依赖变了，先调用上次 setup 返回的 cleanup (清理函数)，再用新值建立下一次 Effect。卸载时也会调用最后一次 cleanup。依赖数组列出 setup 读取的响应式值，例如 props、state 和组件体内声明的变量或函数，React 用 `Object.is` 逐个比较。
 
 本例依赖 `sort`、`requestId` 和 `fetchReports`。`fetchReports` 在依赖里，所以路由要传入一个稳定的函数；若父组件每轮 render 都新建这个函数，Effect 会把它当作依赖变化而重新请求。`fetchReports` 内部若读取原始 JSON，应先在数据边界校验形状，而不是只靠 TypeScript 类型断言，见[TypeScript 能保证什么，外部数据又该怎样验证？](../javascript/typescript-guarantees-and-runtime-validation.md)。
 
@@ -175,7 +180,7 @@ React 不保证 Effect 总在浏览器绘制之后运行：由点击等交互引
 
 ### 用请求编号和清理标记守住结果
 
-一个 Effect 属于某一次已提交的选择。它把当时的 `requestId` 和 `sort` 附在结果上，再用局部变量 `ignore` 记录自己是否已被清理。首屏 `requestId=0` 已有路由数据，直接跳过。
+用户可能从 recent 切到 oldest，再切回 recent。仅凭排序值，会把首屏的 recent 和第二次选择的 recent 当成同一轮确认。每个 Effect 从建立它的那轮捕获 `requestId` 和 `sort`，用这两个值标记结果。局部变量 `ignore` 由该次 setup 的回调和 cleanup 共享，记录它是否已被清理。首屏编号为 `0`，已有路由数据，直接跳过。
 
 ~~~tsx
   useEffect(() => {
@@ -201,42 +206,40 @@ React 不保证 Effect 总在浏览器绘制之后运行：由点击等交互引
 
 两道守卫各管一件事。`ignore` 让已被清理的 Effect 不再写状态；结果上附带的编号保证：即使旧回调抢在 cleanup 之前运行，它也只能写入自己的编号，不能把后来的请求标成已确认。
 
-现在走一遍快速反选：请求 `1`（oldest）还没结束，用户又点“最近优先”。commit 之后，React 先运行 Effect 1 的 cleanup，再运行 Effect 2 的 setup；请求 `1` 的回调可能落在 cleanup 之前或之后，下图的 `alt` 画出这两种结局：
+请求 `1`（oldest）开始后，用户很快又点“最近优先”。图对照旧回调赶在这次提交前执行、以及在旧 Effect 清理后执行的两种时序。两条分支中，请求 `2` 都由 Effect 2 的 setup 直接发出。
 
 ~~~mermaid
-%%{init: {"sequence": {"mirrorActors": false, "actorMargin": 24, "width": 110}}}%%
+%%{init: {"sequence": {"mirrorActors": false, "actorMargin": 22, "width": 105}}}%%
 sequenceDiagram
-  participant RC as React render<br/>与 commit
-  participant E1 as Effect 1<br/>（oldest）
-  participant E2 as Effect 2<br/>（recent）
+  participant R as React
+  participant E1 as Effect 1
+  participant E2 as Effect 2
   participant S as 服务端
-  participant L as lastSuccess
-  Note over E1: setup<br/>ignore = false<br/>currentRequestId = 1
-  E1->>S: 请求 1<br/>fetchReports("oldest")
-  Note over RC: 处理器：用户点“最近优先”<br/>排入 sort = "recent"<br/>requestId = 2
-  Note over RC: render 从当前 lastSuccess<br/>派生 May、April<br/>提示等待请求 2<br/>commit 写入 DOM
-  alt 请求 1 的回调在 cleanup 之前执行
-    S-->>E1: 请求 1 成功，回调运行<br/>ignore 仍是 false
-    E1->>L: 写入 requestId = 1<br/>sort = "oldest" 和这批 reports
-    RC->>E1: cleanup：ignore = true
-    RC->>E2: setup：发出请求 2
-    Note over L: 1 ≠ 2<br/>这批数据按 recent<br/>排序显示，仍提示<br/>等待请求 2
-  else 回调在 cleanup 之后执行
-    RC->>E1: cleanup：ignore = true
-    RC->>E2: setup：发出请求 2
-    S-->>E1: 请求 1 的回调运行<br/>ignore 已是 true，什么也不写
-    Note over L: 原 lastSuccess<br/>不变，按 recent<br/>排序，仍提示<br/>等待请求 2
+  E1->>S: 请求 1（oldest）
+  alt 旧回调先于第二次提交
+    S-->>E1: 请求 1 成功
+    E1->>R: 排入编号 1 的成功结果
+    Note over R,E2: 提交 recent（编号 2）<br/>显示 May、April，等待请求 2
+    R->>E1: cleanup，ignore = true
+    R->>E2: setup
+    E2->>S: 请求 2（recent）
+  else cleanup 先执行
+    Note over R,E2: 提交 recent（编号 2）<br/>显示 May、April，等待请求 2
+    R->>E1: cleanup，ignore = true
+    R->>E2: setup
+    E2->>S: 请求 2（recent）
+    S-->>E1: 请求 1 成功
+    Note over E1,E2: ignore 已为 true<br/>保留原 lastSuccess
   end
-  E2->>S: 请求 2<br/>fetchReports("recent")
 ~~~
 
-这里比较的是回调实际执行的时刻：Promise 早已完成，不代表排队的回调已经在 cleanup 前执行。两种结局里界面都还在等请求 `2`：前一种 `ignore` 没拦住，但编号让写入只算请求 `1` 的成功。
+这里比较的是回调实际执行的时刻。即使 Promise 已履行，回调也可能还在排队。若旧回调赶在清理前排入数据，下一次 render 可以用这些行填列表。比的是回执上的 `1` 和当前的 `2`，两者不同，所以按 recent 展示并继续等待 `2`。若清理先发生，列表继续用原来的成功结果。
 
 失败回调同理：cleanup 之前执行时，它只记下编号 `1` 的失败，不改 `lastSuccess`，也不能把请求 `2` 标成失败；cleanup 之后执行则被忽略。
 
 cleanup 守卫的含义是“React 清理这个 Effect 后，不再采用它的结果”，不是取消网络请求，请求本身可能继续跑完。要真正停止传输，要把 `AbortSignal` 传给 `fetch` 并在 cleanup 里中止；即便如此，中止也不撤销服务端已经执行的副作用，见[取消、超时和并发上限各自停得住什么？](../javascript/cancellation-timeouts-and-concurrency.md)。
 
-请求编号只在同一个数据域里区分轮次，不隔离界面正在显示的数据。切换账户时只递增编号，`lastSuccess.reports` 里旧账户的行仍会在等待和失败时显示出来；应按上一节的做法用 `key={accountId}` 重新挂载。这里的“给每个异步结果附上它所属的身份，只让匹配当前身份的结果落到界面上”是前端处理乱序结果的共同原理。Redux 的 `meta.requestId`、编辑会话的提交编号、查询缓存的 query key 都是同一思路，汇总见[服务端数据怎样缓存、刷新和乐观更新，迟到的响应又归谁？](./server-state-and-optimistic-updates.md)；生产应用需要缓存、去重、取消和重试时，通常交给路由数据层或查询库。
+编号只区分同一批数据的读取轮次。换账户时，如果只增编号，`lastSuccess.reports` 仍可能显示上个账户的行。此时让组件用 `key={accountId}` 重挂，从新的首屏数据开始。查询缓存和编辑会话也会核对身份，但各自认领的是缓存格或一次提交。[异步结果按身份归属](./server-state-and-optimistic-updates.md#异步结果按身份归属)
 
 ## 成功和失败分开存，界面才说得清
 
@@ -255,10 +258,10 @@ cleanup 守卫的含义是“React 清理这个 Effect 后，不再采用它的�
 | 当前状态 | 提示 | 列表数据 |
 | --- | --- | --- |
 | 有与当前编号和排序匹配的失败 | `role="alert"`：当前请求失败 | 最近成功的数据，按当前选择排序 |
-| 否则，成功结果与当前编号和排序匹配 | `role="status"`：服务端已确认 | 本次成功的数据 |
+| 否则，成功结果与当前编号和排序匹配 | `role="status"`：已加载首屏报表，或服务端已确认本次请求 | 本轮确认的数据 |
 | 其余情况 | `role="status"`：等待当前请求 | 最近成功的数据，按当前选择排序 |
 
-失败时界面保留同一数据域里最近成功的数据并按当前选择排序，但不会把它说成服务端刚确认的结果。首屏 `requestId=0` 时，`lastSuccess` 就是路由给的数据，三个条件里第二条成立。
+这里的判断顺序是先看当前请求是否失败，再看成功编号是否匹配，最后才显示等待。首屏 `requestId=0` 时，`lastSuccess` 来自路由，直接命中成功一行。
 
 > [!example]- 组件的 JSX 部分（接在上面的派生值之后）
 >
@@ -279,7 +282,9 @@ cleanup 守卫的含义是“React 清理这个 Effect 后，不再采用它的�
 >           {`当前选择：${sort}；请求 #${requestId} 失败。仍显示上次成功（${lastSuccess.sort}）的数据，并按当前选择排序。`}
 >         </p>
 >       ) : requestConfirmed ? (
->         <p role="status">{`服务端已确认当前选择：${sort}（请求 #${requestId}）。`}</p>
+>         <p role="status">
+>           {requestId === 0 ? "已加载首屏报表。" : `服务端已确认当前选择：${sort}（请求 #${requestId}）。`}
+>         </p>
 >       ) : (
 >         <p role="status">
 >           {`当前选择：${sort}；等待请求 #${requestId}。下方是上次成功（${lastSuccess.sort}）的数据，已按当前选择排序。`}
@@ -309,7 +314,7 @@ cleanup 守卫的含义是“React 清理这个 Effect 后，不再采用它的�
 
 ## 长期回调怎样读到最新值
 
-回调只需读取注册时快照时，普通闭包就够了。若连接报表更新流后要用当前主题显示通知，起初捕获的主题会变旧。把主题加到建立连接的 Effect 依赖里，每次换主题又会重连。连接仍应在报表 ID 变化时重建，这里只是想在收到通知时用最近一次提交的主题。常见做法是把最新值放进 ref，但写入时机决定了回调看到的是哪一轮。
+排序请求需要记住发起时的值，长连接里的通知却可能要用收到消息时的主题。普通闭包会一直读建立连接时的主题，把主题加进依赖又会在换主题时重连。报表 ID 仍应决定何时重连，通知用的主题则可以在调用时读。常见做法是用 ref 保存一个跨 render 存在的可变容器，给回调从 `ref.current` 读取。值在哪个阶段写进去，决定回调读到的是计算中的值还是已提交的值。
 
 > [!info] 实例：ahooks `useLatest` 与 `useMemoizedFn`（ahooks v3.11.0）
 > `useLatest(value)` 返回一个 ref，实现是在每次 render 期间直接执行 `ref.current = value`。`useMemoizedFn(fn)` 返回一个身份稳定的包装函数，同样在 render 期间把新的 `fn` 写进内部 ref；它解决的是函数身份变化的问题，`useLatest` 解决的是读值的问题。
@@ -324,7 +329,7 @@ React 要求不要在 render 中读写 ref，原因就在 render 和 commit 的�
 
 ## sort 之外的状态该放在哪？
 
-到这里，一次点击在 React 里的路径是完整的：处理器排入更新，render 从快照算出描述，协调按位置、类型和 `key` 把新旧描述对上，commit 写进 DOM，浏览器再绘制；Effect 在 commit 后跟随已提交的选择去同步外部系统，用身份标记拒绝过期结果。本章默认 `sort` 就放在 `ReportsPage` 里。可报表页里还有 URL、查询缓存、勾选的行和编辑抽屉里的草稿，这些状态分别该由谁持有、什么时候要上提或进 store，是[一份界面状态该由谁持有？](./state-ownership-and-composition.md)要回答的问题。若一次排序让输入变慢，见[昂贵更新时，怎样让输入保持即时？](./urgent-and-deferred-updates.md)；若要测量和减少 render 工作，见[React 渲染慢时，先改什么？](../delivery/react-rendering-optimization.md)。
+这次排序有两个可分开看的结果：列表在 DOM 里换位时，May 和 April 仍各有自己的身份；网络响应到达时，请求编号决定它能否确认当前选择。先看[三种框架怎样实现同一次换序](./virtual-dom-and-framework-selection.md)，再决定完整报表页里的排序、行数据、勾选和草稿该放在哪里。[一份界面状态该由谁持有？](./state-ownership-and-composition.md)
 
 > [!info]- 来源
 >

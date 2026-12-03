@@ -1,65 +1,45 @@
 # 一次点击怎样传播到处理器，处理器该怎样注册和清理？
 
-用户点的是“最早优先”按钮里的文字或箭头，处理器却要拿到按钮本身和它的 `data-sort`。本章回答浏览器怎样把一次输入派发给监听器、监听器该挂在哪里、怎样注册和移除，以及键盘、指针、尺寸和滚动各自的事件契约。沿用主线一的报表页，读者手上已有上一章[怎样查询和修改 DOM？](./dom-queries-and-updates.md)里的 HTML 片段（`#sort-controls`、`data-sort`、`#reports`，以及那一章给按钮文字 `span` 加上的 `class="sort-label"`）和能把行重排成 April、May 的 `applySort(intent, activeButton)`；本章要让一次点击调用它。
+点中“最早优先”里的文字或箭头时，浏览器命中的可以是按钮里的子元素。排序需要的却是按钮上的 `data-sort`。上一章已经给出了[报表 HTML 和 `applySort(reports, controls, sort)`](./dom-queries-and-updates.md)，本章用这次点击连起命中的节点、监听器的位置和排序值。再用拖动和尺寸变化看同一类选择：应该监听哪个对象，要保留什么状态，页面区域移除时怎样清理。
 
 ## 注册和移除监听器
 
-`addEventListener(type, listener, options)` 给一个节点添加监听器，事件名不带 `on` 前缀，写 `"click"`、`"keydown"`。另一种写法 `element.onclick = handler` 每个元素只有一个槽位，赋新函数会替换旧的；多段代码都要监听同一事件时，用 `addEventListener()` 各自注册、各自移除。
+假设工具栏除了排序还要记录点击。用 `element.onclick = handler` 只有一个槽位，记录函数会覆盖原有的排序函数。用 `addEventListener(type, listener, options)` 可以各自注册，也可以只移除记录功能。事件名写 `"click"` 或 `"keydown"`，省去 `on` 前缀。
 
-移除有三种方式：
+监听器的寿命跟着用途走。只关闭日志、只响应一次、撤掉整块区域，可以分别这样处理。
 
-- **`removeEventListener()`。** 必须传入注册时的**同一个函数引用**和相同的 `capture` 设置。当场写一个新箭头函数，或者传 `handler.bind(x)` 的又一次结果，都是另一个函数，移除不会生效。
+- **`removeEventListener()`。** 在同一目标上用同一事件名、同一个函数引用和相同的 `capture` 设置移除。这里的 `capture` 决定是否在事件向目标传播的路上接收，下节会跟踪这段路径。重写一个箭头函数或重新调用一次 `bind()` 都会得到另一份函数引用。
 - **`{ once: true }`。** 监听器第一次运行前就被移除，适合只响应一次的事件。
-- **`{ signal }`。** 把同一个 `AbortSignal` (中止信号)传给多个监听器，页面区域销毁时调用一次 `controller.abort()`，它们全部移除，不必保存每个函数引用。`AbortSignal` 本身的语义见[取消、超时和并发上限各自停得住什么？](../javascript/cancellation-timeouts-and-concurrency.md)。
+- **`{ signal }`。** 一个区域可以同时监听自己的点击和窗口尺寸变化。两个监听器共享一个 `AbortSignal` (中止信号)，移除区域时用一次 `abort()` 把它们一起清掉。窗口仍在，即使区域已移除也要清理它上面的监听器。信号的完整语义见[取消、超时和并发上限各自停得住什么？](../javascript/cancellation-timeouts-and-concurrency.md)。
 
 ~~~javascript
 const region = new AbortController();
 const controls = document.querySelector("#sort-controls");
 
-function logClick(event) { console.log(event.type); }
-controls.addEventListener("click", logClick);
-controls.removeEventListener("click", logClick); // 同一引用，移除成功
+function logEvent(event) { console.log(event.type); }
+controls.addEventListener("click", logEvent);
+controls.removeEventListener("click", logEvent); // 同一引用，移除成功
 
-controls.addEventListener("click", logClick, { signal: region.signal });
-window.addEventListener("resize", logClick, { signal: region.signal });
+controls.addEventListener("click", logEvent, { signal: region.signal });
+window.addEventListener("resize", logEvent, { signal: region.signal });
 region.abort(); // 两个监听器一起移除
 ~~~
 
-### 监听器里的 this 指向谁
-
-普通函数的 `this` 不由定义位置决定，而由调用方式决定：`obj.method()` 里是 `obj`，单独调用时在严格模式下是 `undefined`。DOM 调用监听器时，把注册监听器的那个节点（即后文的 `event.currentTarget`）作为 `this` 传入。箭头函数没有自己的 `this`，沿用定义处外层的值，DOM 换不掉它。所以在监听器里读节点，最稳的写法是显式读 `event.currentTarget`，不依赖 `this`：
-
-~~~javascript
-const button = document.createElement("button");
-const wrapper = document.createElement("div");
-wrapper.append(button);
-document.body.append(wrapper);
-const results = [];
-
-wrapper.addEventListener("click", function (event) {
-  results.push(this === event.currentTarget && this === wrapper
-    && event.target === button);
-});
-wrapper.addEventListener("click", (event) => {
-  results.push(event.currentTarget === wrapper && event.target === button);
-});
-button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-results; // [true, true]
-~~~
-
-想让监听器调用某个对象的方法，常写 `el.addEventListener("click", obj.handle.bind(obj))`；这样得到的是新函数，要移除就得把它存进变量。`this` 的完整规则见[函数里的变量和 this 从哪来？](../javascript/scope-closures-and-this.md)。
-
 ## 一次点击沿哪条路径传播？
 
-浏览器派发事件时，先确定 event path (传播路径)：从 `Window` 经 Document 一直到被点中的节点。监听器在三个阶段运行：
+浏览器先根据命中的节点确定 event path (传播路径)。在报表页的普通 DOM 树里，这条路径从 `Window` 经 `Document` 和各级祖先到达目标。不同监听器按阶段接手同一次点击。
 
 1. **capture phase (捕获阶段)**：从 `Window` 向内，运行用 `{ capture: true }` 注册的监听器。
 2. **target phase (目标阶段)**：在目标节点上，先运行捕获监听器，再运行普通监听器。
 3. **bubble phase (冒泡阶段)**：从目标的父节点向外，运行普通监听器。只有 `bubbles` 为 true 的事件才有这一段，`click` 会冒泡。
 
-被点中的节点是哪个，取决于命中位置。点按钮上的文字时，目标是 `.sort-label` 这个 `span`；点 SVG 箭头的可见描边时是 `<path>`；点图标里没有描边的留白处则可能是 `svg`。SVG 元素是否命中，按可见的 fill/stroke 和 `pointer-events` 规则判断。
+被点中的节点取决于命中位置。点文字，目标是 `.sort-label` 这个 `span`。点 SVG 箭头的可见描边，目标是 `path`。点图标留白，目标可能是 `svg`，取决于 SVG 的可见填充、描边和 `pointer-events` 规则。后两条路径都不经过文字所在的 `span`。
 
-下面的代码只打印顺序：
+### target 与 currentTarget
+
+`event.target` 在这次普通 DOM 派发中一直指最初命中的节点。`event.currentTarget` 随监听器变化，指当前监听器挂在哪个对象上。事件派发结束后，`currentTarget` 会重置为 `null`。异步使用时，先在监听器里存下节点或所需字段。
+
+给文字和它的几个祖先各装一个日志，观察同一次点击怎样走过不同节点。点“Oldest first”时，五次回调中的 `target` 都是 `span`，`currentTarget` 则依次是 `body`、`span`、按钮、工具栏、`body`。
 
 ~~~javascript
 const controls = document.querySelector("#sort-controls");
@@ -75,47 +55,65 @@ document.body.addEventListener("click", () => console.log("body bubble"));
 // body capture → span target → button bubble → controls bubble → body bubble
 ~~~
 
+图用上面同一条路径。工具栏那一格展示应用实际要装的委托监听器，代替同位置的 `controls bubble` 日志。顺着箭头看 `target` 怎样保持为 `span`，以及应用在哪一格取出 `oldest`。
+
 ![普通 DOM 树中 click 的监听器顺序，以及 target 与 currentTarget 的变化](resources/dom-manipulation-and-events-event-path.svg)
 
-图中 `#sort-controls` 一层画的是后文的委托监听器，它在事件冒泡到工具栏时接手，不是上面只打印日志的 `controls bubble`。点箭头描边时路径是 `path → svg → button → #sort-controls → body`，点图标留白时从 `svg` 开始；两条路径都不经过 `span`。
+### 监听器里的 this 指向谁
 
-### target 与 currentTarget
+DOM 调用普通函数监听器时，把 `currentTarget` 作为 `this`。如果工具栏用普通函数监听点击，`this` 就是工具栏。箭头函数的 `this` 来自定义处的外层，直接用 `event.currentTarget` 就能用两种写法得到同一个工具栏。
 
-在一次普通 DOM 派发里，`event.target` 始终是最初命中的节点；`event.currentTarget` 是当前正在运行的监听器所注册的节点。点文字时，`target` 一直是 `span`，`currentTarget` 依次是 `body`、`span`、按钮、工具栏、`body`。派发结束后 `currentTarget` 被重置为 `null`，所以异步回调里读它会落空，要先存成局部变量。
+~~~javascript
+const controls = document.querySelector("#sort-controls");
+const button = controls.querySelector('button[data-sort="oldest"]');
+const results = [];
+
+controls.addEventListener("click", function (event) {
+  results.push(this === controls && this === event.currentTarget && event.target === button);
+});
+controls.addEventListener("click", (event) => {
+  results.push(event.currentTarget === controls && event.target === button);
+});
+button.click(); // 脚本点的是 button，不经过对文字或图标的命中检测
+results; // [true, true]
+~~~
+
+若用 `obj.handle.bind(obj)` 绑定监听器里的 `this`，先存下返回的函数，之后才能用同一引用移除。完整规则见[函数里的变量和 this 从哪来？](../javascript/scope-closures-and-this.md)。
 
 ## 哪些事件不冒泡，影子边界又改变什么？
 
-不是所有事件都会冒泡到祖先，依赖冒泡的代码要先确认这一点：
+工具栏用普通监听器接住后代的 `click`，靠的是事件会冒泡。决定把监听器挂在祖先时，先看这种事件会不会走到冒泡阶段。
 
 - **焦点。** 输入框获得、失去焦点时派发的 `focus` 和 `blur` 不冒泡；父级要统一处理焦点变化，监听会冒泡的 `focusin` 和 `focusout`。
 - **元素滚动。** 元素滚动时派发的 `scroll` 不冒泡，要监听在实际滚动的那个容器上（见后文）。
 
-Shadow DOM (影子 DOM)还会改变外部看到的目标。组件内部的节点被点击后，影子树外的监听器读到的 `target` 会被 retarget (重定向)为该组件的宿主元素，内部结构不外泄。事件能否穿出影子边界由 `composed` 决定，能否向祖先冒泡由 `bubbles` 决定，两者是不同的开关。本章其余例子都在普通文档树中。
+组件把按钮放进 Shadow DOM (影子 DOM) 时，还要问这次事件能否穿过影子边界。以影子树内的原生点击为例，外部监听器能收到事件，但 `target` 会被 retarget (重定向)为组件的宿主元素，外部的 `closest()` 无法从这个宿主找回内部按钮。`composed` 决定能否穿过这个边界，`bubbles` 决定是否沿路径冒泡。下面的报表工具栏仍在普通文档树里。
 
 ## 事件委托：在父级处理一组子控件
 
 只有两个固定按钮时，可以逐个注册，从 `currentTarget` 读各自的排序值。若工具栏会动态增加按钮，就要在每次插入时注册。点击事件可以冒泡到工具栏，因此可以统一在工具栏监听。
 
-冒泡让祖先能收到后代上的事件。event delegation (事件委托)利用这一点：在共同的父级注册一个监听器，处理一组子控件，包括之后才插入的控件。它适用于三个条件同时成立的场景：事件会冒泡；父级确实拥有这些子控件；能从 `event.target` 可靠地判断事件属于哪个控件。委托减少的是注册次数和插入新控件时的重新注册，每次派发和处理器本身的计算并不会变少。
+event delegation (事件委托)把一组子控件的监听放到共同的父级。事件要能冒泡到父级，父级要负责这些控件，且能从命中的元素认出具体控件。这样插入新按钮时可以沿用同一个监听器，代价是每次收到点击都需要判断命中的是谁。
 
 报表页的工具栏正好满足这些条件。处理器从命中的节点出发，向上找到带 `data-sort` 的按钮，再交给上一章的 `applySort()`：
 
 ~~~javascript
 const controls = document.querySelector("#sort-controls");
+const reports = document.querySelector("#reports");
 
 controls.addEventListener("click", (event) => {
   const target = event.target instanceof Element ? event.target : null;
   const button = target?.closest("button[data-sort]");
   if (!button || !controls.contains(button)) return;
 
-  const intent = button.dataset.sort; // 点“最早优先”时得到 "oldest"
-  applySort(intent, button);
+  const sort = button.dataset.sort; // 点“最早优先”时得到 "oldest"
+  applySort(reports, controls, sort);
 });
 ~~~
 
-主线一的 `/reports.js` 注册的就是这样一个监听器，只是那里调用重建列表的 `renderReports()`；这里换成上一章移动节点的 `applySort()`，委托部分完全相同。逐步看这次点击：
+首章的 `/reports.js` 已使用这段委托。这里接上上一章的新排序函数，以命中文字为例。
 
-1. 用户点“Oldest first”文字，`event.target` 是 `span`；点箭头时是 `path` 或 `svg`。`instanceof Element` 排除了文本节点等非元素目标。
+1. 事件冒泡到工具栏，`event.target` 仍是 `span`，`currentTarget` 是工具栏。`instanceof Element` 先确认目标能调用元素查询方法。
 2. `closest("button[data-sort]")` 从目标自身开始向上找，找到“最早优先”按钮。
 3. `closest()` 可能一路找到工具栏之外的祖先，`controls.contains(button)` 确认按钮属于这个工具栏。
 4. 读出 `button.dataset.sort` 得到 `"oldest"`，`applySort()` 把行移成 April、May，并把两个按钮的 `aria-pressed` 改为 `"false"`、`"true"`。
@@ -126,23 +124,23 @@ controls.addEventListener("click", (event) => {
 
 ## 默认动作和传播控制是两回事
 
-工具栏里的按钮都写了 `type="button"`。不写时，表单里的 `<button>` 默认是提交按钮，点击会提交表单（表单控件的默认行为见[表单控件怎样命名、提交和校验，才对所有人可用？](../html-css/accessible-forms-and-submission.md)）。这种浏览器自带的 default action (默认动作)和事件传播是两件事，各有各的开关：
+假设把工具栏放进筛选表单。按钮若没声明 `type="button"`，点击除了运行排序监听器，还可能触发表单提交。表单提交是浏览器的 default action (默认动作)。要保留点击传播、只去掉提交，优先给排序按钮写明类型。需要在监听器里处理时，则看要取消的是默认动作还是后续传播。表单按钮的规则见[表单控件怎样命名、提交和校验](../html-css/accessible-forms-and-submission.md)。
 
 | 方法 | 作用 | 不做什么 |
 |---|---|---|
 | `preventDefault()` | 取消默认动作；前提是事件 `cancelable` 为 true，且监听器不是 passive | 不停止传播 |
-| `stopPropagation()` | 不再传到路径上的下一个节点；当前节点本轮其余监听器照常运行 | 不取消默认动作 |
+| `stopPropagation()` | 当前这一组监听器运行完后停止继续传播 | 不取消默认动作 |
 | `stopImmediatePropagation()` | 在上一行基础上，跳过当前节点本轮其余监听器 | 不取消默认动作 |
 
 “本轮”指同为捕获或同为普通监听器的一组。目标节点上有一个特例：浏览器先跑目标上的捕获监听器，再跑普通监听器（两轮里 `eventPhase` 都是 `AT_TARGET`）；若捕获监听器调用了 `stopPropagation()`，目标上的普通监听器也会被跳过。
 
 ### passive 监听器
 
-滚轮或触摸监听器若不需要阻止浏览器滚动，可以声明 `{ passive: true }`。浏览器因此不必等监听器跑完再滚动；被动监听器里调用 `preventDefault()` 不起作用。DOM 标准还规定：注册在 `Window`、Document、`documentElement` 或 `body` 上的 `touchstart`、`touchmove`、`wheel`、`mousewheel` 监听器，未显式设置 `passive` 时默认就是 passive。确实要拦截滚动时，显式写 `{ passive: false }`，并在调用 `preventDefault()` 前检查 `event.cancelable`。
+如果监听滚轮或触摸只是为了观察，就把监听器声明为 passive (被动)，即 `{ passive: true }`。浏览器因此可以继续滚动，无须等待回调决定是否取消。注册在 `Window`、`Document`、`documentElement` 或 `body` 上的 `touchstart`、`touchmove`、`wheel`、`mousewheel` 监听器，默认就是 passive。确实需要拦截时，显式写 `{ passive: false }`，并在调用 `preventDefault()` 前检查 `event.cancelable`。
 
 ## 移动端的点击延迟与触摸手势
 
-触摸手势也有默认动作。部分移动浏览器在一次轻触后会等一会儿，判断它是否是双击缩放，于是 `click` 晚到。这只在特定条件下发生；Chrome 的诊断文档说明，初始视口未针对移动设备设置时，点击可能延后最多 300 毫秒，其他浏览器各有差异。
+触摸时，浏览器还要区分轻触、滚动和缩放。在部分移动浏览器上，第一次轻触后要等一会儿判断是否还有第二下，以便识别双击缩放。Chrome 的诊断文档把初始视口未适配移动端的这段等待写为最多 300 毫秒。遇到的若是这段等待，解决点在视口和手势设置。
 
 处理顺序是：
 
@@ -160,11 +158,11 @@ controls.addEventListener("click", (event) => {
 
 3. 不要用 `touch-action: none` 全局禁止触摸操作；除非在目标设备上实测仍有问题，也不要同时在 `touchend` 和 `click` 上触发同一动作，否则触摸后浏览器派发的 `click` 会让动作执行两次。
 
-原生 `<button>` 自带键盘激活（Enter 和空格）；用 `role="button"` 自制的按钮要自己补上键盘行为，这就要读懂键盘事件。
+使用原生 `<button>` 还有一个好处。聚焦后按 Enter 或空格也会触发激活，排序仍可走同一个 `click` 监听器。像方向键移动卡片这样的额外操作，才需要单独解释按下的是哪个键。
 
 ## 键盘事件：按键含义、物理位置与自动重复
 
-`keydown` 表示按下，`keyup` 表示释放；系统开启自动重复时，按住不放会持续产生 `keydown`。`key` 是当前布局和修饰键下的按键含义，`code` 是物理按键位置，`repeat` 标出自动重复。下表是美式键盘上的三个独立情形：
+键盘事件有三种常用信息。`key` 是当前布局和修饰键下的按键含义，`code` 是物理按键位置，`repeat` 标出按住后的自动重复。`keydown` 表示按下，`keyup` 表示释放。下表用美式键盘上的同一物理键说明这三个值可以怎样变化。
 
 | 收到的 `keydown` | `key` | `code` | `repeat` |
 |---|---|---|---|
@@ -178,7 +176,7 @@ controls.addEventListener("click", (event) => {
 
 ## 指针拖动：坐标、捕获与三种结束
 
-鼠标专用控件可以用 `mousedown`、`mousemove`、`mouseup`。指针拖出卡片后，若只监听卡片，可能收不到移动和松开。要支持触摸和笔，可以用统一的指针事件，再用 `setPointerCapture()` 让这根指针离开卡片后，事件仍以卡片为目标。
+下面单独做一张可移动的 May 报表卡片，关注用户用鼠标、手指或笔按住并拖出卡片的情况。若只在卡片上监听鼠标移动和松开，出界后就可能收不到事件。用统一的指针事件，再让卡片捕获发起拖动的那根指针，拖出卡片后也能继续更新位置。
 
 Pointer Events (指针事件)把鼠标、触摸和笔统一成 `pointer*` 事件。一次拖动有一个开始和三种结束：
 
@@ -195,7 +193,7 @@ Pointer Events (指针事件)把鼠标、触摸和笔统一成 `pointer*` 事件
 | `pageX / pageY` | 文档 | 指针在页面内容坐标中的哪里 |
 | `screenX / screenY` | 屏幕 | 指针相对设备显示区域的位置 |
 
-下面把一张报表卡片放进定位容器。卡片的位移等于指针 client 坐标的变化量，起点是卡片相对容器的 `offsetLeft` / `offsetTop`（这组属性的参照系见[DOM 改动后浏览器重做了什么，读几何值为什么会卡住脚本？](./rendering-pipeline-and-forced-layout.md)）。例子假设容器没有缩放或旋转、拖动期间不滚动；有变换或滚动时，要先把坐标换算到同一参照系。
+卡片放在定位容器里。当容器不滚动、未缩放和旋转时，指针在视口里的位移就是卡片在容器里要加上的位移。按下时保存两份起点，指针的 `clientX` / `clientY`，以及卡片的 `offsetLeft` / `offsetTop`。例如卡片从 `(0, 0)` 开始，指针由 `(100, 60)` 移到 `(128, 76)`，卡片就写到 `(28, 16)`。有变换或滚动时，要先统一坐标参照。卡片起点怎样测，见[几何 API 一章](./rendering-pipeline-and-forced-layout.md#offsetLeft%20相对谁：offsetParent%20的三种情况)。
 
 ~~~html
 <div id="report-canvas">
@@ -258,7 +256,7 @@ card.addEventListener("keydown", (event) => {
 });
 ~~~
 
-正常松开时，`pointerup` 先到，把 `drag` 清空并保留新位置；随后自动释放捕获产生的 `lostpointercapture` 因 `drag` 已为空而被忽略。只有 `pointercancel` 或意外丢失捕获时，卡片才回到起点。键盘路径每个方向键 `keydown` 移动一步，所以按住方向键会连续移动；`preventDefault()` 阻止方向键滚动页面。
+同一次拖动以 `drag.pointerId` 为准。正常松开时，`pointerup` 先清空 `drag`，卡片留在 `(28, 16)`，接着到来的 `lostpointercapture` 看到没有当前拖动就返回。若先收到 `pointercancel` 或意外丢失捕获，卡片回到 `(0, 0)`。方向键则走单独的路径，每次 `keydown` 移 8 个 CSS 像素，按住 Shift 时移 24 个。`preventDefault()` 阻止这些方向键再滚动页面。
 
 `touch-action: none` 禁止从卡片上开始的平移和缩放，否则触摸拖动会被浏览器当作滚动并触发 `pointercancel`。它只放在确实需要拖动的小控件上，页面其余区域照常滚动。同理，`contextmenu`、`selectstart` 的默认动作可以在特定的自定义交互上取消，但全页禁用右键菜单或文字选择会拿走浏览器本身的操作，也起不到任何安全作用。
 
@@ -287,7 +285,7 @@ function disposeCard() {
 
 这些事件都可能高频触发，处理器只做界面确实需要的更新；需要限频时，debounce 和 throttle 的语义见[怎样包装一个函数而不弄丢参数、this 和结果？](../javascript/wrapping-functions.md)。
 
-决定用哪种 API 时，直接检测能力，不要按浏览器品牌猜。`navigator.language` 是浏览器报告的首选语言，不是国籍；`navigator.platform` 和 `navigator.userAgent` 是平台和 user-agent 字符串，证明不了某个 API 可用，读取它们还会增加隐私暴露。更一般的能力检测与 polyfill 取舍见[用一个新 API 之前，怎样确认运行时真的支持？](../javascript/feature-availability.md)。
+下例记录宽度用来诊断图表在哪种尺寸下显示异常。能观察容器时记录其内容盒宽度。否则只记录视口宽度，放在另一个字段，图表仍需要测容器才能按实际宽度重画。用 `typeof ResizeObserver === "function"` 直接检测所需能力。
 
 ~~~javascript
 const reportList = document.querySelector("#reports");
@@ -316,9 +314,11 @@ function stopObservingReport() {
 
 支持 `ResizeObserver` 时记录的是报表容器的实际宽度；退回 `resize` 时只能知道视口变化。移除这块页面区域的代码负责调用 `stopObservingReport()`，监听器和观察器一起清理。
 
+`navigator.language` 报告首选语言，`navigator.platform` 和 `navigator.userAgent` 是平台和浏览器标识。这里关心的是接口能否调用，和这些字符串无关。更多例子见[用一个新 API 之前，怎样确认运行时真的支持？](../javascript/feature-availability.md)。
+
 ## 交给 React 时交出的是意图
 
-如果报表页改由 React 管理，浏览器照常派发 `click`，变化的是处理器做什么：它从按钮读出排序意图 `oldest`，交给 state (状态)更新，由 React 计算新界面并提交 DOM 变化，而不是像 `applySort()` 那样直接移动节点。浏览器这一侧交出的是事件和当前 DOM，应用拿到的是“排序变为 `oldest`”这个意图。React 管理的节点若另用 DOM API 改动，下一次提交可能把修改覆盖掉。React 怎样把意图变成界面，见[React 怎样把一次用户操作变成界面更新？](../ui-state/react-update-model.md)。
+如果报表页改由 React 管理，浏览器照常派发 `click`。应用仍从按钮读出 `oldest`，接下来交给 React 的是一次 state (状态)更新，由 React 计算并提交新行序。直接移动 React 管理的节点，下次提交可能覆盖这次移动。React 接手后的步骤见[React 怎样把一次用户操作变成界面更新？](../ui-state/react-update-model.md)。
 
 > [!info] React 19 实例：事件对象与 currentTarget（核对 React DOM v19.2.0，2026-11-12）
 > React 16 及更早的 Web 事件会复用事件对象，处理器结束后异步读字段前需要保存值或调用 `persist()`。React 团队说明，现代浏览器下这份复用带来的性能收益有限，而且容易让异步代码读到空值。React 17 起移除 Web 事件池，事件仍按树传播。每次监听器的 `currentTarget` 仍只在调用期间有效。
@@ -341,7 +341,9 @@ function stopObservingReport() {
 
 ## 处理器返回之后
 
-到这里，一次点击已经从命中的 `span` 或 `path` 冒泡到工具栏，委托监听器找到按钮、读出 `oldest`，同步把 DOM 改成 April、May，并把按钮状态写进 `aria-pressed`。处理器返回时屏幕上还是旧画面：浏览器要在下一次渲染机会重算样式、布局和绘制，而处理器里若读几何值，还可能当场逼浏览器先算布局。这是[DOM 改动后浏览器重做了什么，读几何值为什么会卡住脚本？](./rendering-pipeline-and-forced-layout.md)要回答的问题；处理器何时能运行、渲染机会排在哪里，见[事件循环怎样安排任务、微任务和渲染？](./event-loop-tasks-and-rendering.md)。应用层自己实现的发布/订阅与浏览器事件派发有相似的重入问题，见[同步事件总线在分发途中增删监听器会怎样？](../javascript/event-bus-and-observer-patterns.md)。
+回到原生报表页。工具栏接到点击后得到 `oldest`，`applySort()` 已把两个原有节点移成 April → May，并更新 `aria-pressed`。下一章从这个新 DOM 和屏幕上的旧画面出发，看[哪些结果要重算，以及在处理器里测尺寸为什么可能把布局提前](./rendering-pipeline-and-forced-layout.md)。
+
+如果应用自己实现发布与订阅，可以对照[同步事件总线在分发途中增删监听器会怎样？](../javascript/event-bus-and-observer-patterns.md)。
 
 > [!info]- 来源
 > - 监听器注册、移除匹配（回调与 capture）、`once`、`signal`、passive 默认值与 `preventDefault()` 条件：[WHATWG DOM Standard, addEventListener](https://dom.spec.whatwg.org/#dom-eventtarget-addeventlistener)，Living Standard，核对于 2026-11-12。

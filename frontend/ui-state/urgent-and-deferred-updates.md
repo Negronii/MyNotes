@@ -1,14 +1,14 @@
 # 昂贵更新时，怎样让输入保持即时？
 
-本章回答：当一次状态更新会触发昂贵的 render 时，怎样让输入框、按钮这类直接反馈先到，让结果列表或新视图稍后跟上，以及在等待代码或数据时是保留旧界面还是显示加载提示。读者已经知道一次更新怎样经过 render 和 commit；这里要区分的是 React 给不同更新安排的优先级。
+前面的请求和保存已经能把结果交给正确的界面。即使结果都在本地，输入一变就重算整张列表也可能让输入框卡住。本章先用搜索说明怎样让输入与昂贵的列表各自更新，再用查看摘要说明等待代码或数据时怎样保留可用的界面。
 
-**案例。** 沿用主线一的报表页，行数据已经取到。本章跟踪两个场景：一是用户在新增的搜索框里输入标题，结果列表 `ReportResults` 按搜索词 `query` 过滤；二是用户点新增的“查看摘要”按钮，切换到一个按需加载的摘要模块 `ReportSummary`。行为按 React 19.3 与 React DOM 19.3 核对。
+**案例。** 回到报表 42 的明细页，浏览器已经拿到 May 和 April。本章用这两行展示状态的先后。只有数据更多、列表渲染实测占用主线程时，才有必要做这项优化。行为按 React 19.3 与 React DOM 19.3 核对。
 
 ## 紧急更新与可延后的更新
 
 最直接的写法是让输入框和列表都从 `query` 取值，输入一个字符就一起更新。只有 May、April 两行时，这样写简单，结果也能同步跟上。如果大量行组件的 render 占住主线程，新字符要等列表一起算完才能显示，下一次输入也可能排队。输入框要及时显示新字符，这是 urgent update (紧急更新)。列表短暂显示上一轮结果，用户通常还能继续打字。
 
-React 能把这两类工作分开，先提交紧急的部分，再在后台计算可延后的部分。后台 render 进行中若有新的紧急更新到来，React 可以放弃这轮计算，按最新输入重来。被放弃的那部分可能白算一遍，界面也需要说明列表暂时对应的是旧搜索词。
+React 可以先提交紧急的部分，再尝试可延后的 render。期间收到更新的输入，可以放弃尚未提交的计算，先显示输入、随后按最新值重来。代价是部分计算可能白做，列表暂时对应的旧搜索词也需要在画面上有提示。
 
 这里的后台 render 仍在主线程上。React 可以在处理组件之间让出主线程，一个组件内部的 `reports.filter(...)` 一旦开始，仍要运行到结束。
 
@@ -16,13 +16,13 @@ React 能把这两类工作分开，先提交紧急的部分，再在后台计�
 
 如果输入会发请求，可以用 [debounce (防抖)](../javascript/wrapping-functions.md#debounce%20与%20throttle：闭包里的计时状态) 合并连打的输入。这里的行已在本地，若设成停止输入 300 ms 后再算，主线程有空也得等满 300 ms。
 
-搜索框的 `query` 是紧急状态，直接由 `onChange` 更新。结果列表用 `useDeferredValue(query)` 返回的 `deferredQuery`。React 会先用上次提交的值渲染，再尝试把新值交给列表。`isStale = query !== deferredQuery` 表示列表暂时对应旧搜索词，可以据此提示用户。
+输入框读 `query`，由 `onChange` 立即排入新值。结果列表 `ReportResults` 读 `useDeferredValue(query)` 返回的 `deferredQuery`。更新时 React 先让输入用新值提交，列表仍收到上一次的延后值，再尝试把新查询词交给列表。两值不同时，`isStale` 为真，页面提示列表正在追赶。
 
 假设初始搜索词为空，列表显示 May、April。用户一次把搜索框填成 `apr`（例如粘贴），React 分两轮处理这次输入：
 
 ![useDeferredValue 先在紧急轮提交输入框与陈旧提示并跳过结果列表，再在可被放弃的后台轮提交 April](resources/react-deferred-value-lanes.svg)
 
-图中是 React 的提交次序，不承诺每一步都单独绘制成一帧；第 ② 步为什么能跳过列表，见下文 memo 一节。
+读图时看最右列如何从“两行、输入为空”变为“仍是两行、输入 apr”，最后只剩 April。第 ② 步依赖下节的 `memo`，因为这次传给列表的搜索词和数组都还一样。左下的虚线是第 ③ 步计算期间又收到输入的分支，会回到紧急更新再重算列表。图展示提交顺序，实际可能只看到最后一次绘制。
 
 > [!example]- 完整示例：输入状态与结果列表
 >
@@ -70,14 +70,14 @@ React 能把这两类工作分开，先提交紧急的部分，再在后台计�
 
 两个前提决定这个方案是否成立：
 
-- **输入状态必须保持紧急。** 如果把 `setQuery` 本身包进 Transition，`useDeferredValue` 会直接返回新值，不再多安排一轮延后 render，输入框也失去即时响应。
+- **输入状态保持紧急。** 若把 `setQuery` 本身标为 Transition (过渡更新)，`useDeferredValue` 在这次更新中直接返回新值。输入与列表无法按图那样分两轮提交。
 - **结果组件必须能在紧急那一轮被跳过**，下一节解释。
 
 ## memo 边界决定能否跳过旧列表
 
 图中第 ② 步能跳过 `ReportResults`，靠的是 `memo` (记忆化组件)：它按浅比较检查 props，`reports` 和 `query` 都没变就跳过这次 render。没有这道边界，紧急 render 会用旧的 `deferredQuery` 把整个列表重算一遍，输入照样变慢。
 
-浅比较比的是引用。`reports` 必须在输入期间保持同一个数组、也不被原地修改；父组件若每次 render 都传一个新数组，`memo` 就会认为 props 变了。`memo` 是性能优化，不是正确性保证。项目配置了 React Compiler (React 编译器)并核对过编译结果时，编译器可能自动建立同样的跳过边界；本例显式写 `memo`，让因果关系在没有编译器时也看得见。怎样测量和建立 memo 边界，见[React 渲染慢时，先改什么？](../delivery/react-rendering-optimization.md)。
+默认用 `Object.is` 逐项比较 props，搜索词按字符串值比，数组按引用比。只改输入时应保留 `reports` 的引用，真正换数据时再传新数组。若父组件每次创建新数组，紧急轮仍会重算列表。React Compiler (React 编译器)也可能自动建立这种复用，本例直接用 `memo` 标出依赖。[React 渲染慢时，先改什么？](../delivery/react-rendering-optimization.md)
 
 ## deferred 不是 debounce
 
@@ -89,11 +89,11 @@ React 能把这两类工作分开，先提交紧急的部分，再在后台计�
 
 ## useTransition：把一次界面切换标为非紧急
 
-第二个场景独立于搜索：搜索框为空，列表按“最早优先”显示 April、May；用户点“查看摘要”，而摘要模块的代码可能还没下载。
+现在换一个独立场景，先清空搜索。按“最早优先”显示完整的 April、May，再点“查看摘要”，切换到按需加载的 `ReportSummary`。这次要安排的是整个视图的切换。
 
-摘要已经就绪且渲染很轻时，直接调用 `setView("summary")` 就够了。若摘要模块还在下载，同一等待边界里的列表可能被加载提示换掉。手写“先加载、再切换”需要处理用户中途改点别处的情况。这里仍在点击时设置新视图，让 React 在等待时保留同一边界内已经显示的列表。
+摘要已经就绪、渲染很轻时，直接 `setView("summary")` 就够了。若代码还在下载，视图所在的 Suspense 边界可以用 fallback (等待占位) 暂时代替它，但用户会失去原来还能看的列表。给切换加上 Transition 后，React 可以保留这块边界已显示的列表，等到摘要就绪再切换。
 
-`useTransition` 返回 `[isPending, startTransition]`。`startTransition(fn)` 会**立即同步**调用 `fn`，并把 `fn` 里排入的状态更新标为 Transition (过渡更新)。它标记的是更新的优先级，不会推迟处理器的执行。`isPending` 在这次 Transition 完成前为 `true`，可用来给出轻量的等待反馈。Transition 可被更紧急的更新打断，所以不能用它更新受控文本输入的值。
+`useTransition` 返回 `[isPending, startTransition]`。`startTransition(fn)` 立即调用 `fn`，给它同步排入的状态更新标记优先级。`isPending` 在切换完成前可用来显示“正在准备摘要”。既然 Transition 可被更紧急的更新打断，受控文本输入仍需要直接更新自己的值。
 
 ~~~tsx
 const ReportSummary = lazy(() => import("./ReportSummary.js"));
@@ -116,7 +116,7 @@ function openSummary() {
 - 集成了 Suspense 的框架或数据读取库（例如下面的 TanStack `useSuspenseQuery`）；
 - 带 `precedence` 属性的样式表。
 
-边界统一处理这块界面何时能显示，代码或数据仍由各自的读取方提供。写在 `useEffect` 或事件处理器里的普通 `fetch` 仍需自行维护加载状态。
+边界处理的是 render 当下发现的等待。资源就绪后，React 重试这块子树的 render。写在普通 Effect 或事件处理器里的 `fetch` 要自行维护请求状态，因为 render 并没有读到那份在途的 Promise。
 
 “资源还没就绪”不等于“把已有页面换成加载提示”。同一个边界在等摘要模块时，显示什么取决于它是否已经有内容，以及这次更新是不是 Transition：
 
@@ -182,7 +182,7 @@ function openSummary() {
 
 单个客户端请求可以在 [Effect 中读取并管理结果](react-update-model.md)。如果框架已在服务端启动读取，等客户端提交后再从 Effect 发请求会白等一段时间。把框架提供的 Promise 交给组件，就能在渲染时读取同一次请求的结果。
 
-React 19 的 `use(promise)` 在 render 中读取 Promise：pending 时挂起，交给最近的 Suspense；履行后返回值；拒绝时交给最近的错误边界。
+React 19 的 `use(promise)` 在 render 中读取 Promise。第一次读到 pending 时挂起，最近的 Suspense 接手等待。等同一个 Promise 履行，重试 render 读到已有结果，才能提交界面。若它被拒绝，错误交给最近的错误边界。
 
 **同一次读取的 render 与重试要复用同一个 Promise。** 若写成 `use(fetchSummary())`，每次 React 重试渲染都会再次发起读取，React 也会对未缓存的 Promise 发出警告。让服务端组件创建 Promise 后传下来，或由支持 Suspense 的数据框架按键缓存。
 
@@ -195,7 +195,7 @@ React 19 中，`useTransition` 返回的 `startTransition` 可以接收 async �
 > [!warning] await 之后的更新要再包一次
 > React 目前不会自动把 `await` 之后排入的状态更新算进同一个 Transition。成功或失败后写状态时，要再用一次 `startTransition` 包住，否则这些更新按普通优先级处理。
 
-一次刷新的流程是：等待期间保留当前摘要文字并显示“正在刷新”；成功后在新的 `startTransition` 里写入新摘要并清除错误；失败时只写错误，保留已有摘要。
+把查看摘要示例中的“当前共有 2 条报表”作为 `initialSummary` 传入。点刷新后先保留这行并显示“正在刷新”。成功后在新的 `startTransition` 中更新摘要、清除错误。失败时保留这行、显示错误。
 
 下面的示例只有一个刷新入口，pending 时禁用按钮即可。如果允许同时刷新两次，先发的读取可能晚到，需要按[请求身份](./server-state-and-optimistic-updates.md#异步结果按身份归属)决定界面用哪份结果。若同一表单的变更必须依次执行，`useActionState` 会让提交排队，每次把上一笔的返回值交给下一笔。
 
@@ -204,8 +204,11 @@ React 19 中，`useTransition` 返回的 `startTransition` 可以接收 async �
 > ~~~tsx
 > import { useState, useTransition } from "react";
 >
-> export function SummaryRefresh({ fetchSummary }: { fetchSummary: () => Promise<string> }) {
->   const [summary, setSummary] = useState("尚未加载摘要");
+> export function SummaryRefresh({ initialSummary, fetchSummary }: {
+>   initialSummary: string;
+>   fetchSummary: () => Promise<string>;
+> }) {
+>   const [summary, setSummary] = useState(initialSummary);
 >   const [error, setError] = useState<string | null>(null);
 >   const [isPending, startTransition] = useTransition();
 >
@@ -240,20 +243,20 @@ React 19 中，`useTransition` 返回的 `startTransition` 可以接收 async �
 
 普通 [`useQuery` 由组件根据状态和数据决定显示什么](server-state-and-optimistic-updates.md#用%20status%20和%20data%20一起决定显示)。若摘要和列表要共用首屏占位，就需要协调两份初次读取。
 
-TanStack Query v5（要求 React 18 及以上）提供 `useSuspenseQuery`，沿用查询键和缓存，把首次等待交给边界。组件从调用返回时，`data` 已有值。若两个查询写在同一组件里，第一个挂起后，第二个要等重试 render 才能启动。摘要和列表彼此独立时，可用 `useSuspenseQueries` 并行发起。v4 的 `useQuery({ suspense: true })` 在 v5 已移除。
+TanStack Query v5 提供 `useSuspenseQuery`，沿用查询键和缓存，把首次等待交给边界。假设摘要和列表都没有缓存，若在同一个组件里连续调用两个 `useSuspenseQuery`，遇到第一个等待就会离开这轮 render，第二个还没执行。两份数据互不依赖时，可用 `useSuspenseQueries` 一次发起。v5 用这些专门的 Hook 替代 v4 的 `useQuery({ suspense: true })`。
 
 首次读取失败和后台刷新失败的处理不同，见[查询错误怎样交给边界](./react-error-boundaries.md#查询错误怎样交给边界（TanStack%20Query%20v5%20实例）)。
 
 ## hydration：客户端首轮必须和服务端 HTML 一致
 
-本章的例子用 `createRoot` 从空挂载点生成界面。如果服务器已经送来了报表 HTML，`createRoot` 会在首次 render 时清掉已有节点。`hydrateRoot` 则把已有节点与客户端首轮 render 对应起来，接上事件处理。要复用这些节点，服务端输出要与客户端首轮输出一致。
+前面的例子都从能输入、能点击的页面开始。若报表像 Next.js 支线那样先交付 HTML，React 第一次在客户端 render 时还要认出已有节点。`createRoot` 用于从头渲染，首次 render 会清掉挂载点的旧内容。`hydrateRoot` 则复用已有节点来接上交互，前提是服务端输出与客户端首轮一致。
 
 不一致时：
 
 - **文本内容或 DOM 结构不匹配**，hydration 失败，React 改为在客户端重新渲染。不匹配发生在某个 Suspense 边界内时，从最近的边界开始重建；没有边界时重建整个根。
 - **属性值不匹配**，React 不保证修补，页面可能保留服务端给出的错误属性。
 
-所以客户端首轮不要读服务端没有的东西（`window` 尺寸、`Date.now()`、浏览器存储），这类值放进 Effect 在挂载后读取，或用 `useSyncExternalStore` 的服务端快照参数提供一致的初始值。
+例如行距偏好只存在浏览器，服务端先输出舒适行距，客户端首轮也使用舒适行距。挂载后再在 Effect 读到“紧凑”并更新。窗口尺寸等外部值也可以用 `useSyncExternalStore` 的服务端快照参数提供一致的起点。[自定义 Hook 怎样读取外部状态](./state-ownership-and-composition.md#自定义%20Hook%20复用行为，不共享状态)
 
 > [!info] 版本差异：根入口与并发特性
 > `useDeferredValue` 和 `useTransition` 自 React 18 提供，React 19 加入异步 Action。React 18 中 `ReactDOM.render` 仍可用但已弃用，它按 React 17 的旧模式运行，不启用并发特性；React 19 已移除这个 API，客户端入口是 `createRoot`（新渲染）或 `hydrateRoot`（接管服务端 HTML）。

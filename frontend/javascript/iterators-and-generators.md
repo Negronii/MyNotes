@@ -1,6 +1,6 @@
 # 迭代器和生成器怎样按需产出值，提前退出时怎样清理？
 
-报表页拿到[上一章的 `loadReport`](./promises-and-async-functions.md#三项请求一起等：loadReport) 交出的权限 `canReadRows === true` 后，可以读取报表 42 的明细。接下来的问题是怎样边读边追加，找到目标行或用户取消时就停止。[取消一章](./cancellation-timeouts-and-concurrency.md)已经说明 `AbortSignal` 能停住哪些工作。
+报表页先从 [`loadReport`](./promises-and-async-functions.md#三项请求一起等：loadReport) 拿到 `canReadRows === true`，再请求报表 42 的明细。上一章的分页接口一开始就知道五个页码；这一支线把接口换成游标分页，要等一页返回后才能知道下一页的地址。页面要边读边追加，找到目标行或用户取消时，就停止继续取行。
 
 ## 报表行要按游标逐页读取
 
@@ -8,11 +8,11 @@
 
 这里有两层“按需”。Fetch 和 `response.json()` 先取得并解析**一整页**；异步生成器再把这一页的行逐个交给消费者。消费循环追加完当前行才要下一项，当前页交付完毕生成器才请求下一页。所以它是按行、按页按需，不是逐字节读取响应体。因为下一页 URL 依赖上一页的游标，页与页只能顺序请求；如果接口事先给出独立页码，才可以改用[有界并发池](./cancellation-timeouts-and-concurrency.md#有界并发池：五页明细，同时最多两页)。
 
-本章说的“清理”指关闭迭代器、释放它持有的资源，不是删除报表行。要写出这个生成器，先看迭代协议。
+提前停下时有两个对象要区分。消费循环可以请求迭代器关闭，网络读取要由 Fetch 收到的中止信号停止。先看循环怎样向迭代器取一个值，再看提前结束时它发出的关闭请求。
 
 ## 迭代协议：iterable 给出 iterator，iterator 逐项交出
 
-iterable (可迭代对象) 负责告诉消费者怎样取得 iterator (迭代器)，迭代器再逐项交出值：
+集合章中的数组展开和并发池中的 `iterator.next()` 都依靠同一对接口。iterable (可迭代对象)提供取得 iterator (迭代器)的方法。迭代器记住读到哪里，每次 `next()` 再交付一项。这里的 `next()` 交出数据和结束标记，与上一章 LazyMan 自己写的队列推进方法用途不同。
 
 - 同步可迭代对象通过 `Symbol.iterator` 方法给出同步迭代器，它的 `next()` 当场返回结果对象 `{ value, done }`；
 - 异步可迭代对象通过 `Symbol.asyncIterator` 给出异步迭代器，它的 `next()` 返回 Promise，履行值才是结果对象。
@@ -27,6 +27,8 @@ iterator.next(); // { value: 10, done: false }
 iterator.next(); // { value: 20, done: false }
 iterator.next(); // { value: undefined, done: true }
 ~~~
+
+下图对应上面第三次 `iterator.next()`。前两次 `done` 为假，循环各得到一个数；第三次为真，消费到此结束。
 
 ~~~mermaid
 flowchart TD
@@ -72,7 +74,7 @@ oneShot[Symbol.iterator]() === oneShot; // true
 
 像 `range` 这样只要记一个 `current`，手写 `next()` 就够了。如果每项输出后还要接收不同的输入，手写实现还得记住该走哪一个分支。生成器照样通过 `next()` 逐项交付，改由暂停的函数体保存当前位置和局部变量。得到的是一次性迭代器，需要重读时就创建新的实例。
 
-`function*` 声明 generator function (生成器函数)。调用它会创建生成器对象：参数绑定和默认参数表达式在调用时就处理，函数体要到第一次 `next()` 才开始执行。每次 `yield` 暂停函数体并产出一个值；之后调用 `next(value)` 恢复执行，暂停处的 `yield` 表达式求值为传入的 `value`。第一次 `next(value)` 时还没有暂停的 `yield` 接收，参数被忽略：
+`function*` 声明 generator function (生成器函数)。调用它拿到生成器对象，第一次 `next()` 才运行函数体。用下面的对话区分 `yield` 的两个方向：第一次到 `yield` 把问题向外交出，下一次 `next("Ada")` 才把回答送回来，赋给 `name`。第一次 `next(value)` 是启动，尚无暂停点可以接收实参。
 
 ~~~javascript
 function* conversation() {
@@ -89,7 +91,7 @@ chat.next("编程");             // { value: "Ada喜欢编程", done: true }
 
 `return` 的值放在最后结果的 `value` 里，但 `done: true` 表示序列已结束，它不算一项产出，`for...of` 和展开语法都会忽略它。
 
-下面验证调用时机：调用生成器时默认参数已经求值，函数体里的日志和 `try` 都还没运行。对尚未启动的生成器调用 `return()`，它直接结束，`finally` 不会运行：
+再用一条日志区分参数初始化和函数体启动。调用生成器时默认参数已经求值，第一次 `next()` 前函数体还没进入 `try`。此时直接 `return()`，也就不会走进尚未建立的清理路径。
 
 ~~~javascript
 const events = [];
@@ -134,7 +136,7 @@ delegated.next(); // { value: "item", done: false }
 delegated.next(); // { value: 42, done: true }
 ~~~
 
-委托期间外部提前关闭，规则如下：
+上例的 `42` 是子迭代器自然结束时的返回值。若外层还在等待子迭代器交出下一项，消费者却先调用了 `return()` 或 `throw()`，外层要先把请求交给仍在运行这段序列的子迭代器。
 
 - 对外层调用 `return(v)`：子迭代器没有 `return` 方法，外层直接在 `yield*` 处执行这次返回；子 `return()` 给出 `done: false`，外层原样交出这个结果并继续暂停；给出 `done: true`，外层以其 `value` 执行返回，但外层自己的 `finally` 仍可能改写结果。
 - 对外层调用 `throw(e)`，而子迭代器没有 `throw` 方法：委托先尝试调用子迭代器的 `return` 关闭它，然后抛出 `TypeError` 表示协议不匹配；关闭过程本身抛错时，传播关闭错误。
@@ -173,7 +175,7 @@ userIds.next().value; // "user_1"
 
 ## 提前退出怎样通知迭代器清理
 
-循环体通过 `break`、`return` 或抛错提前离开时，`for...of` 会调用迭代器的可选方法 `return()`。生成器把这次调用变成暂停点处的一次 `return`，所以已经进入 `try` 的生成器会运行 `finally`；生成器持有的资源应在这个 `finally` 里清理。手写迭代器则直接实现 `return()`：
+拿到想要的那一项后，循环可以 `break`。此时生产者刚交出一个 `done: false` 的结果，它还停在序列中间。`for...of` 在循环体 `break`、`return` 或抛错时，会调用迭代器可选的 `return()`，让它有机会清理。手写迭代器可以直接实现这个方法，生成器则在暂停处执行一次返回，并进入已建立的 `finally`。
 
 ~~~javascript
 const source = {
@@ -204,38 +206,32 @@ for (const value of source) {
 
 ### 清理路径上不要再 yield
 
-生成器暂停在 `try` 里时，`return(value)` 让 `finally` 运行；但 `finally` 里也可以再 `yield` 暂停：
+`return()` 请求关闭，生成器却可以在清理途中再次 `yield`。下面先手动关闭一次，看 `return("finished")` 当场拿到什么，再用 `for...of` 的 `break` 看循环会不会继续推进。
 
 ~~~javascript
+const cleanup = [];
 function* withCleanupYield() {
   try {
     yield "row";
   } finally {
+    cleanup.push("开始清理");
     yield "cleanup step";
+    cleanup.push("完成清理");
   }
 }
 
-const cleanupRows = withCleanupYield();
-cleanupRows.next();             // { value: "row", done: false }
-cleanupRows.return("finished"); // { value: "cleanup step", done: false }
-cleanupRows.next();             // { value: "finished", done: true }
+const manual = withCleanupYield();
+manual.next();             // { value: "row", done: false }
+manual.return("finished"); // { value: "cleanup step", done: false }
+cleanup;                   // ["开始清理"]
+manual.next();             // { value: "finished", done: true }
 ~~~
 
 `return()` 得到 `{ done: false }` 后不会自动继续推进。`for...of` 的 `break` 只调用一次 `return()`，确认返回值是对象就退出，不会因为 `done: false` 再调用 `next()`；`for await...of` 等待这一次异步 `return()` 完成，同样不重复关闭。于是 `yield` 之后的清理代码会一直挂着：
 
 ~~~javascript
-const cleanup = [];
-function* rowsWithCleanupYield() {
-  try {
-    yield "row";
-  } finally {
-    cleanup.push("开始清理");
-    yield "清理步骤";
-    cleanup.push("完成清理");
-  }
-}
-
-const rowsToStop = rowsWithCleanupYield();
+cleanup.length = 0;
+const rowsToStop = withCleanupYield();
 for (const row of rowsToStop) break;
 cleanup; // ["开始清理"]；循环只调用一次 return()
 rowsToStop.next();
@@ -249,7 +245,15 @@ cleanup; // ["开始清理", "完成清理"]；必须显式再恢复才完成
 
 ## for await...of 怎样取值
 
-只取异步生成器的第一项，可以手动等待一次 `next()` 并在用完后关闭它。逐项处理时，手写循环要每次等待结果、检查 `done`，还得在提前退出时安排关闭。`for await...of` 把这些步骤接进循环。它优先调用 `Symbol.asyncIterator`，等待 `next()` 返回的 Promise，再把结果里的 `value` 原样交给循环体。对象只有同步迭代方法时，它会经异步包装器等待每项 `value`。纯同步值无需承担这层等待，可以继续用 `for...of`。异步生成器在 `yield` 时也会先等待被产出的值。所以 `value` 本身是 Promise 时，三种来源表现不同：
+逐项读取异步来源时，手写循环要等待 `next()`，检查 `done`，还要在提前结束时关闭迭代器。`for await...of` 接过这几个步骤。先分清两处可能的等待：一处等 `next()` 的结果对象，另一处等 `result.value` 本身。第二处是否发生，要看值来自哪里。
+
+| 来源 | 谁等待 `value` 里的 Promise |
+| --- | --- |
+| 直接实现 `Symbol.asyncIterator` 的对象 | 循环只等 `next()` 的结果对象，原样交出里面的 `value` |
+| 只有 `Symbol.iterator` 的同步来源 | 循环使用的异步包装器等待 `value` |
+| `async function*` 创建的异步生成器 | 生成器在 `yield` 时先等待该值 |
+
+下面把同一个会履行成 `"x"` 的 Promise 交给三种来源。纯同步的值仍可以用 `for...of`。
 
 ~~~javascript
 async function compareForAwaitValues() {
@@ -284,7 +288,7 @@ compareForAwaitValues().then(console.log); // [true, "x", "x"]
 
 下面用一组合成数据走一遍：页 1 按 `sort=recent` 返回主线一的 May 行和 April 行，`items: [r-104, r-103]`，以及 `nextCursor: "c2"`；页 2 返回更早的 `items: [r-102]` 和 `nextCursor: null`。消费者的目标行是 April 行 `r-103`。
 
-下图画出消费者、生成器和接口之间的往来，`alt` 的两支分别是在目标行停止和一直读到末页：
+读下图时先跟着两次 `next()` 走到 `r-103`。`alt` 的两支从同一个暂停点出发：已经追加目标行就 `break`，继续读才会让生成器获得机会使用 `"c2"`。
 
 ~~~mermaid
 sequenceDiagram
@@ -318,10 +322,10 @@ sequenceDiagram
   end
 ~~~
 
-不请求 `c2` 的原因是 `break` 时生成器还停在页内循环，没走到更新游标那一步。两类坏数据按图中两条注记的位置暴露：结构错误的页在交付任何一行之前就拒绝，重复游标要等本页的行都交付后才检查。
+`break` 关闭的仍是停在 `yield r-103` 处的生成器，所以不会使用 `"c2"`。结构错误会在本页第一行交付前拒绝。重复游标只影响要不要继续取下一页，因此在本页交付完、准备使用游标时才检查。
 
 > [!example]- 分页生成器与逐行消费者的完整实现
-> `appendRow` 返回“当前行追加完成”的 Promise，写入本次筛选自己的报表列表；`currentSort`、`selectedRowId`、取消按钮和错误展示函数由页面提供。`appendReportRows` 的两次信号检查分别守住“开始追加”和“再次拉取”两个边界。
+> 这段校验检查 `items`、`nextCursor` 和判断目标行所需的 `id`。显示代码若还使用标题等字段，要按它的契约继续校验。`appendRow` 返回“当前行追加完成”的 Promise，写入本次筛选自己的列表。`currentSort`、`selectedRowId`、取消按钮和错误展示函数由页面提供。
 >
 > ~~~javascript
 > function validateReportRow(value) {
@@ -377,6 +381,7 @@ sequenceDiagram
 >
 > async function appendReportRows(reportId, sort, stopAfterId, signal, appendRow) {
 >   try {
+>     if (signal.aborted) throw signal.reason;
 >     for await (const row of reportRows(reportId, sort, signal)) {
 >       if (signal.aborted) throw signal.reason;
 >       await appendRow(row);
@@ -384,7 +389,7 @@ sequenceDiagram
 >       if (row.id === stopAfterId) break;
 >     }
 >   } catch (error) {
->     if (signal.aborted && error === signal.reason) return;
+>     if (signal.aborted && Object.is(error, signal.reason)) return;
 >     throw error;
 >   }
 > }
@@ -395,9 +400,9 @@ sequenceDiagram
 >   .catch(showReportError);
 > ~~~
 
-**内存。** 任一时刻内存里是当前页解析并校验后的 `page.items`，生成器逐项交付，不把整份报表合并成一个大数组。消费者处理完一行才继续拉取，这形成了一种 backpressure (背压)，但只约束经由拉取产生的工作；生产者若在后台自己预取，就不受约束。`seenCursors` 防止接口重复返回游标导致无限分页，占用空间与已读页数成正比。
+**内存。** 生成器逐项交付，只需保留当前页的 `items` 和 `seenCursors`。已经追加的内容由页面自己持有。消费者处理完一行才继续拉取，这形成了 backpressure (背压)，也就是消费速度约束了沿这条拉取路径继续产生数据的速度。生产者在后台另行预取时，这条约束就管不到预取。`seenCursors` 的空间与已读的不同游标数成正比。
 
-**取消。** 本例的 `finally` 只记录迭代已关闭，真正中止网络请求和正文读取的是传给 Fetch 的 signal：还没收到响应的请求被中止，`response.json()` 还在读正文时这次读取拒绝。取消若发生在 `appendRow` 等待期间，已经开始的追加无法回滚，这一行仍可能写进列表。`appendReportRows` 在追加前查一次信号，避免启动新的追加；追加后再查一次，避免向迭代器要下一项或请求下一页。它只吞掉与当前 `signal.reason` 完全相同的取消原因，其他错误照常向上传播。
+**取消。** 循环开始前先检查，避免已取消还进入分页。拉取中止靠传给 Fetch 的 signal，`finally` 则记录迭代已结束。若中止发生在 `await appendRow(row)` 期间，已经开始的追加仍可能完成；追加后检查信号，能阻止下一次 `next()`。追加前也查一次，防止刚取到的行继续写入。只有信号已中止且 `Object.is(error, signal.reason)` 时本层才将取消处理为正常返回。
 
 若需要并发处理行，要另行规定顺序、背压和失败策略；本例的 `appendRow` 完成后才拉取下一行。
 
@@ -424,7 +429,7 @@ collected.then(values => console.log(JSON.stringify(values)));
 // ["first","second"]：交付仍按数组顺序
 ~~~
 
-`Promise.all` 和 `Promise.allSettled` 的结果也按输入顺序排列，区别在于它们一开始就给每个成员注册处理器。`for await...of` 轮到某一项才开始监听它：后面的 Promise 在前一项完成前就拒绝时，这个拒绝暂时无人处理，宿主可能把它报告为未处理拒绝；前一项拒绝或一直不完成时，循环可能永远走不到后面的项。所以遍历已启动的 Promise 数组时，应改用组合器。未处理拒绝的报告时机因宿主而异。
+假设第二项先拒绝，此时循环仍在等第一项，可能还没有给第二项注册处理器。如果第一项一直不结束，第二项的拒绝可能一直无人接住。`Promise.all` 和 `Promise.allSettled` 都会在遍历输入时给各项登记处理器，仍能按位置交回结果，适合汇总这类已经启动的工作。宿主怎样发现未处理拒绝，见[错误处理一章的全局诊断](./error-handling-across-layers.md#全局%20error%20和%20unhandledrejection%20只是诊断信号)。
 
 ## 历史：co 用生成器写异步流程
 
@@ -432,12 +437,13 @@ collected.then(values => console.log(JSON.stringify(values)));
 
 ## appendReportRows 交给页面的契约
 
-本章交出 `appendReportRows(reportId, sort, stopAfterId, signal, appendRow)`：逐页逐行读取，每行等 `appendRow` 完成才继续；找到目标行时关闭迭代器、不请求下一页；当前 signal 的取消使它**正常返回**；HTTP 失败、坏结构、重复游标和其他追加错误使它拒绝。页面点击处理器怎样同时调用 `loadReport` 和它、怎样用请求序号和每次筛选独立的列表挡住换筛选后迟到的旧行，见[一次失败该由哪一层处理？](./error-handling-across-layers.md#完整例子：刷新报表的页面处理器)。
+页面先等 `loadReport` 校验权限，再决定是否调用 `appendReportRows`。找到目标行、读到最后一页或收到当前信号的取消，都可能让它正常返回，调用方若关心是否取消，可以查看 signal。HTTP 失败、结构错误、重复游标和其他追加错误仍以拒绝交给页面。下一章让[同一个刷新处理器](./error-handling-across-layers.md#完整例子：刷新报表的页面处理器)接住这些结果，也决定迟到的行能写进哪个列表。
 
 > [!info]- 来源
 > - **迭代协议、生成器、委托、关闭与异步适配（全章）。** [ECMAScript 2026](https://tc39.es/ecma262/2026/)，正式版。§7.4.11、§7.4.14 同步/异步 IteratorClose；§14.7.5.7 `for...of` / `for await...of` 的遍历与关闭；§15.5.5 生成器函数与委托；§27.1.5.4 同步迭代器 Promise 值的异步适配与拒绝时关闭；§27.5、§27.6 生成器状态与异步生成器请求排队。
 > - **“已启动的 Promise 数组”中组合器按输入位置收集。** [ECMAScript 2026 §27.2.4](https://tc39.es/ecma262/2026/#sec-properties-of-the-promise-constructor)，§27.2.4.1 `Promise.all`、§27.2.4.2 `Promise.allSettled`。
 > - **“游标分页的异步生成器”中的 HTTP 响应、正文读取与取消。** [Fetch Standard：Response](https://fetch.spec.whatwg.org/#response-class)、[Body mixin](https://fetch.spec.whatwg.org/#body-mixin)、[Main fetch](https://fetch.spec.whatwg.org/#main-fetch)、[Abort fetch](https://fetch.spec.whatwg.org/#abort-fetch)，Living Standard（最近更新 2026-10-19），核对日期 2026-11-12。HTTP 非成功状态仍是 Response；取消 Fetch 不撤回服务端已执行的副作用。
+> - **取消原因比对。** [DOM Standard `AbortSignal.reason`](https://dom.spec.whatwg.org/#dom-abortsignal-reason)、[ECMAScript 2026 `Object.is`](https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-object.is)。
 > - **未处理拒绝的宿主报告。** [WHATWG HTML 8.1.4.7 Unhandled promise rejections](https://html.spec.whatwg.org/multipage/webappapis.html#unhandled-promise-rejections)，Living Standard（最近更新 2026-11-11），核对日期 2026-11-12。Node.js 等宿主有各自的报告机制。
 > - **异步控制流的历史用法。** [co v4 文档](https://github.com/tj/co#co-v4)。
 > - **运行核对。** 原稿在 Node.js v26.13.0 检查生成器启动/关闭、`yield*` 缺方法分支、异步关闭等待、异步生成器排队、原生异步迭代器与同步包装器的 Promise 值差异、拒绝处理和同步包装器关闭，并用 loopback 服务覆盖两页固定游标、坏结构、重复游标、目标行提前停止、Fetch 等待期中止和正文读取期中止（不代表真实网络时延）。本次在 Node.js v26.13.1 重跑 `conversation`、`sample`、`withCleanupYield`、`rowsWithCleanupYield`、`parent/child`、`yield*` 缺 `throw` 时先调用子 `return` 再抛 `TypeError`、`compareForAwaitValues`、`collectInInputOrder`、同步包装器拒绝时进入 `finally`、循环体错误优先于 `return()` 错误，结果与正文一致。

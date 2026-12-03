@@ -14,7 +14,7 @@
 
 报表页 `/reports/42?sort=recent#summary` 已经显示 May、April 两行。用户点「最早优先」，想看到 April、May。从这一下点击到屏幕换成新顺序，中间经过哪几步？
 
-先确认按钮真的能点。服务器把两行数据写进了 HTML，所以首帧可以先出现；按钮却要等 `/reports.js` 执行、注册处理器后才会启用。看得见却点不动，多半是这条可交互线还没走完，见[报表页怎样从看得见走到点得动](../frontend/browser/from-url-to-interactive-page.md#报表页怎样从看得见走到点得动)。处理器就绪后，点击会变成一个排队的任务；主线程正忙时它只能等，处理器返回后先排空微任务，再等渲染机会，见[一次点击要跨过哪些调度边界](../frontend/browser/event-loop-tasks-and-rendering.md#一次点击要跨过哪些调度边界)。
+先确认按钮真的能点。服务器把两行数据写进了 HTML，所以首帧可以先出现；按钮却要等 `/reports.js` 执行、注册处理器后才会启用。看得见却点不动，多半是这条可交互线还没走完，见[报表页怎样从看得见走到点得动](../frontend/browser/from-url-to-interactive-page.md#报表页怎样从看得见走到点得动)。处理器就绪后，点击会变成一个排队的任务；主线程正忙时它只能等，处理器返回、调用栈变空后先排空微任务，再等渲染机会，见[一次点击要跨过哪些调度边界](../frontend/browser/event-loop-tasks-and-rendering.md#一次点击要跨过哪些调度边界)。
 
 原生实现里，点击从按钮里的 `span` 或 `path` 冒泡到工具栏，委托监听器读出 `oldest`（见[一次点击沿哪条路径传播](../frontend/browser/dom-events.md#一次点击沿哪条路径传播？)），再把已有的两个行节点[移成 April、May](../frontend/browser/dom-queries-and-updates.md#移动已有节点：把报表重排成%20April、May)，同时改两个按钮的 `aria-pressed`。处理器返回时 DOM 已经是新顺序，屏幕还停在上一帧，要等浏览器重算样式、布局并绘制；处理器里若读几何值，浏览器就得提前同步算出布局，见[为什么读几何值会让脚本停下来](../frontend/browser/rendering-pipeline-and-forced-layout.md#为什么读几何值会让脚本停下来？)。想让复制链接和后退都显示对的顺序，再用 `pushState()` 把 `sort=oldest` 写进地址，见[让排序跟随地址栏与前进后退](../frontend/browser/navigation-history-and-url-state.md#让排序跟随地址栏与前进后退)。
 

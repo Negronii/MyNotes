@@ -1,10 +1,10 @@
 # Proxy 能拦截什么，又在哪里拦不住？
 
-只想校验报表服务的 `label`，用一个 setter 就能接住该字段的赋值。如果筛选条件的键由用户操作动态决定，给已知键安装访问器就会漏掉后来新增的键。`new Proxy(target, handler)` 创建一个 Proxy (代理对象)，调用者仍能用属性读写等普通语法，代理则能按操作拦截未知的键。代价是调用方要拿代理引用，直接操作原对象会绕过它。属性沿原型链查找以及 getter/setter 的 `this` 规则，见[读写一个属性时，JavaScript 沿什么规则查找、落在哪里？](./objects-properties-and-prototypes.md)。
+只想校验报表服务的 `label`，用一个 setter 就能接住该字段的赋值。如果筛选条件的键由用户操作动态决定，给已知键安装访问器就会漏掉后来新增的键。`new Proxy(target, handler)` 创建一个 Proxy (代理对象)，在代理上做属性读写时，由 `handler` 决定拦截哪类操作。先用刚构造好的 Sales 服务对照两种转发方式，再看如何覆盖未知键和不同的写入入口。直接操作原对象会绕过代理。
 
 ## Proxy 把内部方法交给 trap
 
-JavaScript 的读取、赋值、删除等操作，在规范里都落到对象的 internal method (内部方法)上，例如读属性对应 `[[Get]]`。Proxy 执行某个内部方法时，会在 handler 上查找规范规定的同名方法，这类方法叫 trap (拦截方法)：
+JavaScript 的读取、赋值和删除在规范里各有对应的 internal method (内部方法)。例如读 `observed.label` 会发起 `[[Get]]`，代理先看 `handler.get` 怎样处理这次读取。像 `get` 这样由代理调用的方法叫 trap (拦截方法)。不同操作各找自己的 trap。
 
 - 找到可调用的 trap：调用它，由它观察、改写或拒绝这次操作；
 - 该属性是 `undefined` 或 `null`：把同一个内部操作原样转发给 target；
@@ -31,7 +31,7 @@ JavaScript 的读取、赋值、删除等操作，在规范里都落到对象的
 
 ## receiver 决定 getter 的 this 和写入落点
 
-沿用主线一的报表页。报表服务实例 `service` 有自有属性 `prefix = "Sales"`，原型上的 `label` 访问器读写 `this.prefix`：getter 返回 `this.prefix + " reports"`，setter 执行 `this.prefix = value`。我们想记录外部对它的读写，也想看到 getter 内部又读了什么。为此用两个 Proxy 包装同一个实例，`get` trap 都先打印属性名，区别只在转发方式：
+沿用对象章的报表服务。实例 `service` 有自己的 `prefix = "Sales"`，这次在原型上加了服务的 `label` 访问器。它读写 `this.prefix`，与行数据里传给 `onReport` 的 `row.label` 是两个属性。我们想同时记录外部读取 `label` 和 getter 内部读取 `prefix`。于是用两个 Proxy 包装同一个实例，两个 `get` trap 都先打印属性名，只改变转发方式。
 
 - `direct` 直接求值 `target[property]`，写入用 `Reflect.set(target, property, value)`，都不传 receiver；
 - `observed` 用 `Reflect.get(target, property, receiver)` 和 `Reflect.set(target, property, value, receiver)`。
@@ -45,7 +45,7 @@ JavaScript 的读取、赋值、删除等操作，在规范里都落到对象的
 3. trap 调用 `Reflect.get(target, "label", observed)`。target 没有自有 `label`，沿原型找到 getter，并以 receiver `observed` 为 getter 的 `this`。
 4. getter 里的 `this.prefix` 是一次新读取。`this` 是 `observed`，所以又经过代理，记录 `get prefix`。
 
-`direct.label` 同样以 `direct` 为 receiver 进入 trap，但 trap 里的 `target[property]` 是一次从 target 开始的全新读取，receiver 和 getter 的 `this` 都成了 target，所以只记录 `direct get label`。两者都返回 `"Sales reports"`，区别在日志和后续读取路径。
+`direct.label` 同样以 `direct` 为 receiver 进入 trap，但 trap 里的 `target[property]` 是一次以 target 为新接收者的读取。getter 里的 `this.prefix` 因此直接读原对象，只记录 `direct get label`。下图从同一个 `"Sales"` 出发，两条路都得到 `"Sales reports"`，右侧多经过一次代理。
 
 ![直接读取与 Reflect.get 的 receiver 流程对比](./resources/proxy-receiver-flow.svg)
 
@@ -53,11 +53,17 @@ JavaScript 的读取、赋值、删除等操作，在规范里都落到对象的
 
 赋值有对称的路径：`obj[key] = value` 从 `obj.[[Set]](key, value, obj)` 开始，`set` trap 收到 target、键、值和 receiver。沿原型找到 setter 时，setter 的 `this` 是 receiver；找到可写数据属性时，赋值在 **receiver** 上更新或新建自有属性（前提是 receiver 已有的描述符和可扩展性允许）。所以 trap 收到的 `target` 参数不能说明值最终写到哪个对象。
 
-下面按顺序做三次写入，其中 `observedChild = Object.create(observed)`、`directChild = Object.create(direct)`。图中实线是赋值沿原型和转发走的路，虚线是 setter 内部 `this.prefix = value` 的写入，★ 标出值最终落在哪里：
+下面先写代理自己，再分别从继承两个代理的子对象写 `label`。`observedChild` 的原型是 `observed`，`directChild` 的原型是 `direct`。按顺序追踪以下三个输入。
+
+1. `observed.prefix = "Ops"`，让两个代理共享的 `service.prefix` 先变成 `"Ops"`。
+2. `observedChild.label = "Branch"`，通过保留 receiver 的代理调用 setter。
+3. `directChild.label = "West"`，通过省略 receiver 的代理调用同一个 setter。
+
+读图时沿实线找到 setter，再从虚线看 setter 内的一次新写入 `this.prefix = value`，★ 是 `prefix` 最终改变的地方。
 
 ![三次写入中 receiver 决定 setter 的 this 和 prefix 的落点](./resources/proxy-receiver-write.svg)
 
-第 1 步里 receiver 就是代理本身，看不出它的作用，只为后两步定下 `service.prefix = "Ops"`。差别出在第 2、3 步 setter 里的 `this.prefix = value`：它是一次新赋值，从 setter 的 `this` 出发。第 2 步的 `this` 是子对象，新键建在子对象上，之后读子对象的 `label` 命中它自己的键；第 3 步的 trap 没传 receiver，`this` 成了 `service`，写入直接改掉了共享实例的 `prefix`。
+第 2 步的 setter 以 `observedChild` 为 `this`，在子对象上新建 `prefix = "Branch"`，共享实例仍是 `"Ops"`。之后读取 `observedChild.label` 依然沿链找到 getter，getter 再从子对象读到它自己的 `prefix`。第 3 步省略了 receiver，setter 的 `this` 成了 `service`，所以 `"West"` 写进了共享实例。
 
 ### 方法调用，以及绕过代理的引用
 
@@ -70,27 +76,9 @@ JavaScript 的读取、赋值、删除等操作，在规范里都落到对象的
 - Proxy 是运行时特性，TypeScript 的类型系统看不到这些拦截。
 
 > [!example]- 完整代码：对照属性读取、子对象写入和方法日志
-> 从 `Sales` 开始：先调用报表方法得到 `Sales/daily: May #1`，改成 `Ops` 后再调用得到 `Ops/daily: May #2`，最后依次做上图第 2、3 步的子对象写入。全部代码共用同一个实例，按顺序运行。
+> 先复制[对象章的 `makeReportHandler`、`ReportService` 和 `format` 三段定义](./objects-properties-and-prototypes.md#实例状态放实例，共享方法放原型)，再运行这段代码。它会新建 `service`。第一次调用报表方法得到 `Sales/daily: May report #1`，执行图中的第 1 步改成 `Ops` 后再调用，得到 `Ops/daily: May report #2`。接着做图中第 2、3 步的子对象写入。
 >
 > ~~~javascript
-> function makeReportHandler(tag) {
->   let calls = 0;
->   return function onReport(report) {
->     "use strict";
->     calls += 1;
->     return this.format(report, tag, calls);
->   };
-> }
->
-> function ReportService(prefix) {
->   this.prefix = prefix;
->   this.onReport = makeReportHandler("daily");
-> }
->
-> ReportService.prototype.format = function (report, tag, sequence) {
->   return this.prefix + "/" + tag + ": " + report.title + " #" + sequence;
-> };
->
 > Object.defineProperty(ReportService.prototype, "label", {
 >   configurable: true,
 >   get() {
@@ -133,12 +121,13 @@ JavaScript 的读取、赋值、删除等操作，在规范里都落到对象的
 > console.log("observed.label =", observed.label);
 > // 记录 get label、get prefix；输出 "Sales reports"，getter 的 this 是 observed
 >
-> console.log("report =", observed.onReport({ title: "May" }));
-> // 记录 get onReport、get format、get prefix；输出 "Sales/daily: May #1"
+> const mayRow = { label: "May report" };
+> console.log("report =", observed.onReport(mayRow));
+> // 记录 get onReport、get format、get prefix；输出 "Sales/daily: May report #1"
 >
 > observed.prefix = "Ops"; // 记录 set prefix
 > console.log("observed.prefix =", observed.prefix); // 记录 get prefix；输出 "Ops"
-> console.log("report =", observed.onReport({ title: "May" })); // "Ops/daily: May #2"
+> console.log("report =", observed.onReport(mayRow)); // "Ops/daily: May report #2"
 > console.log("separate identity =", observed !== service); // true
 >
 > const observedChild = Object.create(observed);
@@ -160,7 +149,7 @@ JavaScript 的读取、赋值、删除等操作，在规范里都落到对象的
 
 上面的方法以代理为 `this` 能正常工作，是因为方法内部只做普通属性读取。依赖只有原对象才有的内部状态的方法则会失败。
 
-`Map.prototype.get` 要求 `this` 带有 `[[MapData]]` internal slot (内部槽)。包住 Map 的 Proxy 没有 target 的内部槽，所以即使 `Reflect.get` 正确取到了方法，方法以 Proxy 为 `this` 执行时仍抛 `TypeError`：
+`Map` 用 `[[MapData]]` internal slot (内部槽)保存条目。可以把它理解为 Map 实例内部的一份状态，普通属性查找看不到它。`Reflect.get` 能从受代理的 Map 取到 `get`，但运行 `proxiedMap.get(...)` 时，该方法会检查这次的 `this`，而代理自身没有保存条目的内部槽，因此抛 `TypeError`。
 
 ~~~javascript
 const originalMap = new Map([["May", 5]]);
@@ -233,15 +222,15 @@ Reflect.set(reportedOnly, "label", "Ops"); // true
 reportedTarget.label;                      // "Sales"：trap 没有写入
 ~~~
 
-后一种“报告成功却没写”之所以被接受，是因为 `label` 可配置。Proxy invariant (代理不变量)禁止 trap 对 target 上已经固定的**自有**属性报告矛盾的结果，违反就抛 `TypeError`：
+后一种写法报告成功后仍读到 `"Sales"`。这里的 `label` 是普通可写、可配置的属性，规范允许 trap 自己安排写入结果。对已经固定的自有属性，proxy invariant (代理不变量)要求报告与目标的状态一致，违反就抛 `TypeError`。下面列出三种操作中会用到的约束。
 
 | trap | 约束 |
 |---|---|
 | `get` | 不可配置且不可写的自有数据属性，只能返回它的固定值；不可配置且没有 getter 的访问器，只能返回 `undefined` |
 | `set` | 对不可配置且不可写的数据属性报告 `true` 时，写入值必须与固定值满足 `SameValue`；不可配置且没有 setter 的访问器，不能报告成功 |
-| `ownKeys` | target 不可扩展时，必须给出完全相同的一组自有键（包括可配置的键），顺序可以不同 |
+| `ownKeys` | 键必须是字符串或 Symbol，且不能重复。再查目标的自有键，不可配置的键都要保留，目标不可扩展时还要求键集完全一致 |
 
-`SameValue` 是规范里三种相等规则之一，见[JavaScript 的值有哪些类型，“相等”又有几种？](./values-types-and-equality.md)。
+表里的 `SameValue` 用 `Object.is` 的规则比较写入值和固定值。下面尝试给固定的 `id` 写 `7` 和写 `8`，只有前一种报告成功时符合这条规则。详见[三种相等规则](./values-types-and-equality.md#三种相等规则：===、Object.is%20与%20SameValueZero)。
 
 ~~~javascript
 const fixed = Object.freeze({ id: 7 });
@@ -270,7 +259,7 @@ try { Reflect.ownKeys(missingKey); } catch (error) { error.name; } // "TypeError
 
 ## 一次高层操作可能经过多个 trap
 
-`array.push(value)` 会读方法、读当前长度，再写索引、更新 `length`：
+空数组调用 `values.push("new")` 时，先读出 `push` 方法，再用 `length` 的 `0` 确定写入位置。写入索引 `0` 后，`push` 还会把这次算出的新长度 `1` 写回 `length`。
 
 ~~~javascript
 const events = [];
@@ -289,7 +278,7 @@ values.push("new");
 events.join(" | "); // "get push | get length | set 0=new | set length=1"
 ~~~
 
-所以用 Proxy 做校验，要先问这条校验覆盖了哪些写入入口。下面的产品价格从 `10` 改为 `12`，负值在转发前被拒绝；但 `Object.defineProperty` 走 `[[DefineOwnProperty]]`，没有 `defineProperty` trap 时直接转发给 target，不经过 `set`：
+要找校验漏掉的写入入口，用只有 `price` 一个字段的对象就够了。普通赋值能把价格从 `10` 改成 `12`，设为负值则在转发前被拒绝。`Object.defineProperty` 走另一种操作 `[[DefineOwnProperty]]`，没有对应 trap 时会直接转发，所以下面的负价格仍能写入。
 
 ~~~javascript
 const product = new Proxy({ price: 10 }, {
@@ -365,9 +354,7 @@ Vue 的响应式实现可以用“操作是否经过拦截路径”来理解：
 
 ## 访问器还是 Proxy
 
-本章的结论：Proxy 拦的是 13 个内部方法，`Reflect` 按同样的签名原样转发；带上 receiver 转发，getter 的 `this` 和写入落点才跟着调用者走。它拦不住内部槽和私有字段，trap 的结果受不变量约束，一次高层操作可能经过多个 trap，而保留下来的原始 target 引用完全绕过它。
-
-所以选择时：属性集合固定、读写契约稳定，用访问器就够；需要拦截事先不知道的键或整类操作（例如校验后来新增的键、记录一组属性访问）时再用 Proxy，并确认所有写入入口都经过代理。Proxy 只在运行时起作用，TypeScript 看不到它；类型能保证什么、运行时数据又该怎样验证，见[TypeScript 能保证什么，外部数据又该怎样验证？](./typescript-guarantees-and-runtime-validation.md)。
+属性集合固定时，可以把校验集中在访问器里。需要拦截动态键或记录整类访问时，再让代理接管这些操作，并核对调用方持有的引用和用到的写入入口。`observed` 本身也有新的对象身份。如果拿它给服务建索引，能否再用原始 `service` 查到？下一章用 [Map 的键和集合的规则](./arrays-maps-and-sets.md#Map：键按%20SameValueZero%20匹配，位置按首次插入)回答这种查询，也接着处理前面 `first` 和 `retry` 的键冲突。
 
 > [!info]- 来源
 > - trap 分发、receiver 转发、13 个内部方法与 `set` / `get` / `ownKeys` 不变量（“Proxy 把内部方法交给 trap”“trap 的结果受不变量约束”）：[ECMAScript 2026 Proxy Object Internal Methods and Internal Slots](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-proxy-object-internal-methods-and-internal-slots)（§10.5）；内部方法的一般约束：[Invariants of the Essential Internal Methods](https://tc39.es/ecma262/2026/multipage/ecmascript-data-types-and-values.html#sec-invariants-of-the-essential-internal-methods)（§6.1.7.3）。

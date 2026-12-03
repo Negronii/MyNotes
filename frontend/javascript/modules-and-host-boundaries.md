@@ -1,8 +1,8 @@
 # import 写下后，谁负责找到、链接和执行文件？
 
-写下 `import { loadReport } from "./report-api.js"`，只是声明了一条依赖。去哪里取文件、按什么格式执行、能不能找到这个名字，由宿主（浏览器或 Node.js）按自己的规则决定；构建器还可能在发布前把整张依赖图改写一遍。本章先在浏览器里沿报表页从入口模块走到数据显示，再切到 Node.js，看 CommonJS 怎样加载、缓存，又怎样和 ECMAScript 模块互通。
+把上一章的报表取数函数搬进 `report-api.js` 后，页面用 `import { loadReport } from "./report-api.js"` 接回这条依赖。宿主要先确定在哪取文件、按什么格式加载，JavaScript 的模块规则再把本地名字连到目标的导出。构建器也可能在发布前先改写依赖路径。本章在浏览器里走完取回、链接和求值，再比较 Node.js 的两种模块格式。
 
-读者已经知道经典脚本怎样被 HTML 解析器调度，也知道作用域和顶层绑定的规则。本章用到它们时只做一句提示。
+模块的顶层有自己的绑定，像函数的词法环境一样管理局部名字。它何时执行，还要看宿主何时拿到这个模块及其依赖。
 
 ## 语言、宿主和构建器各管哪一层？
 
@@ -18,13 +18,15 @@
 
 ## 浏览器怎样从入口模块走到页面结果？
 
-沿用主线一的报表页，但为了只看模块加载，页面简化成一个显示报表 42 总额的 `output`。原来的 `/reports.js` 拆成四个模块：入口 `report-page.js`、读取数据的 `report-api.js`、格式化金额的 `report-format.js`，以及按需加载的 `lazy-tip.js`。示例的运行条件如下：
+为了观察模块加载，把页面缩成只显示报表 42 总额的 `output`。这里仍把取数函数命名为 `loadReport`，它只读一个合成接口，检查 `total` 的工作放在入口模块。HTML 加载入口 `report-page.js`，入口依赖 `report-api.js` 和 `report-format.js`。另外，页面里的经典脚本独立调用 `import()` 加载 `lazy-tip.js`。这个调用立即发起，用来演示经典脚本也能使用动态导入。
 
-- 用本地 HTTP 服务器提供页面。模块不能从 `file:` 地址加载，JavaScript 文件要以 `text/javascript` 类型返回，因为浏览器要求模块脚本使用 JavaScript MIME 类型。
+- 用本地 HTTP 服务器提供页面，假设入口文档是 `http://localhost:8000/index.html`。JavaScript 文件以 `text/javascript` 返回，便于浏览器按模块脚本的 MIME 类型要求加载。
 - 服务器让 `/api/reports/42` 返回 JSON `{ "total": 1200 }`。这是本章为演示设定的合成响应。
 - 页面加载后，`output` 从“读取中”变成 `1,200`；控制台另外打印一条按需模块的提示。
 
-目录结构是 `index.html`、`lazy-tip.js` 和 `reports/` 目录下的三个模块。
+读下图时先从 `index.html` 走实线，找到入口的两项依赖，再沿下方的三阶段走到页面更新。虚线是经典脚本直接调用 `import()` 的另一条加载路径，点线则是入口开始求值后发出的数据请求。
+
+![报表页模块图：三种地址基准与取回、链接、求值三阶段](./resources/module-graph-browser-loading.svg)
 
 同目录里的取数模块直接用相对路径。若许多不同层级的页面都要访问报表模块，逐个拼 `../` 会把导入写法绑在目录深度上。这里用 import map (导入映射)在文档里为 `@reports/` 指定一次实际目录。相对路径已经清楚，或者构建器会在发布前改写路径时，可以省掉这份浏览器映射。示例也演示从经典脚本动态加载提示模块、在入口等待数据，这两个选择的适用条件见[动态导入和顶层 await](#动态导入和顶层%20await%20改变了什么？)。
 
@@ -89,11 +91,7 @@ export function message() {
 }
 ```
 
-下图把这张模块图、每条边的地址基准，以及浏览器处理静态模块图的三个阶段画在一起：
-
-![报表页模块图：三种地址基准与取回、链接、求值三阶段](./resources/module-graph-browser-loading.svg)
-
-浏览器事先并不知道整张图：取回一个模块、读出它的静态 `import`，才知道下一批要取什么，所以依赖链越深，往返越多；跨源模块还必须通过 Cross-Origin Resource Sharing (跨源资源共享，CORS)。链接在任何模块代码执行之前完成，只要有一个导入名在目标模块里找不到，整张图都不会开始求值。
+浏览器先取回入口，从静态 `import` 发现两个依赖，才能继续取回它们。依赖逐层发现，未缓存的深层模块就可能增加网络往返。跨源模块还必须通过 Cross-Origin Resource Sharing (跨源资源共享，CORS) 检查。文件都准备好以后，链接先确认 `report-api.js` 确实导出 `loadReport`、`report-format.js` 有默认导出。若其中一个名字找不到，这张静态图在链接时就失败；经典脚本上的虚线属于另一张图。
 
 链接只是把名字连起来，不等于变量已经有值。如果导出方的 `let` 或 `const` 还没执行到初始化语句，提前读取仍抛 `ReferenceError`。这条边界和[作用域里的暂时性死区](./scope-closures-and-this.md)相同，通常在循环依赖里才会碰到；本例没有循环，依赖总是先求值完毕。
 
@@ -103,13 +101,15 @@ export function message() {
 
 `@reports/report-format.js` 不以 `/`、`./`、`../` 开头，也不是完整 URL，属于 bare module specifier (裸模块说明符)。浏览器不会像 Node.js 那样去包目录里找它；没有 import map 提供映射，这条导入直接失败。
 
-图中各条边的基准不同：模块里的相对导入 `./report-api.js` 相对**导入它的模块**的 URL 解析；入口脚本的 `src` 和内联脚本里的 `import()` 相对**文档的 base URL (基准 URL)** 解析。`fetch("/api/reports/42")` 是数据请求，按当前窗口的 API base URL 解析，通常就是文档 base URL；如果文档有跨源的 `<base href>`，根相对路径会指向那个源，请求也要受 CORS 约束。本例没有 `<base>`，请求发往提供页面的站点。
+沿图把几个字符串换成路径。入口 `src` 和内联脚本的 `import()` 相对文档的 base URL (基准 URL)，分别得到 `/reports/report-page.js` 和 `/lazy-tip.js`。`./report-api.js` 则相对发起导入的 `/reports/report-page.js`，得到 `/reports/report-api.js`。import map 的 `./reports/` 相对文档解析，因此 `@reports/report-format.js` 指向 `/reports/report-format.js`。
+
+橙色边的 `fetch("/api/reports/42")` 走数据请求的解析规则。这个窗口的 API base URL 取文档的基准 URL，路径用 `/` 开头，所以本例向 `localhost:8000` 发出请求。文档若用 `<base href>` 把基准改到另一个源，根相对的 Fetch 也会指向那个源并受 CORS 约束。
 
 Node.js 的 `fetch()` 没有文档可作基准，直接传 `"/api/reports/42"` 会因缺少绝对 URL 而失败；要传完整地址，或用 `new URL("/api/reports/42", base)` 拼出来。
 
 ## 导入拿到的是绑定还是值？
 
-只想记住筛选初值时，读到月份后存到局部变量就够了。如果调用者要在切换后继续读到当前月份，这份字符串副本会停在旧值。ESM 导入建立到导出变量的 live binding (实时绑定)，由导出方控制更新，导入方下次读取时能取到新值。要保留某一刻的值，仍需像下例的 `before` 那样另存。
+浏览器例子导入两个函数，执行后能显示总额。若页面导入的却是会改变的筛选月份，就要区分“读到的字符串”和“导入这个名字”。ESM 导入建立到导出变量的 live binding (实时绑定)，更新由导出方完成，导入方再读名字就能取到新值。下面换用月份，只为了让前后两次读取的差异可见。
 
 `month-state.js`：
 
@@ -165,9 +165,9 @@ export async function loadOptionalChart(shouldOpen) {
 }
 ```
 
-已经加载过的模块会被复用，重复调用 `import()` 不会每次重新取回和执行。浏览器经典脚本、Node.js 的 CommonJS 文件和 ESM 都能调用 `import()`，前面 `index.html` 里的经典脚本就是这样加载 `lazy-tip.js` 的。它会不会被拆成独立 chunk (代码块)，由构建配置决定。
+同一环境里重复导入同一个已加载的模块，会复用模块记录。前面 `index.html` 的经典脚本一运行就调用了 `import()`；改用这里的条件分支，才把请求推迟到用户打开图表。Node.js 的 CommonJS 和 ESM 也能调用 `import()`。打包时是否生成独立 chunk (代码块)由构建配置决定。
 
-如果只有打开报表时才需要数据，导出一个异步加载函数，由页面按需调用即可。若模块公开的值都依赖同一次异步初始化，让每个导入方先调用并等待 `init()` 容易漏掉一步。top-level await (顶层 await)自 ES2022 起允许在模块求值时等待初始化，导入方仍写静态导入。在无环的模块图里，如果另一个模块导入上面的报表入口，就要等它求值完才开始执行自己的模块体，因而也会等待这次请求。无关分支仍可继续求值。Promise 回调何时运行，见[事件循环怎样安排任务、微任务和渲染？](../browser/event-loop-tasks-and-rendering.md)。
+`import()` 让调用方决定何时加载图表。top-level await (顶层 await)则让被导入的模块在求值过程中等待数据。若每个导入方都必须先等同一个 `init()`，可以用 ES2022 起支持的顶层 `await` 把这项等待放进模块本身。比如另一个模块依赖上面的 `report-page.js`，在这张无环图中，它要等报表请求和入口剩余代码运行完，才能执行自己的模块体。无关分支可以继续求值。
 
 ## ESM 和 CommonJS 在语言层面差在哪里？
 
@@ -176,7 +176,7 @@ CommonJS（简称 CJS）是 Node.js 早期采用的模块格式，靠包装函�
 | 关注点 | ESM | CJS（Node.js） |
 | --- | --- | --- |
 | 导入与导出 | 静态 `import` / `export`；也可调用 `import()` | 运行时调用 `require()`，用 `module.exports` 导出；也可调用 `import()` |
-| 依赖何时建立 | 模块体运行前，从语法就能识别 | 执行到 `require()` 那一行才同步加载 |
+| 静态依赖何时建立 | `import` 声明在模块体运行前即可识别 | `require()` 是普通调用，执行到它才同步加载 |
 | 顶层 `this` | `undefined` | 包装函数收到的初始 `exports` 对象 |
 | strict mode (严格模式) | 自动启用 | 默认不启用，可写 `"use strict"` |
 | 顶层 `await` | 支持 | 不能直接用；可以用 `import()` 加载含顶层 `await` 的 ESM |
@@ -184,7 +184,7 @@ CommonJS（简称 CJS）是 Node.js 早期采用的模块格式，靠包装函�
 
 在 CJS 文件里调用 `import()` 是运行时的异步加载，不会让这个文件变成 ESM。
 
-浏览器里对应的区分是 classic script (经典脚本)和 module script (模块脚本)。两者由同一个引擎执行，但脚本类型决定允许的语法和顶层名字落在哪里：经典脚本写静态 `import` 是语法错误，只能用 `import()`；模块脚本自动处于严格模式，有自己的模块作用域，顶层 `var` 不会成为 `window` 属性。所以去掉 `type="module"` 不只是换了加载方式，代码本身就可能不再合法。模块脚本还要求跨源请求通过 CORS、裸说明符经 import map 映射。
+浏览器的 classic script (经典脚本)和 module script (模块脚本)也有不同的语法入口。前面的 `index.html` 可以从经典脚本调用 `import()`，而 `report-page.js` 要写静态 `import` 和顶层 `await`，所以必须按模块加载。
 
 两种脚本何时取回、何时执行（`async`、`defer`、模块脚本默认延迟到解析完成后求值），见[打开一个 URL 后，页面怎样变得可见又可交互？](../browser/from-url-to-interactive-page.md)；各宿主顶层 `this` 和顶层声明落在哪里的完整对照，见[函数里的变量和 this 从哪来？](./scope-closures-and-this.md)。
 
@@ -208,7 +208,7 @@ syntax detection (语法探测)从 Node.js 22.7.0 和 20.19.0 起默认开启，
 }
 ```
 
-判定格式之后才解析说明符。`require()` 走 CJS 的同步解析路径；静态 `import` 和 `import()` 走 ESM 路径。两者的相对路径都从当前文件所在目录解析，区别在于：
+上表针对当前文件按什么格式解释。定位下一份文件时，则要看当前文件用了哪种加载入口。`require()` 走 CJS 的同步路径，静态 `import` 和 `import()` 走 ESM 路径。两者解析相对路径时都以发起加载的文件为起点，接着按各自规则寻找目标。
 
 - CJS 会自动补扩展名，会查找目录下的 `index.js` 或包入口。
 - Node 的 ESM 要求写出完整扩展名，也不会替你补目录的 `index.js`。
@@ -234,7 +234,7 @@ const math = require("./math.cjs");
 console.log(math.totalWithTax(100)); // 108
 ```
 
-下面这个文件把三种赋值放在一起：
+下面把包装函数刚收到的导出对象记作 A，再分别让局部参数 `exports` 指向 B、让 `module.exports` 指向 C。看哪个改动会影响 `require()` 的返回，以及顶层 `this` 仍指向谁。
 
 ```javascript
 // replace-exports.cjs
@@ -261,7 +261,7 @@ console.log(JSON.stringify([
 
 ## require 第二次调用返回什么？
 
-`require()` 是普通的同步函数调用，可以放在条件分支或函数里。没有循环依赖时，第一次 `require()` 某个文件，Node 解析路径、执行包装函数，再把此时的 `module.exports` 交给调用者。之后再 `require()` 同一个文件，Node 不再执行模块体，而是从缓存的模块记录里返回**此刻**的 `module.exports`。只有导出没被替换过，两次才拿到同一个对象。
+`require()` 是普通的同步函数调用，可以放在条件分支或函数里。第一次加载无循环的 CJS 模块时，Node 解析路径、执行包装函数，再交出 `module.exports`。之后命中同一个模块记录时，不重复执行模块体，直接读取缓存记录里当前的 `module.exports`。所以要比较两次拿到的是不是同一个对象，要看两次读取时这个属性分别指向谁。
 
 下面故意在第一次加载后替换导出：
 
@@ -344,7 +344,7 @@ console.log(typeof value, value); // number 42
 console.log(legacy.source);       // legacy CJS
 ```
 
-**ESM 读取 CJS 的命名导出。** Node 在 CJS 模块执行完（或从缓存复用）时，用**当时**的 `module.exports` 属性值初始化这些命名导出，之后的修改不会同步过去。下例先把 `month` 从 `April` 改为 `May`，再让 ESM 导入，导入完成后又改为 `June`：
+**ESM 读取 CJS 的命名导出。** 回到月份例子，两份 ESM 之间读的是同一个绑定。这里的导出方换成 CJS，Node 为推断出来的命名导出取一次 `module.exports` 的属性值。运行 `use-months.cjs`，先把属性从 `April` 改为 `May`，再等待 ESM 导入完成，最后写入 `June`。比较默认导出对象和命名导出各看到什么。
 
 ```javascript
 // mutable-month.cjs
@@ -372,7 +372,7 @@ import("./read-month.mjs").then((namespace) => {
 
 到这里，`import` 一行背后的三层已经分开：语法声明依赖和绑定；浏览器按 URL 和 import map、Node 按扩展名和包配置找到文件并执行；CJS 另有包装函数、`module.exports` 和 `require` 缓存。构建器怎样在发布前改写这张图，由[构建器怎样把源码变成可部署的文件？](../delivery/build-pipeline-and-bundling.md)接着讲。
 
-模块执行完以后并不会消失：模块作用域里的变量、`require` 缓存里的 `module.exports`，以及它们引用的对象，在模块存续期间都一直可达。一个对象到底什么时候才能被回收，见下一章[对象什么时候能被回收，弱引用能帮什么、不能帮什么？](./memory-reachability-and-weak-references.md)。
+这些模块加载后用到的 API 也必须由目标环境提供。紧接着的支线用 `Object.groupBy` 练习[怎样验证发布产物能在目标运行时执行](./feature-availability.md)。`require` 缓存还留下了另一个问题：它现在指向 May 对象，持有 `first` 的调用方仍指向 April 对象，两条引用分别断开后对象才有机会被回收。见[对象的可达性和弱引用](./memory-reachability-and-weak-references.md)。
 
 > [!info]- 来源
 > - **ESM 语法、加载、链接、求值**（“语言、宿主和构建器各管哪一层”“浏览器怎样从入口模块走到页面结果”“导入拿到的是绑定还是值”“动态导入和顶层 await”）：ECMAScript 2026 §16 [Scripts and Modules](https://tc39.es/ecma262/2026/multipage/ecmascript-language-scripts-and-modules.html)，其中 §16.2.1.6 循环模块记录与异步求值，§16.2.1.7 源码模块记录、导出解析与环境初始化；导入绑定间接读取目标绑定、模块顶层 `this` 为 `undefined`：§9.1.1.5 [Module Environment Records](https://tc39.es/ecma262/2026/multipage/executable-code-and-execution-contexts.html#sec-module-environment-records)；ESM 自动严格模式：[Strict Mode Code](https://tc39.es/ecma262/2026/multipage/ecmascript-language-source-code.html#sec-strict-mode-code)。顶层 `await` 自 ES2022 进入标准。

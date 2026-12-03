@@ -1,15 +1,17 @@
 # 页面怎样响应视口、容器和用户设置？
 
-前几章的例子都用固定宽度手算。真实页面的视口会变，同一组件会放进宽窄不同的容器，用户还可能在浏览器里调大基础字号。本章回答两个问题：长度单位“相对于什么”计算；样式规则该在“谁的尺寸或状态”变化时切换。例子沿用主线一的报表页 `/reports/42`，看它的外框、筛选表单、标题和摘要在不同空间下怎样变化。
+前几章给报表外框填了 `1120px`、给筛选面板填了 `360px`，便于看清空间怎样分配。实际页面拿掉这些固定宽度后，需要应付两种变化。侧栏和主栏能否并排看整个视口。同一个筛选表单能否横排，要看它实际分到多宽。用户调大字号后，这些选择还可能改变。本章先找每种长度的参照，再决定规则该响应谁。
 
 ## 长度单位各参照什么
+
+外框曾用 `14rem` 给侧栏分空间。字号从 `16px` 变为 `20px` 后，这个宽度由 `224px` 变为 `280px`。想判断其他尺寸是否也会跟着变，先看每个单位依赖哪个量。
 
 | 单位 | 参照 | 常见用途 | 要记住的边界 |
 | --- | --- | --- | --- |
 | `px` | CSS reference pixel (CSS 参考像素) | 边框、精确间距 | 不保证画成一个物理设备像素，见文末细线一节 |
 | `%` | 该属性定义的参照盒或参照值 | 流动宽度、偏移 | 每个属性的百分比基准不同，不能只看符号 |
 | `em` | 使用该值的元素的计算字号；用在 `font-size` 上时取继承来的字号 | 随文字缩放的局部间距 | 嵌套字号会逐层相乘 |
-| `rem` | 根元素的计算字号 | 跨组件一致的文字相对尺寸 | 在 `@media`、`@container` 里参照不同，见下一节 |
+| `rem` | 根元素的计算字号 | 跨组件一致的文字相对尺寸 | 在[查询条件](#同一个%20em%20和%20rem%20在查询条件里参照不同)里要看是哪种查询 |
 | `vw` / `vh` | 默认 large viewport (大视口) 宽、高的 1% | 视口区域 | 视口不是内容盒；移动端工具栏展开时，`100vh` 可能大于可见高度 |
 | `svh` / `lvh` / `dvh` | small (小)、large (大)、dynamic (动态) 视口高度的 1% | 移动端全高界面 | 要选是否随浏览器工具栏伸缩 |
 | `vmin` / `vmax` | 默认大视口短边 / 长边的 1% | 随方向变化的尺寸 | 不表示内容容器宽度 |
@@ -22,28 +24,28 @@
 
 页面用 `px` 把根字号写死（如 `html { font-size: 16px; }`），会覆盖用户在浏览器里设置的基础字号偏好。用百分比写根字号，如 `html { font-size: 125%; }`，结果按用户的初始字号缩放，保留了这份偏好。
 
-假设移动浏览器收起工具栏时视口高 760px，展开时只露出 700px。按大视口计算的 `100vh` 或 `100lvh` 仍是 760px，面板底部 60px 会落在可见区域之外。关键内容在工具栏展开时也要可见，可以用小视口单位 `100svh`，工具栏收起后会空出这 60px。要面板随工具栏展开和收起改变高度，就用 `100dvh`，同时接受布局随高度变化。
-
-## 同一个 em 和 rem 在查询条件里参照不同
-
-| 使用位置 | `em` 的参照 | `rem` 的参照 |
-| --- | --- | --- |
-| 普通样式声明 | 使用该值的元素的计算字号；`font-size` 上取父元素字号 | 根元素计算字号 |
-| `@media` 条件 | 初始 `font-size` 值 | 初始 `font-size` 值 |
-| `@container` 尺寸条件 | 被选中的查询容器的计算字号 | 根元素计算字号 |
-
-所以媒体查询里的 `rem` 断点不随页面自己写的 `html { font-size: ... }` 改变，只跟随初始字号，而初始字号受用户的浏览器字号设置影响。容器查询则相反：`rem` 跟页面根字号走，`em` 跟查询容器自己的字号走。两节之后的例子会分别演算。
+若用视口单位给导出遮罩定高度，先考虑移动浏览器自己的工具栏。假设工具栏收起时能看到 `760px` 高，展开时能看到 `700px` 高。`100vh` 或 `100lvh` 按 `760px` 算，工具栏展开后底部有 `760 − 700 = 60px` 会落在可见区域外。想让底部按钮始终可见，可以用 `100svh` 按 `700px` 排，工具栏收起后空出 `60px`。用 `100dvh` 则在 `700px` 与 `760px` 之间随可见高度变化，面板也会重新布局。
 
 ## 100vw 和 100% 为什么不同
 
-`100vw` 按视口宽度算，`100%` 按父级提供的宽度算。页面内部滚动容器的滚动条只占该容器自己的宽度，不缩小视口，两者就会出现差异。
+假设报表区用了局部滚动，却给区内的子项写 `width: 100vw`，子项可能被裁掉一截。`100vw` 在下面的例子里按视口宽度算，`width: 100%` 则按滚动容器提供的内容宽度算。滚动条会占用后者的空间。接下来的独立实验只留这两个尺寸参照。
 
 > [!example] headless Chrome 157.0.8103.51 的内部滚动区域
 > 视口 `700px`。内部 `<section>` 设 `width: 700px; height: 100px; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable`，内容高 `202px`。经典垂直滚动条在容器内预留 `15px`，容器内容宽 `685px`。子项写 `width: 100vw` 得 `700px`，比容器内容宽多出 `15px`（被 `overflow-x: hidden` 裁掉）；写 `width: 100%` 得 `685px`。
 >
 > 数值取决于本机滚动条样式；overlay scrollbar (覆盖式滚动条) 不占宽度，就没有差异。整页滚动条的情况不同：CSS Overflow 规定根元素的 `scrollbar-gutter` 作用于视口，`vw` 与整页滚动条的关系要在目标浏览器里另行检查，不能套用这个内部容器的结果。
 
-目标是填满当前内容区时，块级元素保持 `width: auto` 即可，它已经按[块盒宽度等式](./box-model-and-normal-flow.md#不写%20width%20时，块盒怎样放满父级)扣掉了 padding、border 和 margin。手动写 `width: 100%` 时，带 padding 或 border 的元素要配 `box-sizing: border-box`，否则外尺寸超出父级。
+普通块要填满当前内容区，可以沿用[面板的 `width: auto`](./box-model-and-normal-flow.md#不写%20width%20时，块盒怎样放满父级)。若要显式用 `width: 100%`，`box-sizing: border-box` 会把边框和内边距算在这 `100%` 内，外边距仍要另外留空间。
+
+## 同一个 em 和 rem 在查询条件里参照不同
+
+有时宽度变化需要换一条规则，例如 `@media` 根据视口决定整页布局，`@container` 根据祖先容器的尺寸决定里面的控件布局。两种查询都可用相对字号的单位，但参照不同。这里的初始字号指浏览器按用户设置提供的基础值，页面声明可以另外改变根元素的计算字号。
+
+| 使用位置 | `em` 的参照 | `rem` 的参照 |
+| --- | --- | --- |
+| 普通样式声明 | 使用该值的元素的计算字号，用在 `font-size` 上时取继承字号 | 根元素计算字号 |
+| `@media` 条件 | 初始 `font-size` 值 | 初始 `font-size` 值 |
+| `@container` 尺寸条件 | 被选中的查询容器的计算字号 | 根元素计算字号 |
 
 ## 三种响应机制怎样选
 
@@ -53,11 +55,11 @@
 | 组件自己分到的宽度 | `@container` | 同一筛选表单在宽主栏里横排，在窄面板里竖排 |
 | 重复项目随可用宽度换列 | Grid `repeat(auto-fit, ...)` | 摘要卡有空间就放下一列，不写断点 |
 
-断点应设在内容开始放不下的位置，而不是机械套用“手机/平板/桌面”的设备标签。
+选择断点时可以用内容检验，例如侧栏和主栏并排时，主栏是否还容得下筛选按钮和结果。
 
 ### @media：按视口切换外框
 
-报表外框在视口宽度不超过 `48rem` 时，从两列（侧栏 + 主栏）改为单列。这条规则只改列数，各区域仍按 HTML 源码顺序上下堆叠：
+沿用上章“侧栏 + 主栏”的 Grid 外框，去掉固定的 `1120px`。用 `48rem` 作本例的视口断点，窄到这条线就把两列改成单列。各区域仍按 HTML 次序排列。
 
 ~~~css
 .report-layout {
@@ -71,31 +73,37 @@
 }
 ~~~
 
-`minmax(0, 1fr)` 的作用见[自动最小尺寸](./flex-and-grid-layout.md#自动最小尺寸让项目拒绝收缩)。初始字号是 `16px` 时，`48rem = 768px`；`max-width` 含等号，视口正好 `768px` 时也是单列。即使页面写了 `html { font-size: 20px; }`，断点仍是 `768px`，不会变成 `960px`。用户在浏览器里改了初始字号，断点就按那个值计算。
+过宽的内容仍在主栏内部处理，侧栏之后的主轨道沿用[上一章的 `minmax(0, 1fr)`](./flex-and-grid-layout.md#自动最小尺寸让项目拒绝收缩)。初始字号为 `16px` 时，`48 × 16 = 768px`。`max-width` 含等号，正好 `768px` 时是单列。仅把页面根字号改成 `20px` 时，`14rem` 侧栏会变成 `280px`，查询条件仍按初始字号算成 `768px`。用户在浏览器里把初始字号改成 `20px` 时，查询才会用 `48 × 20 = 960px`。
 
 ### @container：按组件自身宽度切换
 
-如果筛选表单只出现在报表主栏，按视口宽度写媒体查询可以工作。同一个宽屏里，放在 600px 主栏的表单能横排，放在 360px 面板的却需要竖排。此时调视口断点会让两处一起切，或者得为每处维护一份专用样式。把面板设为 inline-size query container (行内尺寸查询容器)，再用 `@container` 按它的宽度切换后代的同一组 Grid 轨道：
+同一视口里，`600px` 宽的主区和 `360px` 宽的面板可能都放了筛选表单。媒体查询会让两份表单一起切，无法根据它们各自的空间选择横排或竖排。可让外面的 `.report-panel` 成为 inline-size query container (行内尺寸查询容器)，里面的字段按面板分到的宽度切换 Grid。横向书写时，条件里的 `inline-size` 量面板内容盒的宽度，纵向书写时量内容盒的高度。
 
-- 查询条件只能用来设置查询容器的后代，不能设置容器自己。
-- 未命名的 `@container` 从被设样式的元素向外找最近的合格祖先容器；要查询更外层的特定容器，用 `container-name` 命名。
-- inline size (行内尺寸) 是沿文字排列方向的尺寸：横向书写时就是内容盒宽度，纵向书写时物理上对应高度。
+查询某个容器时，可以改它后代的样式。未命名的 `@container` 从被设置样式的后代往外找最近的合格容器，需要锁定特定的外层容器时可用 `container-name` 命名。这里由 `.report-filter-fields` 查外层面板，所以整组字段能随摆放位置切换。
 
-沿用[表单一章](./accessible-forms-and-submission.md)的筛选表单，这里只保留起始月份、地区和提交按钮三项。为了让每个控件和它的标签成为一个 Grid 项目，改用把控件包进 `label` 的关联写法（两种写法都有效，见那一章）：
+沿用[表单一章](./accessible-forms-and-submission.md)的字段和值。把起始月份和地区分别包进 `label`，让控件与标签一起进同一个格子。状态组是第三个项目，提交按钮留在项目组后面。
 
 ~~~html
 <section class="report-panel">
-  <form class="report-filter" action="/reports/42" method="get">
-    <label>From month
-      <input name="from" type="month" value="2026-04">
-    </label>
-    <label>Region
-      <select name="region">
-        <option value="">All regions</option>
-        <option value="north">North</option>
-        <option value="south">South</option>
-      </select>
-    </label>
+  <form action="/reports/42" method="get">
+    <input type="hidden" name="sort" value="recent">
+    <div class="report-filter-fields">
+      <label>From month
+        <input name="from" type="month" value="2026-04" required>
+      </label>
+      <label>Region
+        <select name="region">
+          <option value="" selected>All regions</option>
+          <option value="north">North</option>
+          <option value="south">South</option>
+        </select>
+      </label>
+      <fieldset>
+        <legend>Order status</legend>
+        <label><input type="checkbox" name="status" value="open"> Open</label>
+        <label><input type="checkbox" name="status" value="closed"> Closed</label>
+      </fieldset>
+    </div>
     <button type="submit">Filter reports</button>
   </form>
 </section>
@@ -105,37 +113,36 @@
 .report-panel {
   container-type: inline-size;
 }
-.report-filter {
+.report-filter-fields {
   display: grid;
   grid-template-columns: 1fr;
+  gap: 1rem;
 }
 
 @container (inline-size > 30rem) {
-  .report-filter {
+  .report-filter-fields {
     grid-template-columns: 1fr 1fr auto;
-    align-items: end;
+    align-items: start;
   }
 }
 ~~~
 
-根字号 `16px` 时 `30rem = 480px`。条件用严格大于号，面板内容盒正好 `480px` 时仍是单列，超过才是三列：以整数 CSS px 计，`481px` 是第一个匹配值；容器宽度可以是小数时，`480px` 以上的任何值都匹配。页面把根字号改为 `20px` 时，`rem` 阈值变成 `600px`。要让阈值随面板自身字号缩放，改用 `em`，它按查询容器的计算字号求值。
+根字号 `16px` 时，`30 × 16 = 480px`。`360px` 面板走基础样式，字段竖排。`600px` 超过断点，三组字段横排。正好 `480px` 仍是单列，因为条件用严格大于号。若只把页面根字号改为 `20px`，`30rem` 就变成 `600px`，同一份 `600px` 面板也会回到单列。想随面板自己的字号设断点，可以在查询条件里改用 `em`。
 
 > [!example] headless Chrome 157.0.8103.51 探针
 > 根字号 `20px`、查询容器字号 `10px`：`30rem` 条件在容器宽 `601px` 时匹配（阈值 `600px`）；`30em` 条件在 `301px` 时就匹配（阈值 `300px`）。
 
 条件用的是逻辑特征 `inline-size`，它随书写模式沿行内轴查询。改用物理特征 `width`，横向书写时指向同一宽度；纵向书写时 `width` 与行内轴垂直，未必由 `container-type: inline-size` 提供。
 
-`container-type: inline-size` 除了让元素可被查询，还给它施加行内尺寸包含（inline-size containment）和样式包含，并建立独立格式化上下文。行内尺寸包含意味着计算容器的内在宽度时不考虑子内容，所以容器宽度要由父级布局或明确约束提供，不能指望子内容把它撑宽。本例的 `section` 是普通块盒，宽度来自父级。
+`container-type: inline-size` 还会应用 inline-size containment (行内尺寸包含) 和 style containment (样式包含)，并建立独立格式化上下文。与本例直接相关的是行内尺寸包含，计算面板的内在宽度时会排除子内容。因此要先由外层布局给面板宽度，再让里面的表单据此排版。本例的 `section` 是普通块盒，宽度来自父级。
 
 ### auto-fit：不写断点的换列
 
-摘要卡用 `repeat(auto-fit, minmax(min(100%, 15rem), 1fr))`，由 Grid 容器的可用宽度和每列下限直接算出列数，与卡片文字宽度无关，也不需要断点。`880px` 主栏放 3 列、两张卡片时折叠空轨道等演算，以及 `auto-fill` 的区别，见[auto-fit 与 auto-fill](./flex-and-grid-layout.md#auto-fit%20与%20auto-fill%20按宽度决定列数)。
+筛选表单要在两套明确的布局间切换。摘要卡只要在空间足够时多放一列，直接复用[自动重复轨道](./flex-and-grid-layout.md#auto-fit%20与%20auto-fill%20按宽度决定列数)，由可用宽度、列下限与间距决定列数。
 
 ## 用 clamp 让字号连续变化
 
-视口单位能把设计稿尺寸换算成随视口缩放的尺寸。设计稿宽 `1000px`、视口也是 `1000px` 时，宽 `200px` 的图标占 `20%`，对应 `20vw`。但这只在那个设计宽度下成立：视口变窄时 `20vw` 会一直缩小。要在窄屏上保持可读，就用 `clamp(最小值, 首选值, 最大值)` 给出上下限，或者在内容放不下时改变布局。
-
-报表标题的字号随视口连续变化：
+像图标一样需要按视口等比缩放的尺寸，可以直接用 `vw`，例如 `1000px` 宽时 `20vw` 是 `200px`。标题字体若只用 `vw`，在很窄的屏幕上会继续变小。若希望报表标题在宽屏大一些、窄屏仍可读，可以用 `clamp(最小值, 首选值, 最大值)` 限制缩放范围。
 
 ~~~css
 .report-title {
@@ -152,11 +159,11 @@
 | `1000px` | `20 + 12 = 32px` | `32px`，正好到上限 |
 | `1200px` | `24 + 12 = 36px` | `32px`，上限生效 |
 
-首选值里保留一个 `rem` 项，使字号在视口固定时仍随根字号变化。需要台阶式变化时用媒体查询，需要适配组件大小时用容器查询。
+首选值里的 `2vw` 让字号随视口连续变化，`0.75rem` 让根字号变化也能反映到结果上。表里的 `20px` 和 `32px` 只对应根字号 `16px`，根字号变化后两条边界也会跟着变。
 
 ## 文字放不下时怎样省略和裁切
 
-空间不够时，除了换列和缩放，还可以裁切文字。单行 ellipsis (省略号) 要同时满足三个条件：
+普通正文优先换行。报表工具栏要把链接和导出按钮留在同一行，才需要对报表名单独做 ellipsis (省略号)。让标题的盒子先拿到一个受限的宽度，再考虑是否裁切。显示省略号需要这三个条件。
 
 1. 文本所在的盒子行内宽度受限；
 2. 文字不换行（`white-space: nowrap`）；
@@ -174,11 +181,11 @@
 }
 ~~~
 
-文字在 Flex 或 Grid 项目里时，第 1 条还取决于项目能不能缩小：项目的自动最小尺寸可能让它按内容宽度拒绝收缩，于是宽度从未受限，省略号也不出现。报表工具栏的标题截断、外面多包一层时要在哪一层写 `min-inline-size: 0`，见[自动最小尺寸让项目拒绝收缩](./flex-and-grid-layout.md#自动最小尺寸让项目拒绝收缩)。
+前面工具栏在 `360px` 宽时只给报表名留出 `141px`，此时已经满足第 1 条。省略号没有出现时，先检查是不是外层项目还被内容撑宽，参见[工具栏的内外两层示例](./flex-and-grid-layout.md#工具栏：报表名增长后截断)。
 
 ### 多行摘要按行数裁切
 
-固定 `max-height` 加 `overflow: hidden` 能裁切摘要，但行高改变后要重算，第三行末尾也没有省略号。要按实际行数截断，可以用 `line-clamp`。CSS Overflow Level 4 定义了无前缀语法。本机 Chromium 157 的 `CSS.supports("line-clamp", "3")` 返回 `false`，而 `CSS.supports("-webkit-line-clamp", "3")` 返回 `true`，所以下例用带前缀的写法。
+摘要卡的介绍可以换行，但预览只打算露出头三行。用 `max-height` 加裁切，行高或字号变化后就要重算，截断处也没有省略号。`line-clamp` 按实际行数限制可见内容。CSS Overflow Level 4 定义了无前缀语法。下例用带前缀的写法，因为本机 Chromium 157 的 `CSS.supports("line-clamp", "3")` 返回 `false`，`CSS.supports("-webkit-line-clamp", "3")` 返回 `true`。
 
 ~~~css
 .report-summary {
@@ -189,7 +196,7 @@
 }
 ~~~
 
-裁切改变的是可见部分，不删除文本。用户能否看见、朗读或复制未显示的部分，取决于交互和所用工具。关键信息要提供阅读或复制全文的办法，不要把省略号当成唯一的披露方式。
+这些样式只裁切渲染结果，原文仍在 HTML 中。选取或朗读剩余文本的行为视工具而定。摘要有重要信息时，可以给读者一个明确的入口查看全文，例如卡片下方的“查看详情”按钮。
 
 ## 细线：1px 何时等于一个设备像素
 
@@ -203,7 +210,7 @@
 
 ## 布局之后：收起一块内容会影响什么
 
-到这里，报表页的外框、筛选表单、标题和摘要都能随视口、容器和用户字号变化：单位决定参照什么，`@media`、`@container` 和 `auto-fit` 决定规则在谁变化时切换，省略和裁切处理最后放不下的文字。界面还会在状态变化时隐藏或展开某些部分，例如收起筛选面板；那时布局、指针、焦点和读屏各受什么影响，见下一章[隐藏内容时，布局、指针、焦点和读屏各受什么影响](./hiding-content-and-focus.md)。
+摘要随可用宽度换列和裁切后，仍可以保留一个“查看详情”按钮来打开全文。关闭详情时，什么时候让焦点回到按钮，什么时候拿掉页面中的面板？下一章[隐藏内容时，布局、指针、焦点和读屏各受什么影响](./hiding-content-and-focus.md)沿这个操作往下走。
 
 > [!info]- 来源
 > - **绝对、相对与视口单位，`clamp()`**（“长度单位各参照什么”“用 clamp 让字号连续变化”）：W3C CSS Values and Units Module Level 4，Working Draft 2024-03-12，§§6.1–6.2，<https://www.w3.org/TR/css-values-4/>；并核对 CSSWG 编辑草案 2026-08-24，<https://drafts.csswg.org/css-values-4/>。包括 `px`、`em`、`rem`、`vw`/`vh`、`svh`/`lvh`/`dvh`、`vmin`/`vmax`、根元素 `font-size` 上的 `rem`。

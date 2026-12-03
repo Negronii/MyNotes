@@ -1,10 +1,10 @@
 # 读写一个属性时，JavaScript 沿什么规则查找、落在哪里？
 
-本章回答：写下 `object.key` 或 `object.key = value` 时，键先被转成什么，读取沿哪些对象查找，找到后是直接取值还是执行代码，赋值又落在哪个对象上。读者手上有上一章的行数据 `first`、`retry`，以及一个格式化行标题的报表服务；读完应能说清共享方法为什么放在原型上、属性缺失时默认值怎样生效，以及批量复制属性时哪些会被带走。
+读 `first.amount` 能直接拿到金额，读 `service.format` 却能拿到另一个对象上共享的方法。两次读取都要先确定键，再查属性在哪个对象上，最后看该属性是直接存值还是交给函数处理。赋值走同一条查找线索，找到属性之后，还得决定值究竟写到哪里。
 
 ## 案例：行数据与报表服务
 
-沿用主线一的报表页，并接着用[上一章](values-types-and-equality.md)的两份 `r-104` 行数据。为了观察“读不到”的情况，本章把它们按位置放进 `rows`，中间故意留一个空位（索引 1 上没有元素，空位的完整规则在下一章）：
+接着用[上一章](values-types-and-equality.md)的两份 `r-104` 行数据。为了比较“金额是 `0`”和“这个位置没有行”，本章把它们放进 `rows`，索引 `1` 故意留空。各种数组方法遇到这个位置时怎样处理，留到集合章。
 
 ~~~javascript
 const owner = { id: "u-17", name: "Ada" };
@@ -18,7 +18,7 @@ const report = { profile: null, rows };
 
 ## 属性键只有字符串和 Symbol
 
-property key (属性键)只能是字符串或 `Symbol`。点号写法 `object.key` 用字符串 `"key"`；方括号写法 `object[expr]` 先求出 `expr`，再用规范操作 `ToPropertyKey` 把它转成键，分两步：
+如果用 `dictionary[first]` 和 `dictionary[retry]` 给两个行对象分别记状态，第二次写入会覆盖第一次。问题发生在查找以前：property key (属性键)只能是字符串或 `Symbol`，这两个普通对象默认都转成 `"[object Object]"`。点号写法 `object.key` 直接用字符串 `"key"`。方括号先求出 `expr`，再由 `ToPropertyKey` 把它变成键。
 
 1. 以 string hint (字符串提示)调用 `ToPrimitive`，把值转成原始值。对象若定义了可调用的 `Symbol.toPrimitive`，就以 `"string"` 为参数调用它，返回对象则抛 `TypeError`；若该属性是 `null`/`undefined` 以外的不可调用值，也抛 `TypeError`。没有定义时依次尝试 `toString`、`valueOf`，取第一个返回的原始值；都不返回原始值则抛 `TypeError`。
 2. 得到 `Symbol` 就原样作为键，其他原始值转成字符串。
@@ -65,16 +65,16 @@ dictionary["[object Object]"]; // "retry object"：两条记录撞在同一个�
 
 ## 读取：先查自有属性，再沿原型链
 
-每个对象都有一个内部链接 `[[Prototype]]`，指向它的原型对象（或 `null`）。一串这样的链接组成 prototype chain (原型链)。读取 `object.key` 时：
+普通对象用内部链接 `[[Prototype]]` 指向可继续查找的对象，链接到 `null` 就到末端。这些链接组成 prototype chain (原型链)。查到一个属性时，会拿到它的 property descriptor (属性描述符)，其中记录存的是哪个值，或读写时要调用什么函数。读取 `object.key` 按下面的顺序进行。
 
-1. 先在 `object` 自身找这个键的 property descriptor (属性描述符)。
+1. 先在 `object` 自身找这个键的描述符。
 2. 没有找到，就沿 `[[Prototype]]` 到下一个对象继续找，直到命中或到达 `null`。
 3. 命中 data descriptor (数据描述符)时返回它的 `value`，值也可以是函数；命中 accessor descriptor (访问器描述符)时，调用它的 getter (读取器)，没有 getter 就得到 `undefined`。
 4. 到达 `null` 仍未找到，结果是 `undefined`。
 
 继承不是拷贝：对象只保存自己的属性，继承来的成员每次读取都要重新查找。
 
-检查 `kind` 是否能沿链读到时，`in` 就够了。只认自有属性时，直接调 `record.hasOwnProperty(key)` 要求该方法可用，遇到同名数据键或无原型字典就会失败。兼容旧环境可以写 `Object.prototype.hasOwnProperty.call(record, key)`。支持 `Object.hasOwn(record, key)` 的运行时可以直接表达同一个检查。
+拿下面的 `record` 来看，`title` 存在 `record` 自己身上，`kind` 则是沿链找到的。要区分这两种来源，可以问键是否在对象自身，也可以问整条链上是否有这个键。
 
 ~~~javascript
 const base = { kind: "report" };
@@ -92,11 +92,11 @@ Object.hasOwn(record, marker);           // true：Symbol 也是键
 Object.getPrototypeOf(record) === base;  // true
 ~~~
 
-`Object.hasOwn(object, key)` 只问键是否在对象自身；`key in object` 还会报告继承属性。属性的值本身也可以是 `undefined`，所以判断“有没有这个属性”不能只看 `object[key] === undefined`。读写原型用 `Object.getPrototypeOf` 和 `Object.setPrototypeOf`；`__proto__` 访问器是规范标为遗留的可选特性。
+`Object.hasOwn(object, key)` 只查对象自身，`key in object` 还会检查继承属性。即使读取结果是 `undefined`，键仍可能存在。旧环境可用 `Object.prototype.hasOwnProperty.call(object, key)` 做自有性检查，直接调用对象上的同名方法可能拿到另一个字段。读写原型用 `Object.getPrototypeOf` 和 `Object.setPrototypeOf`。`__proto__` 访问器是规范标为遗留的可选特性。
 
 ## 访问器以最初的接收者为 this
 
-`name` 有独立的值时，直接存成数据属性即可。若它只用于公开 `_name`，在每个对象存两份名字就得保证每次改动同步。访问器让调用方照常读写 `name`，把实际存储留给 `_name`。getter 定义在原型上时，调用它的 `this` 仍是最初被读取的那个对象（接收者），setter (设置器)同理。所以原型上的访问器能读写每个实例自己的状态：
+下面用独立的 `profile` 小例子看查找与执行怎样衔接。若要把 `_name` 公开给调用方，另存一个 `name` 字段会让每次修改都得维护两份值。访问器允许调用方继续读写 `name`，实际的值只存在 `_name`。读 `guestProfile.name` 时会在 `profile` 上找到 getter，但执行它时的 `this` 仍是最初被访问的 `guestProfile`。这个对象称为 receiver (接收者)，setter (设置器)同样收到它。
 
 ~~~javascript
 const profile = { _name: "John" };
@@ -127,7 +127,7 @@ setter 里那次 `this._name = value` 为什么新建了属性而没有改 `prof
 
 ## 实例状态放实例，共享方法放原型
 
-报表服务各有前缀和计数，放在实例上合适。如果格式化规则在各实例间也不同，可以给各实例不同的方法。这里每次创建的 `format` 若做的是同一套拼接，就会为相同逻辑重复创建函数。把一份 `format` 放进 `ReportService.prototype`，仍从每次调用的 `this` 读取前缀。工厂函数 `makeReportHandler` 则用 closure (闭包)给每个处理器保存各自的标签和调用次数：
+回到报表页，Sales 服务要把 May 行格式化成 `Sales/daily: May report #1`。前缀 `Sales` 和计数要各实例独立，拼出标题的规则可以共享。于是实例保存前缀和自己的 `onReport`，后者用 closure (闭包)记住创建它时的标签和计数。实例通过原型找到共用的 `format`，调用时把自己作为 `this` 传进去。下面只提供格式化需要的行字段 `label`。
 
 ~~~javascript
 function makeReportHandler(tag) {
@@ -161,16 +161,16 @@ Object.getPrototypeOf(service) === ReportService.prototype; // true
 这里同时出现了两种名字相近的“原型”：
 
 - 对象的内部链接 `[[Prototype]]`：属性查找沿它进行。函数本身也是对象，它自己的链通常是 `Function.prototype` → `Object.prototype` → `null`。
-- 函数对象上的普通属性 `prototype`：`new C()` 时，构造过程读取此刻 `C.prototype` 的值，把它设为新实例的 `[[Prototype]]`。实例查找成员时经过的是 `C.prototype`，不是函数 `C` 自己的链。
+- 函数对象上的普通属性 `prototype`：在本例构造时，把 `ReportService.prototype` 指向的对象接到实例的 `[[Prototype]]`。此后 `service` 查找 `format` 会经过这个共享对象。
 
 ![实例的属性查找链与构造函数自身的继承链](resources/objects-functions-and-prototypes-prototype-links.svg)
 
-*图：第一行，读取 `service.format` 从实例查到 `ReportService.prototype` 并停止；一路未找到才在 `null` 处返回 `undefined`。第二行，函数对象 `ReportService` 沿自己的 `[[Prototype]]` 走到 `null`，`null` 是链末端而非对象。第三行虚线表示 `new` 读取 `ReportService.prototype` 的值并用作新实例的 `[[Prototype]]`；该值不是对象时，改用构造函数所在 realm 的 `Object.prototype`。*
+*上两行比较从实例与从构造函数出发查属性时各走哪条链。下方的虚线把构造时读到的 `ReportService.prototype` 接到实例的 `[[Prototype]]`，两边指向同一个对象。原型无法直接采用时的回退规则见 [new 怎样选原型？](construction-and-new.md#原型取自%20newTarget.prototype)*
 
 两种关系分开后，修改原型的后果就能推出来：
 
 - **在原型对象上增改方法**：所有能沿链查到它的实例立刻看到变化；实例若有同名自有属性，查找在实例处停下，原型方法被遮蔽。
-- **把函数的 `prototype` 换成另一个对象**：已创建的实例仍连着旧原型，只有之后 `new` 出的实例用新对象。新对象若是字面量，还会丢掉原来的 `constructor` 属性。
+- **把函数的 `prototype` 换成另一个对象**：已创建的实例仍连着旧原型，之后 `new` 出的实例才采用新对象。下面的新原型是字面量，查找 `constructor` 会越过它，到 `Object.prototype` 上取到 `Object`。
 
 ~~~javascript
 function Service() {}
@@ -182,20 +182,7 @@ const after = new Service();
 Object.getPrototypeOf(before) === oldPrototype;      // true：旧实例不迁移
 Object.getPrototypeOf(after) === Service.prototype;  // true
 before.constructor === Service;                      // true
-after.constructor === Service;                       // false：新原型没有 constructor
-~~~
-
-`prototype` 的值只要是对象即可，函数也可以充当原型；若被设成 `null` 或其他原始值，`new` 改用构造函数所在 realm 的 `Object.prototype`：
-
-~~~javascript
-function Parent() {}
-function Child() {}
-Child.prototype = Parent;                      // 函数也是对象
-Object.getPrototypeOf(new Child()) === Parent; // true
-
-function FallbackDemo() {}
-FallbackDemo.prototype = null;
-Object.getPrototypeOf(new FallbackDemo()) === Object.prototype; // true
+after.constructor === Object;                       // true：沿新原型继续查找
 ~~~
 
 `class` 语法沿用同一套布局：公开实例字段在每个新实例上创建自有属性；公开的非静态方法和访问器放在类的 `prototype` 上；`static` 成员是构造函数自身的属性。
@@ -215,7 +202,7 @@ Object.hasOwn(Object.getPrototypeOf(user), "displayLabel"); // true
 Object.hasOwn(User, "category");                            // true：静态属性
 ~~~
 
-不是所有函数都有 `prototype` 属性。箭头函数和 `greet()` 这样的方法简写没有，也不能 `new`；生成器方法和异步生成器方法有 `prototype`，但同样不能 `new`。`new` 的完整步骤、构造函数显式返回对象时的结果，见[new 一个对象时发生了什么？](construction-and-new.md)。
+是否能 `new` 要看函数的构造能力。哪些函数能构造、目标怎样选定，见 [new 一个对象时发生了什么？](construction-and-new.md)
 
 ## 描述符的字段、默认值与切换
 
@@ -226,7 +213,7 @@ Object.hasOwn(User, "category");                            // true：静态属�
 | `value`、`writable` | 数据描述符 | 保存的值；普通赋值能否改它 |
 | `get`、`set` | 访问器描述符 | 读取、写入时调用的函数；未提供的相当于 `undefined` |
 | `enumerable` | 两类共有 | 是否出现在 `Object.keys`、`for...in` 等枚举里 |
-| `configurable` | 两类共有 | 能否删除、改标记、在数据与访问器之间切换 |
+| `configurable` | 两类共有 | 能否删除、切换属性类型或重新配置描述符 |
 
 默认值取决于创建方式：对象字面量和普通赋值创建的数据属性，三个标记（`writable`、`enumerable`、`configurable`）都是 `true`；用 `Object.defineProperty` 新建属性时，没给出的标记都是 `false`。
 
@@ -239,20 +226,24 @@ Object.defineProperty(demo, "item", {
 });
 
 Object.defineProperty(demo, "item", { value: 2 });
+Object.getOwnPropertyDescriptor(demo, "item");
 // { value: 2, writable: true, enumerable: true, configurable: true }：只改了 value
 
 Object.defineProperty(demo, "item", { get() { return 3; } });
+Object.getOwnPropertyDescriptor(demo, "item");
 // { get, set: undefined, enumerable: true, configurable: true }：value、writable 被去掉
 
 Object.defineProperty(demo, "item", { value: 4 });
+Object.getOwnPropertyDescriptor(demo, "item");
 // { value: 4, writable: false, enumerable: true, configurable: true }：
 // 切回数据属性，新补的 writable 取默认值 false
 
 Object.defineProperty(demo, "fresh", { value: 1 });
+Object.getOwnPropertyDescriptor(demo, "fresh");
 // { value: 1, writable: false, enumerable: false, configurable: false }
 ~~~
 
-不可配置的属性不能删除或任意重定义。给不可写属性或没有 setter 的访问器赋值时，strict mode (严格模式)下普通赋值抛 `TypeError`，非严格代码静默失败。
+不可配置的数据属性如果仍可写，可以更新值，也可以把 `writable` 从 `true` 改成 `false`。下一节用查到的描述符来决定普通赋值的结果。
 
 ## 赋值的三种结局
 
@@ -260,7 +251,9 @@ Object.defineProperty(demo, "fresh", { value: 1 });
 
 1. **找到 setter**：以最初被赋值的对象为 `this` 调用它。setter 自己决定改哪份状态，所以“给属性赋值”不一定等于“写同名字段”。
 2. **没找到，或找到的是可写的数据属性**：在被赋值的对象自身新建（或更新）一个数据属性，原型上的同名属性不变。对象不可扩展时，新建会失败。
-3. **找到不可写的数据属性（自有或继承）**：赋值被拒绝，不会新建自有属性。
+3. **找到不可写的数据属性，或找到没有 setter 的访问器**：赋值失败。这两种描述符即使来自原型，也会挡住在接收者上新建同名属性的写入。
+
+前面给 `guestProfile.name` 赋值，外层命中结局 1，调用继承来的 setter。setter 中的 `this._name = value` 是一次新的赋值，命中原型上的可写数据属性，按结局 2 在 `guestProfile` 创建自己的 `_name`。
 
 ~~~javascript
 const defaults = { mode: "shared" };
@@ -277,9 +270,9 @@ Reflect.set(lockedSettings, "mode", "changed"); // false：结局 3
 lockedSettings.mode;                            // "fixed"
 ~~~
 
-严格模式下，对 `lockedSettings.mode` 的普通赋值会因这次拒绝抛 `TypeError`；`Reflect.set` 则用布尔值报告写入是否成功。
+写入被拒绝时，strict mode (严格模式)中的普通赋值抛 `TypeError`，非严格代码静默失败。`Reflect.set` 以布尔值报告这类写入是否成功。
 
-结局 2 产生的自有属性会遮住原型上的同名属性；删除它后，查找重新落回原型。构造函数上的静态属性是函数对象自己的属性，实例的查找链不经过函数对象，所以读不到（前面 `Child.prototype = Parent` 那种特意把函数放进链里的写法除外）：
+结局 2 产生的自有属性会遮住原型上的同名属性；删除它后，查找重新落回原型。下面用同一个 `value` 比较三处存放位置。`new` 运行函数体时，`Example.value = ...` 改写函数自身，`this.value = ...` 则在新实例写入。实例的原型链经过 `Example.prototype`，因此删除自有属性后取到的是返回 `3` 的原型方法。
 
 ~~~javascript
 function Example() {
@@ -305,7 +298,7 @@ Example.value();   // 1：构造函数体改写了函数对象自己的静态属
 - `for...in` 还会遍历继承来的可枚举字符串键，不适合遍历对象数据或数组。
 - 要 Symbol 键用 `Object.getOwnPropertySymbols`，要全部自有键用 `Reflect.ownKeys`。
 
-普通对象的键顺序是：先按数值升序列出 array index (数组索引，`0` 到 2³² − 2 的规范整数字符串)，再按创建顺序列出其他字符串键。`Proxy` 和特殊对象的顺序可能不同。
+普通对象的自有键按三组排列。array index (数组索引，即 0 到 2³² − 2 所对应的规范整数字符串)先按数值升序排列，接着是按创建顺序排列的其他字符串键，最后是按创建顺序排列的 Symbol 键。`Object.keys` 只从前两组取可枚举的键。`Proxy` 和特殊对象的顺序可能不同。
 
 ~~~javascript
 const record = { name: "Ada", age: 36 };
@@ -326,7 +319,7 @@ Object.keys(keyOrder);
 如果要把新设置写回现有对象，并让持有该对象的代码看到变化，可以赋值或用 `Object.assign`。需要保留原配置供其他调用方使用时，直接写目标就会改到它们持有的那份。对象展开把同一批键写进新对象，两种写法都只复制一层：
 
 - `Object.assign(target, ...sources)` 把各来源的自有可枚举属性（字符串键和 Symbol 键）赋值到已有的 `target` 上，修改并返回 `target`；后面的来源覆盖前面的。读取来源可能触发 getter，写入 `target` 走普通赋值，可能触发 setter。
-- 对象展开 `{ ...source }` 选同样的属性，但在新对象上直接定义数据属性，不写已有对象，也不触发 setter。
+- 对象展开 `{ ...source }` 同样会读取来源并触发 getter。它把读到的值直接定义成新对象的数据属性，因此避开了目标上的 setter。
 
 ~~~javascript
 const target = { a: 1, b: 2 };
@@ -362,7 +355,7 @@ user?.profile?.name;    // undefined
 // undeclaredUser?.name // ReferenceError：根标识符不存在
 ~~~
 
-若业务把所有假值都当成缺省，`||` 可以直接选默认值。报表金额 `0` 有意义，`|| 100` 却会把它读成 100。nullish coalescing (空值合并)`??` 只在 `null` 或 `undefined` 时回退。它与 `||` 或 `&&` 混用时必须加括号。
+先用 `?.` 安全地读值，再决定哪些值该回退。`rows[1]` 读到的是 `undefined`，所以 `?.amount` 短路也得到 `undefined`。nullish coalescing (空值合并) `??` 只在左侧为 `null` 或 `undefined` 时取右侧。以下用 `100` 作为合成默认值，方便看出 `||` 还会替换索引 `0` 上有效的零金额。`??` 与 `||` 或 `&&` 混用时必须加括号。
 
 ~~~javascript
 report.rows[0].amount ?? 100;  // 0：保留零金额
@@ -417,11 +410,11 @@ bag.toString;        // undefined
 代价是不能直接调用这些常用方法，需要时用 `Object.hasOwn` 这类静态函数。去掉原型不改变键转换规则：`bag[123]` 和 `bag["123"]` 仍是同一个属性。
 
 > [!info] V8 实例：hidden class
-> 如果每次读 `row.amount` 都在字典里查键，大量字段布局相同的行也会反复查找。V8 的快速属性用 hidden class (隐藏类)记录可复用的布局，使访问点能用已知位置取属性。属性频繁增删时，V8 也可转用适合动态修改的字典。JavaScript 的属性语义照旧，是否值得为形状稳定改代码，要以当前场景的测量为依据。
+> 上面的字典讨论的是程序能看到的属性查找规则。V8 内部还可以为布局相同的行复用位置：快速属性用 hidden class (隐藏类)记录布局，访问点便能用已知位置取 `row.amount`。属性频繁增删时，V8 也可转用适合动态修改的字典。是否值得为布局稳定改代码，要以当前场景的测量为依据。
 
 ## 属性值拼进文本：带标签模板不会净化
 
-普通 template literal (模板字面量)足以把行数据拼成展示字符串。但拼好之后，格式化函数已经分不出哪些是固定文案，哪些是表达式产生的值。tagged template (带标签模板)改为调用标签函数，把文本片段和各个值分开传入。调用方仍可把值写在原来的位置，结果由标签函数决定。
+`format` 最后把 `row.label` 拼成展示文字。普通 template literal (模板字面量)可以直接得到字符串。如果另一段代码要对插入的标题值单独处理，拼完后就找不到它原先的边界。tagged template (带标签模板)把固定文本和插入值分开交给标签函数。下例的 `${untrusted}` 前面是 `"label: "`，后面没有文本，所以第二个固定片段是空字符串。
 
 ~~~javascript
 function capture(strings, ...values) {
@@ -437,9 +430,9 @@ capture`label: ${untrusted}`;
 
 ## 属性规则定下后：集合该怎样选
 
-本章给出了属性读写的完整路径：键先转成字符串或 Symbol；读取先查自有属性、再沿 `[[Prototype]]` 链，命中访问器时以原接收者为 `this` 调用；赋值有调用 setter、在接收者上建属性、被拒绝三种结局。报表服务据此把前缀放在实例上、把 `format` 放在原型上；缺失的金额用 `??` 或解构默认值处理，而不是 `||`。
+报表服务已经能让实例保存前缀并共用 `format`。紧接着的两条支线先看 [new 怎样把实例接到共享原型](construction-and-new.md)，再看 [Proxy 怎样拦截这些读写和构造操作](proxy-and-reflect.md)。
 
-普通对象当索引时，`first` 和 `retry` 会撞在 `"[object Object]"` 上，`rows` 里的空位也在各处读出 `undefined`。下一章接着问：一组记录该放进数组、`Map`、`Set` 还是普通对象，空位和去重又怎样处理？见[数组、Map、Set 和普通对象怎样选，空位和去重有哪些坑？](arrays-maps-and-sets.md)。
+回到行数据时，还有两个现象待解决。`dictionary[first]` 和 `dictionary[retry]` 落到同一个键，`rows[1]` 读到的 `undefined` 也区分不了空位和存进去的值。两者都影响 [集合、去重和遍历的选择](arrays-maps-and-sets.md)。
 
 > [!info]- 来源
 > - 属性键只能是字符串或 Symbol，`ToPropertyKey` 先以 string hint 执行 `ToPrimitive`（含 `OrdinaryToPrimitive`）再保留 Symbol 或转字符串（“属性键只有字符串和 Symbol”）：[ECMAScript 2026 §7.1.1 ToPrimitive、§7.1.1.1 OrdinaryToPrimitive、§7.1.19 ToPropertyKey](https://tc39.es/ecma262/2026/multipage/abstract-operations.html#sec-topropertykey)，访问于 2026-11-12。

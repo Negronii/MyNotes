@@ -1,28 +1,27 @@
 # 浏览器能把状态存在哪里，标签页和窗口之间怎样互相通知？
 
-本章讲浏览器提供的存储与跨上下文通信原语：每种原语存什么、谁能看见、什么时候会失败，以及一个页面怎样让另一个页面知道“状态变了”。某份状态该归 URL、缓存、组件还是服务端，由[状态所有权表](state-ownership-and-composition.md)决定；本章只处理已经决定放进浏览器、或需要在浏览器上下文之间传递的那部分。结论是：本地存储只保存本机的偏好和草稿；任何“变了”的消息都只是通知，收到后要向权威来源重新读取。
+同一个用户开了两个报表标签页。改“紧凑列”时，希望另一个标签页也采用这个偏好。另一种变化发生在服务器：B 重新生成报表后，A 也要更新进度。这两件事都涉及通知，写入和回读的位置却不同。偏好可以存在浏览器，报表还是要读服务端。
 
 **案例。** 沿用主线一的报表页 `/reports/42?sort=recent#summary`。本章新增三样东西，都是教学用合成数据：
 
-- 一项本地偏好“紧凑列”，存在 `localStorage` 的键 `reports:compact-columns` 下，取值是字符串 `"true"` 或 `"false"`；
-- 服务端报表快照 `{ id: 42, version: 9, status: "running", event_cursor: "103" }`，其中版本号只增不减，`event_cursor` 是事件流的续读位置，下一章才用到；
-- 同一用户开了两个标签页 A、B，都显示版本 9。用户在 B 里点“重新生成”，服务端提交成功，返回版本 11、状态 `ready`（中间的版本 10 可能来自别处的更新）。
+- **本地偏好** `localStorage` 条目 `reports:compact-columns` 保存字符串 `"true"` 或 `"false"`。
+- **服务端状态** 同一账户下的 A、B 初始显示报表 42 的版本 9（`running`）。B 重新生成后拿到已提交的版本 11（`ready`）。A 必须从服务端查到新状态才能更新画面。版本号在本例中可以按数值比较。
 
 ## 浏览器提供了哪些存储与通信原语？
 
-按所有权表，报表页里落到浏览器的只有几类：“紧凑列”这类小型偏好进 `localStorage`，本标签页未提交的筛选草稿进 `sessionStorage`，登录会话由服务端设置的 Cookie 承载，报表本身仍归服务端。页面之间互相提醒，则要用下表后半部分的通信原语。
+先问要保存一份值，还是给已经打开的页面送信。浏览器用 storage key (存储键) 区分作用域，同一存储键的文档才可能共用存储区。它决定去哪片存储里找值，像 `reports:compact-columns` 这样的条目名决定在这片存储里找哪一项。各份值的所有权仍由应用决定。[一份界面状态该由谁持有？](state-ownership-and-composition.md)
 
 | 原语 | 谁能看见 | 形态 | 主要边界 |
 |---|---|---|---|
-| `localStorage` | 同一 storage key (存储键) 下的所有页面，通常跨标签页和重载保留 | 同步字符串键值 | 无事务、无锁、无过期；用户代理可清除或限制 |
+| `localStorage` | 有权限访问同一存储区的页面，通常跨标签页和重载保留 | 同步字符串键值 | 无事务、无锁、无过期；浏览器可清除或限制 |
 | `sessionStorage` | 同一来源、同一顶层浏览上下文（通常是一个标签页） | 同步字符串键值 | 另一个标签页有自己的一份 |
 | IndexedDB (索引数据库) | 同一存储键 | 异步请求，结构化记录 | `readwrite` 事务内的改动原子提交 |
 | `HttpOnly` Cookie | 浏览器按 Cookie 规则随请求发送，脚本读不到 | 由服务端设置 | 需要服务端防 CSRF |
 | `storage` 事件 | 共享同一存储区的其他文档 | 写入后的变化通知 | 写入者自己收不到；不重放历史 |
-| `BroadcastChannel` | 同一存储键、同一频道名的活动上下文 | 结构化克隆的广播消息 | 不保存历史；发送方收不到 |
+| `BroadcastChannel` | 同一存储键、同一频道名中符合接收条件的上下文 | 结构化克隆的广播消息 | 无历史，发送消息的频道对象不接收自己的消息 |
 | `SharedWorker` | 满足复用条件的页面，经各自的 `MessagePort` 连接 | worker 内存中的协调者 | 内存不是持久状态；没有通用的对端关闭事件 |
 | `window.postMessage()` | 指定的另一个窗口或 iframe，可以跨源 | 定向消息 | 发送方限定目标来源，接收方校验来源、窗口和数据 |
-| SSE、Fetch 流、WebSocket | 浏览器页面与服务端 | 服务端推送或双向消息 | 补发、去重和恢复要靠应用协议 |
+| Server-Sent Events (服务器发送事件，SSE)、Fetch 流、WebSocket | 浏览器页面与服务端 | 服务端推送或双向消息 | 补发、去重和恢复要靠应用协议 |
 
 前四行是存储，后五行是通信。下面先讲存储，再讲通信；两部分在“[收到通知后，向权威核实](#收到通知后，向权威核实)”一节汇合。
 
@@ -34,7 +33,7 @@ Web Storage (网页存储) 指 `localStorage` 和 `sessionStorage`。两者接�
 
 - **同步。** 每次读写都在当前 JavaScript 执行中完成，会阻塞主线程。
 - **只存字符串。** `setItem(key, true)` 存进去的是 `"true"`，存一个对象会变成 `"[object Object]"`；结构化数据要自己 `JSON.stringify`。
-- **没有条目过期，也没有多键事务。** 两个键要么各写各的，要么都不写，做不到“一起成功”。
+- **没有条目过期，也没有多键事务。** 第一个键写成功、第二个键因为配额写失败时，第一个写入仍会保留。
 
 小型、可重建的偏好适合这里；结构化的大记录，或多个键必须一起提交的数据，改用 IndexedDB。
 
@@ -57,11 +56,11 @@ Web Storage 有两个真实的异常分支：
 
 ### setItem 不是跨标签页的锁
 
-假设 A、B 都从同一个键读到计数 `4`，各自加一后先后写回 `5`。应用执行了两次加一，最终值却是 `5`。下一节的 `storage` 事件只是事后通知，不能把这段读—改—写变成原子操作。需要协调更新时，有两条路：把读取、计算和写入放进覆盖这些记录的同一个 IndexedDB `readwrite` 事务，失败时整体回滚；或者设计明确的跨上下文协议，例如让唯一的协调者执行写入。
+紧凑列只需覆盖一个值。为观察并发问题，换用一个计数器：A、B 都读到 `4`，各自加一后先后写回 `5`。串行执行两次本该得到 `6`，现在丢了一次更新。下一节的 `storage` 事件要等写入才通知，来不及保护这段读、算、写。需要把三步当成一个操作时，可以用覆盖这些记录的 IndexedDB `readwrite` 事务，或让一个明确的协调者负责所有写入。
 
 ## storage 事件只说明“存储发生过变化”
 
-一次成功的 `localStorage.setItem()` 会在返回之前做两件事：先更新存储区，再为共享这个存储区的**其他**文档各排一个 `storage` 事件任务。这些文档在之后的任务里才运行处理器；写入者自己收不到事件。下图拆开了 B 的一次写入：
+B 把“紧凑列”从 `"false"` 写成 `"true"` 时，先更新存储区，再为共享该区的其他文档排入 `storage` 任务。图末左框是 B 的 `setItem()` 返回，右框是 A 在自己的事件循环中处理通知。B 要直接更新自己的界面。
 
 ![获取 localStorage、setItem 的同值与配额分支，以及成功写入时先更新存储区并在返回前排队、稍后派发给其他文档的 storage 事件](resources/browser-storage-write-notification.svg)
 
@@ -73,7 +72,7 @@ Web Storage 有两个真实的异常分支：
 2. **`newValue` 只描述触发这次事件的那一次写入。** 同一个键之后可能又被改过，处理器重新 `getItem()` 才能拿到当前值。
 
 > [!example] 两个标签页怎样保存并同步“紧凑列”
-> 两个标签页都能访问同一个 `localStorage` 存储区。`applyCompactColumns` 和几个提示函数代表页面已有的界面更新。初始化读取失败时显示存储不可用；B 写入失败时仍在当前页面应用选择，只提示“未保存”。
+> 两个标签页都能访问同一个存储区。下方拆开 A 的监听和 B 的写入，方便跟踪一次更新。若两个标签页都允许修改，两边可以各装同一个监听器，并在自己的点击里立即应用选择。
 >
 > 标签页 A：
 >
@@ -128,7 +127,7 @@ Web Storage 有两个真实的异常分支：
 `getItem()` 只保证返回字符串或 `null`。值可能来自旧版本代码、用户手动修改、浏览器扩展，或同源下另一段脚本。TypeScript 里写 `JSON.parse(raw) as Prefs` 只改变编译期类型，运行时什么也不检查；为什么类型声明管不到运行时，见[TypeScript 保证什么，运行时还要校验什么](../javascript/typescript-guarantees-and-runtime-validation.md)。
 
 > [!example] 实例：带格式版本的偏好读写
-> 偏好变多后，可以把它们存成一个 JSON 对象，并带上格式版本 `v`，方便以后迁移。读取时逐字段校验，任何不符合的值都回到默认值，而不是让页面带着坏数据运行。
+> 偏好变多时，可以另设 `reports:prefs` 存一个 JSON 对象。`v` 表示对象采用哪一版存储格式，和服务端报表的版本各管一件事。读到无效保存值时回到默认偏好。
 >
 > ~~~javascript
 > const prefsKey = "reports:prefs";
@@ -155,7 +154,7 @@ Web Storage 有两个真实的异常分支：
 > }
 > ~~~
 >
-> 存进去的 `{"v":1,"compact":"yes"}` 会因为 `compact` 不是布尔值而回到 `{ compact: false }`；存进去的 `"[object Object]"`（有人直接 `setItem` 了一个对象）会在 `JSON.parse` 处失败，同样回到默认值。
+> 若存储中是 `{"v":1,"compact":"yes"}`，解析后字段类型校验失败，得到默认值 `{ compact: false }`。若直接把对象交给 `setItem`，得到的字符串内容是 `[object Object]`，在 `JSON.parse` 就会失败。
 
 ## 登录会话为什么不放 Web Storage？
 
@@ -167,15 +166,9 @@ Web Storage 里的内容，当前页面上任何脚本都能读。页面一旦�
 
 ## 收到通知后，向权威核实
 
-存储讲完了，接下来是页面之间的通信。`storage` 事件、`BroadcastChannel` 消息、`SharedWorker` 转发、跨源 `postMessage`，以及服务端推来的变更提示，形式各不相同，但接收方都要遵守同一条规则：**通知只说明“某份状态可能变了”，它本身不是新状态，也不证明某个业务步骤已经完成。** 接收方按下面五步处理：
+A 收到 `storage` 事件时，只需要确认存储区和条目名，然后重新 `getItem()`。报表提示则带报表 ID 和可能的新版本。A 要先校验消息类型、资源和版本，再请求服务端快照，才能核实报表是否真的已经更新。若同时收到几个版本的提示，可以只记最高的目标。显示内容仍以验证通过的快照为准。
 
-1. **校验通知本身。** 检查消息类型、资源 ID，版本号是否为非负安全整数。不认识的消息直接丢弃。
-2. **只把更新的版本当作新目标。** 版本不高于当前显示版本的通知直接忽略；更高的版本只记作“待确认版本”，不直接改画面。
-3. **向权威来源读取。** 本地偏好的权威是存储区里的当前值，所以重新 `getItem()`；报表的权威是服务端，所以重新请求快照。
-4. **只单调推进。** 读回的结果版本更高才渲染；读取失败就保留最后一次有效的画面，不回退，也不把错误画成业务失败。
-5. **假定通知会丢。** 通知通道都不补发历史，所以在初始化、从缓存恢复、重新连接之后都主动读一次；并且先装监听器再读，避免漏掉两步之间的变化。
-
-上一节的 `storage` 示例已经是这五步的最小形态：处理器不信 `newValue`，而是重读当前值；页面启动时也主动读一次。本章其余各节和[下一章的流式恢复](streaming-updates-and-resume.md)都按这五步展开。多个读取请求并发时，迟到的结果归谁，属于[异步结果按身份归属](server-state-and-optimistic-updates.md)的问题，下面会用到它的一个实例。
+这类通知通道没有历史供新开的页面重读。初始化或恢复时，先装监听器再主动读一次；收到消息就用同一个读取入口核实。若多个读取同时在途，再用报表版本判断能否推进画面。[异步结果按身份归属](server-state-and-optimistic-updates.md#异步结果按身份归属)
 
 ## BroadcastChannel：同一浏览器里的临时广播
 
@@ -183,23 +176,23 @@ Web Storage 里的内容，当前页面上任何脚本都能读。页面一旦�
 
 `new BroadcastChannel("reports")` 按频道名和存储键找到可以接收的活动上下文。几条语义决定了它只能当通知用：
 
-- **发送方收不到自己的消息。**
+- **发送用的频道对象不接收自己的消息。** 同一页面另开的匹配频道对象仍可能接收。
 - **存储键可能包含顶层站点。** 同一来源的页面嵌在不同网站下时会被分区隔开，同源不保证能互通。
 - **对象按 structured clone (结构化克隆) 序列化**，每个接收方得到自己的副本。
 - **不保存历史。** 刚打开、已关闭或当时不符合条件的页面，收不到之前的消息。
 - **发送不等待处理。** `postMessage()` 序列化消息，为每个接收方排一个 message task (消息任务) 后就返回；接收方的处理器在各自的事件循环里运行。
 
-### 两个版本游标：当前显示版本与待确认版本
+### 两个版本：当前显示与待确认
 
 若收到 v11 提示就把“当前版本”设为 11，接下来读到的 v10 会被当成回退丢弃，尽管屏幕上其实还是 v9。分别记录当前显示版和待确认版，才能先显示 v10，并继续等到 v11 或更高才收起提示。
 
-下图把案例拆成步骤。A 先接好频道并向服务端对账；B 只在服务端确认提交成功后才广播；A 在自己的后续任务里校验提示，再取回权威快照。
+图从两个标签页已显示 v9 开始。沿 B 的提交回执、广播、A 的 GET 这三段读，可以看到 v11 先是 B 上的已确认值，再是 A 上待核实的目标，最后才可能成为 A 正在显示的值。
 
-![A 初连时取得 v9；B 成功提交 v11/ready 后广播；A 有效取得 v11 时清除待确认，有效取得 v10 时应用 v10 并继续等待 v11，网络、HTTP 或无效响应失败时保留最后有效画面，目标尚未达到时才提示不可用](resources/report-tab-notification-snapshot.svg)
+![A 带着已显示的 v9 初次对账，B 提交成功后发出 v11 提示，A 按实际读到的快照决定是否追平](resources/report-tab-notification-snapshot.svg)
 
 逐步看：
 
-1. A、B 初始化时都先装监听器，再 GET 快照，得到版本 9。
+1. A、B 已有首屏 v9。初始化时先装监听器，再 GET 核对当前版本，这次仍读到 v9，画面不变。
 2. B 的重新生成请求成功，响应里是版本 11、状态 `ready`。B 先更新自己的画面，再广播 `{ type: "report:changed", reportId: 42, version: 11 }`。消息里只有 ID 和版本，没有报表内容。
 3. A 收到提示，校验通过，11 高于当前的 9，于是把**待确认版本**提高到 11，并调用与初始化相同的快照函数。
 4. 快照 GET 返回什么，决定 A 的下一步：
@@ -207,7 +200,7 @@ Web Storage 里的内容，当前页面上任何脚本都能读。页面一旦�
    - 返回有效的 v10（例如读到了一个稍旧的副本）：v10 比 v9 新，照样渲染；但待确认版本仍是 11，继续等待。
    - 网络错误、非 2xx、缺字段：保留 v9 画面，提示“v11 暂时取不到”。
 
-A 因此要分开记两个数：`currentVersion` 是已经显示的版本，`pendingVersion` 是通知承诺过、还没核实到的版本。只有拿到不低于 `pendingVersion` 的有效快照，才算追平。读取失败后不无限重试，而是等下一条提示、页面恢复、重载或用户手动重试时再对账；单纯切回这个标签页不会触发对账。
+A 因此要分开记两个数。`currentVersion` 是已显示版本，`pendingVersion` 是已收到提示的最高目标。获取不低于目标的有效快照后才算追平。若读取失败，下一次提示、历史缓存恢复、重载或用户手动重试都可以触发重读。普通标签页切换在本例中没有额外的读取入口。
 
 ### 序列化失败与并发的快照请求
 
@@ -216,7 +209,7 @@ A 因此要分开记两个数：`currentVersion` 是已经显示的版本，`pen
 一个页面可能先后发出几个快照请求，它们的完成顺序不确定。代码用两条规则防止迟到的结果搞乱界面：
 
 - **每个有效响应只能把版本向前推。** 晚到的 v10 不会覆盖已显示的 v11。
-- **只有最近发出的请求能设置提示，失败分支重新比较实时状态。** `refreshRequestId` 标出最近一次请求。若另一个请求已经应用了 v11，较晚失败的重复请求会清除旧提示，不会把已确认的 v11 标成不可用；只有当前仍是 v9、待确认 v11、且最新请求失败时，才显示“v11 暂不可用”。
+- **失败提示由最近一次请求决定。** `refreshRequestId` 标识该请求，失败时重新比较已显示版本与目标。只要画面仍低于 v11，即使已经从 v9 更新到 v10，最新请求失败仍会提示“v11 暂不可用”。若另一请求已成功应用 v11，迟到的失败无需替代它的画面。能达到目标的有效响应可以清除对应的等待提示。
 
 ### 提交结果不明时不广播
 
@@ -269,13 +262,14 @@ B 只在服务端确认提交后才广播。本例的合成 API 约定：非 2xx
 >     const snapshot = await response.json();
 >     if (!isReportSnapshot(snapshot, id)) throw new Error("Invalid snapshot");
 >
+>     const hadPendingVersion = pendingVersion > currentVersion;
 >     if (snapshot.version > currentVersion) {
 >       currentVersion = snapshot.version;
 >       renderReport(snapshot);
 >     }
 >     if (currentVersion >= pendingVersion) {
 >       pendingVersion = currentVersion;
->       clearRefreshMessage();
+>       if (hadPendingVersion || requestId === refreshRequestId) clearRefreshMessage();
 >     } else if (requestId === refreshRequestId) {
 >       showRefreshPending(pendingVersion);
 >     }
@@ -373,15 +367,15 @@ B 只在服务端确认提交后才广播。本例的合成 API 约定：非 2xx
 
 ## 页面离开和返回时，关闭通道并重新对账
 
-上面代码的最后三行处理页面生命周期。页面进入 back-forward cache (前进/后退缓存，BFCache) 时，`pagehide` 事件的 `persisted` 为真；用户回到这个历史页面时，`pageshow` 的 `persisted` 也为真。页面在缓存里期间收不到任何消息，所以离开时关闭频道，恢复时重建频道并按第 5 步主动读一次快照。
+页面离开时，`pagehide` 关闭频道。若浏览器把这份文档保存在 back-forward cache (前进/后退缓存，BFCache) 里，恢复这份文档时 `pageshow.persisted` 为真。中间可能有广播错过，恢复时要重新接频道，再主动 GET 核对。切换到另一个标签页再切回来，与历史遍历恢复一份文档是不同的入口。
 
 `pagehide` 只是尽力而为的清理时机，不能证明页面已经退出。浏览器可能冻结或直接丢弃后台页面，丢弃时脚本没有机会运行清理代码；重新加载时会走初始化路径，同样会主动读取。具体的冻结与丢弃策略由用户代理决定。
 
 ## SharedWorker：多个页面需要一个协调者时
 
-只广播变更时，`BroadcastChannel` 就够了。若 A、B 都要订阅同一数据源，各开一条服务端连接再广播，会保留两条订阅。`SharedWorker` (共享工作线程)可以持有一条共同的连接，由页面通过各自的端口收取消息。下面演示内存中继，以及它所需的握手和恢复。
+只广播变更时，`BroadcastChannel` 就够了。若 A、B 都需要同一个连接或同一个协调者，可以用 `SharedWorker` (共享工作线程)。下面只演示它如何登记两个页面并转发同样的报表提示，浏览器与服务器的长连接留到下一章。
 
-浏览器判断能否复用已有的 worker 时，比较调用者的存储键、脚本 URL、名字和相关选项；所以“同源页面共用一个 worker”的说法漏掉了存储分区和构造参数两个条件。worker 与每个页面通过一个 `MessagePort` (消息端口) 收发消息；它可以维护已连接端口的集合，转发 `report:changed` 提示，但它不是报表数据的权威，收到转发的页面仍按五步向服务端核实。
+浏览器按调用者的存储键、脚本 URL、名字和相关选项决定能否复用已有的 worker。每页通过自己的 `MessagePort` (消息端口) 收发。B 送来 `report:changed` 后，worker 把提示转给 A，A 沿用上一节的版本检查和快照读取。
 
 使用时有三个要点：
 
@@ -389,7 +383,7 @@ B 只在服务端确认提交后才广播。本例的合成 API 约定：非 2xx
 - **没有通用的对端关闭事件。** 端口接口只定义了 `message` 和 `messageerror`。正常 `pagehide` 时页面发注销消息并关闭端口；崩溃或资源回收可能跳过这一步。必须及时清除失联端口时，可以按业务需要加心跳或租约。
 - **内存不是持久状态。** worker 的端口集合和页面端口只活在各自的生命周期里。BFCache 恢复时重连；重载自然重新初始化。
 
-worker 方案和上一节的 `BroadcastChannel` 是二选一的传输方式：保留共享的快照函数，换掉初始化和生命周期监听，不要同时连两条通道。SharedWorker API 不可用、构造器抛错，或 worker、端口发出 `error`/`messageerror` 时，页面退回普通快照 GET，并提示其他页面可能暂时收不到通知。若 worker 静默、始终不发 ready，本例没有设超时，也不会自动退回 GET。
+换成 worker 后，`receiveReportHint` 和快照函数可照用。只替换发送方式、初始化和生命周期监听。构造失败、worker 报错或页面的端口无法解码时，示例会主动 GET。握手只有等到 ready 或收到显式错误才会触发读取，示例没有为静默的 worker 设置超时。
 
 > [!example]- 可选实现：SharedWorker 内存中继
 > worker 独立运行，所以在 worker 里也要校验报表 ID 和版本字段；生产代码还应按报表权限过滤哪些端口能收到哪些记录。页面侧复用上一节的 `isReportSnapshot`、`receiveReportHint` 与 `reloadReportFromServer`。
@@ -587,23 +581,15 @@ worker 方案和上一节的 `BroadcastChannel` 是二选一的传输方式：�
 > );
 > ~~~
 >
-> 子页收到 `refresh` 后调用 `refreshEmbeddedReport()`，它按五步向服务端取快照，而不是信任消息里的任何数据。数据不能结构化克隆时，发送方得到 `DataCloneError`。
+> 子页收到了校验通过的 `refresh`，就通过 `refreshEmbeddedReport()` 用自己的会话读取报表 42。这个命令只有 ID，响应是否更新画面由服务端快照决定。数据无法结构化克隆时，发送方会得到 `DataCloneError`。
 
 ## 更新来自服务端时，换用推送通道
 
-频道和 worker 只在当前浏览器的上下文之间转发。更新若来自服务端，或要同步到别的设备，就必须经过服务端通信，各页面再按自己的权限核实状态。
-
-| 通道 | 方向与形态 | 断线后的恢复由谁负责 |
-|---|---|---|
-| Server-Sent Events (服务器发送事件，SSE) | 服务端到页面的文本事件流，浏览器接口是 `EventSource` | 浏览器通常自动重连并带 `Last-Event-ID`；能否补发取决于服务端是否保留历史；HTTP 204 让它停止重连 |
-| Fetch 响应流 | 响应体是 `ReadableStream`，请求方法、请求头和正文可自定义 | 应用自己读字节、组帧、取消、重试和续读 |
-| WebSocket | 握手后双向发送消息 | 应用协议定义重连、事件 ID、确认、去重和补发 |
-
-WebSocket 适合与服务端双向通信，但不是同一浏览器里两个标签页互相提醒的默认方案。它的握手不走普通 Fetch 的 Cross-Origin Resource Sharing (跨来源资源共享，CORS) 授权，`Origin` 检查也不是身份认证；握手与逐条授权、重放与限流见[WebSocket 怎样建立连接并持续授权](../../engineering-foundations/services/real-time-channels-and-resume.md#WebSocket%20怎样建立连接并持续授权)。三种通道的完整选型以[按方向、请求形状和恢复责任选通道](../../engineering-foundations/services/real-time-channels-and-resume.md#按方向、请求形状和恢复责任选通道)为准，上表只是页面侧的摘要。
+标签页间的广播要有一个页面先知道变化。若服务端自己生成了报表，或另一个设备已经触发更新，正在查看的页面就要从服务端收消息。本例只需报告进度，可以用 SSE。需要自定义请求形状时可以读 Fetch 响应流，双方都要主动发消息时再看 WebSocket。[按方向、请求形状和恢复责任选通道](../../engineering-foundations/services/real-time-channels-and-resume.md#按方向、请求形状和恢复责任选通道)
 
 ## 下一步：推送事件怎样接上快照
 
-到这里，同一浏览器里的页面已经能按“通知 → 校验 → 向权威读取 → 单调推进”跟上报表版本：A 从 v9 走到 v11，中途读到 v10 也不会误报追平。B 广播的版本 11 只是一个版本号，不能替代事件流的游标。快照里还有一个没用上的 `event_cursor: "103"`：服务端持续推送报表事件时，页面怎样从 103 之后接着读、断线后怎样不丢也不重，由[服务端持续推送时，界面怎样合并更新并从断线恢复](streaming-updates-and-resume.md)接手。
+A 的 GET 能取得整份快照，v9 是起点、v11 是已经确认的新版本。若想看到中间的进度，下一章回到 v9，在同一份快照里加上 `event_cursor: "103"`，用它续读服务端日志。版本号仍决定画面是否更新，游标决定从哪条事件之后读。[服务端持续推送时，界面怎样合并更新并从断线恢复？](streaming-updates-and-resume.md)
 
 > [!info]- 来源
 > - Web Storage 接口、`localStorage`/`sessionStorage` 的来源与顶层浏览上下文作用域、`opener` 初始复制、同值写入不发事件、`SecurityError`/`QuotaExceededError`、`storage` 事件任务与 `storageArea`、读—改—写不加锁（“Web Storage：同步的字符串键值表”“storage 事件只说明‘存储发生过变化’”）：[WHATWG HTML Standard，Web Storage §§12.1–12.2.4](https://html.spec.whatwg.org/multipage/webstorage.html)，Living Standard 更新于 2026-11-11；2026-11-12 核对。
@@ -611,7 +597,7 @@ WebSocket 适合与服务端双向通信，但不是同一浏览器里两个标�
 > - 用户代理可限制第三方文档访问 `localStorage`；Chrome 115+ 按顶层站点分区第三方存储，WebKit 按第一方网站分区第三方 `localStorage` 与 IndexedDB（同上节）：[WHATWG HTML Standard §12.3.1](https://html.spec.whatwg.org/multipage/webstorage.html#user-tracking)、[Chrome Storage Partitioning](https://privacysandbox.google.com/cookies/storage-partitioning)、[WebKit Tracking Prevention](https://webkit.org/tracking-prevention/#partitioned-third-party-storage)，2026-11-12 核对。
 > - IndexedDB `readwrite` 事务的作用域、原子提交与失败回滚（“setItem 不是跨标签页的锁”）：[Indexed Database API 3.0 §2.7.1](https://www.w3.org/TR/2026/WD-IndexedDB-3-20261030/)，W3C Working Draft 2026-10-30；2026-11-12 核对。
 > - Cookie 的 host-only/`Domain`、`Path`、`Secure`、`HttpOnly` 与发送规则，§8.5 说明 Cookie 不按端口隔离（“登录会话为什么不放 Web Storage？”）：[RFC 6265 §§4.1.2.3–4.1.2.6、5.1.3–5.1.4、5.3–5.4、8.5](https://www.rfc-editor.org/rfc/rfc6265.html)，2011-04。
-> - `BroadcastChannel` 的接收条件（存储键、频道名、活动上下文）、发送方排除、消息任务与序列化错误；跨窗口 `postMessage` 的目标来源比较、丢弃规则与安全校验；`MessagePort` 的事件与关闭（“BroadcastChannel”“跨源窗口”“SharedWorker”各节）：[WHATWG HTML Standard，Web Messaging §§9.3、9.4.4、9.5](https://html.spec.whatwg.org/multipage/web-messaging.html)，Living Standard 更新于 2026-11-12；2026-11-12 核对。
+> - `BroadcastChannel` 的接收条件及排除发信对象（“BroadcastChannel”）：[WHATWG HTML Standard — postMessage broadcasting steps](https://html.spec.whatwg.org/multipage/web-messaging.html#dom-broadcastchannel-postmessage)。跨窗口消息的来源校验、消息任务、序列化错误及 `MessagePort` 事件（“跨源窗口”“SharedWorker”）：[WHATWG HTML Standard，Web Messaging §§9.3、9.4.4、9.5](https://html.spec.whatwg.org/multipage/web-messaging.html)。
 > - 结构化克隆副本与 `DataCloneError`（“序列化失败与并发的快照请求”）：[WHATWG HTML Standard，Structured data §2.7](https://html.spec.whatwg.org/multipage/structured-data.html)，2026-11-12 核对。
 > - SharedWorker 连接、复用条件与 worker 生命周期（“SharedWorker”）：[WHATWG HTML Standard，Web Workers §§10.1.3.3、10.2.3、10.2.6.4](https://html.spec.whatwg.org/multipage/workers.html)，Living Standard 更新于 2026-11-12；2026-11-12 核对。
 > - `pageshow`/`pagehide` 的 `persisted` 与历史缓存复用（“页面离开和返回时”）：[WHATWG HTML Standard §7.2.7.6](https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-pagetransitionevent-interface)，2026-11-12 核对；后台页面可能被冻结或丢弃、丢弃时不运行脚本：[Chrome Page Lifecycle API](https://developer.chrome.com/docs/web-platform/page-lifecycle-api)，最后更新 2026-10-16；2026-11-12 核对。

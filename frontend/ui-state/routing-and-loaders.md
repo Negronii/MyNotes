@@ -1,16 +1,16 @@
 # 路由怎样把 URL 变成已提交的数据和界面？
 
-地址栏里的 URL 已经说明“用户想看哪份报表、按什么顺序”。路由器要做的是三件事：按路径匹配页面，按参数读取数据，等数据就绪后把新地址和新界面一起**提交**。本章回答这三步各自怎样工作，尤其是“正在前往的地址”和“已经提交的地址”为什么必须分开读。读者需要知道 URL 的 path、query、fragment 各自管什么，以及 `pushState` 和 `popstate` 怎样改写会话历史，这两点由[浏览器导航与 URL 状态](../browser/navigation-history-and-url-state.md)讲清。
+上一章把排序交给了 URL。点“最早优先”后，目标 URL 已经确定，数据却可能仍在路上。路由器用目标地址匹配页面、发起读取，再把能渲染的地址和结果交给组件。这里说的**提交导航**是指路由器把这对值设为当前结果，随后 React 才据此更新 DOM。按 Back 时浏览器可以先改地址栏，这正是要把地址栏、目标和已提交结果分开看的原因。
 
 ## 案例：报表页的排序切换
 
-沿用主线一的报表页：用户打开 `/reports/42?sort=recent#summary`，报表 42 显示 May、April 两行；点“最早优先”后应显示 April、May，并新增一条历史项；按 Back 后回到“最近优先”和 May、April。本章新增的标识符只有两个：路由模式 `/reports/:reportId`，以及浏览器访问的同源行数据接口 `GET /api/reports/42/rows?sort=…`，它返回 `{ id, period, title }` 组成的数组。
+打开 `/reports/42?sort=recent#summary`，报表 42 显示 May、April 两行。点“最早优先”会从浏览器请求同源接口 `GET /api/reports/42/rows?sort=oldest`。成功后显示 April、May 并新增一条历史项。按 Back 回到原有历史项，再按 recent 读取。
 
 URL 的三段在这里分工明确：
 
-- path `/reports/42` 选中报表页路由，并把 `reportId="42"` 交给数据读取；
-- query `sort=recent` 是读取的输入，决定服务端返回的行序；
-- fragment `#summary` 只供浏览器定位到 `id="summary"` 的标题，不随 HTTP 请求发出，也不进入数据读取。
+- path (路径) `/reports/42` 选中报表页路由，并把 `reportId="42"` 交给数据读取。
+- query (查询串) `sort=recent` 决定服务端返回的行序。
+- fragment (片段) `#summary` 留在浏览器里，定位到 `id="summary"` 的标题。HTTP 读取行数据只用前两部分提供的条件。
 
 排序只存在 URL 里。读取函数从本次导航的 URL 取 `sort`，组件用读取结果渲染。如果再用 React state 另存一份排序，刷新、直接打开链接和 Back 都可能让两份值分叉。URL 状态该怎样校验、设默认值和规范化，见[浏览器导航与 URL 状态](../browser/navigation-history-and-url-state.md)；一份状态该归谁，见[界面状态的所有权](state-ownership-and-composition.md)。
 
@@ -18,7 +18,7 @@ URL 的三段在这里分工明确：
 
 主线一在数据已经到手时，调用 `pushState()` 就能改地址，再重排列表。应用服务器若能直接按任一地址输出整页，也可以沿用普通链接。这里若先把地址改成 oldest，再让页面的 Effect 取数，等响应时地址与旧的 recent 行会暂时对不上。很快再切一次，还得手写请求取舍。数据路由把取数接到导航里，让一次请求和目标地址一起进入提交。页面仍要定义参数、接口与等待提示。
 
-一次客户端导航从“用户点了一个指向新 URL 的控件”开始，到“新 URL 和新数据一起成为当前页面”结束。中间是三步：
+下面跟踪一次由应用发起的客户端导航，浏览器继续使用现有文档。路由器从目标地址走到可渲染的页面或错误：
 
 1. **匹配**：路由器拿目标 URL 的 pathname 对照路由表，`/reports/42` 命中 `/reports/:reportId`，得到参数 `{ reportId: "42" }`。
 2. **加载**：路由器调用该路由的 loader (数据加载函数)，传入一个代表本次导航的 `Request`：`request.url` 是目标的完整 URL（含 origin、path 和 query，不含 fragment），`request.signal` 是一个会在导航被放弃时中止的 `AbortSignal`。
@@ -26,7 +26,7 @@ URL 的三段在这里分工明确：
 
 报表页的 loader 只做四件事：
 
-1. 从 `request.url` 解析 `sort`，只接受 `recent` 和 `oldest`；其他值抛出 400，而不是把任意字符串转发给服务端。
+1. 从 `request.url` 解析 `sort`。缺省为 `recent`，值为 `recent` 或 `oldest` 就照用。例如 `sort=other` 会在这一层报 400。
 2. 用 `params.reportId` 和 `sort` 构造 `/api/reports/42/rows?sort=…`，把 `request.signal` 传给 `fetch`。
 3. 检查 HTTP 状态（`fetch` 履行不代表成功，见 [Promise 与 async 函数](../javascript/promises-and-async-functions.md)），再在运行时校验返回的行（见 [TypeScript 能保证什么](../javascript/typescript-guarantees-and-runtime-validation.md)）。接口 404 时抛出“报表不存在”，不要让它显示成“加载失败”。
 4. 返回 `{ sort, rows }`。组件只从已提交的 loader 数据读取这两项。
@@ -43,11 +43,13 @@ URL 的三段在这里分工明确：
 - `useLoaderData()`（以及 `useLocation()`）读的是**已提交**状态：当前屏幕上那份数据和它对应的位置。
 - `useNavigation()` 读的是**待定**导航：`state` 为 `"loading"` 或 `"submitting"` 时，`navigation.location` 是正在前往的目标；空闲时 `state` 为 `"idle"`，`location` 为 `undefined`。
 
-两者回答的是不同问题。“列表该显示哪几行”只能看已提交数据；“该不该提示正在切换、切到哪里”看待定导航。把 `navigation.location` 里的 `sort=oldest` 提前当成当前排序，界面就会把 recent 的行标成 oldest。
+列表和按钮用已提交的 `{ sort, rows }`，等待提示用待定目标。若让按钮提前从 `navigation.location` 读取 oldest，它和仍按 recent 展示的列表就会说法不一。下图只看一次要新增历史项的 PUSH，从启动 loader 到提交新行或目标路由的错误界面 `ErrorBoundary`。
 
 ![React Router v8.5.1 Data Mode 中，sort 从目标 URL 进入报表 loader，等待结果后提交页面或路由错误。](resources/react-router-data-navigation.svg)
 
-地址栏何时变化，取决于谁发起导航。PUSH（新增历史项，点击链接或调用 `navigate` 的默认行为）由路由器发起：它等 loader 成功或失败后才调用 `history.pushState`，所以等待期间地址栏仍是旧地址。POP（在已有历史项之间移动，即 Back/Forward）由浏览器发起：浏览器先移动历史指针、改地址栏，再派发 `popstate`，路由器这时才开始运行 loader，所以地址栏先变，已提交数据后变。下图沿案例走一遍首次加载、PUSH 和 POP，每一行是两个事件之间三个读取口的值：
+地址栏何时变取决于谁发起导航。本例的 PUSH 由路由器发起，等 loader 成功或失败后才用 `history.pushState` 新增历史项。POP 指 Back/Forward 在已有历史项间移动。浏览器先改地址栏，再发 `popstate` 通知，路由器随后运行 loader。[浏览器怎样管理会话历史](../browser/navigation-history-and-url-state.md)
+
+沿下图三列依次读地址栏、已提交结果和待定目标。首次加载尚无旧结果，先显示路由自己的初始占位 `HydrateFallback`。比较第 ③、⑤ 步可以看到，PUSH 等待时三列分别是 recent、recent、oldest，POP 等待时则是 recent、oldest、recent。
 
 ![React Router 排序导航中，地址栏、已提交数据和待定导航随 PUSH、POP 先后变化；oldest loader 失败时地址仍提交并显示 ErrorBoundary](resources/react-router-commit-timeline.svg)
 
@@ -55,16 +57,16 @@ URL 的三段在这里分工明确：
 
 ### 页面里另起的请求也要跟已提交值走
 
-有时 loader 只负责解析参数，列表由组件里的请求 Hook 或查询缓存去读。这时组件必须用 `useLoaderData()` 里已提交的 `sort` 作为请求输入，不能用 `navigation.location` 里的待定值，否则请求会在路由提交前就切到新排序，Back 时也会与地址栏对不上。
+这里换一种接线来单独看请求输入。loader 只交付已校验的 `sort`，由组件里的请求 Hook 读取列表。这样筛选词可以留在组件里。排序必须取自 `useLoaderData()` 的已提交结果，才能与当前界面的排序一致。待定的目标仍只用来画等待提示。
 
-只改 query 的导航不会卸载页面组件：路由匹配没变，React 复用同一个组件实例，组件本地的 state 会保留。设报表页另有一个只存在组件 state 里、300 ms 防抖后才生效的搜索框（防抖语义见[包装函数](../javascript/wrapping-functions.md)）。用户在空搜索框输入 `Ops`，紧接着点“最早优先”，且路由在 300 ms 内提交了 oldest：
+本例只改 query 时，路由匹配、页面组件类型和 key 都不变，所以搜索框的 state 可以保留。用户在空框输入 `Ops`，紧接着点“最早优先”。搜索词经过 debounce (防抖)，也就是最后一次输入后 300 ms 才生效。每次读取合并**当时已提交的排序**与**当时已生效的搜索词**：
 
-1. 页面挂载时按已提交值请求 `(recent, "")`；
-2. oldest 提交后，组件收到新的 `sort`，请求 `(oldest, "")`；
-3. 300 ms 到期，搜索值稳定为 `Ops`，请求 `(oldest, "Ops")`；
-4. 按 Back，搜索词不在 URL 里，仍是 `Ops`，POP 提交 recent 后请求 `(recent, "Ops")`，而不是 `(recent, "")`。
+| 时序 | 初始读取 | 第一次变化 | 第二次变化 |
+|---|---|---|---|
+| oldest 先提交 | `(recent, "")` | 排序改变，读 `(oldest, "")` | 搜索词生效，读 `(oldest, "Ops")` |
+| 300 ms 先到期 | `(recent, "")` | 搜索词生效，读 `(recent, "Ops")` | 排序提交，读 `(oldest, "Ops")` |
 
-若路由比防抖慢，第 2、3 步会对调。决定请求参数的永远是“当时已提交的排序”和“当时已稳定的搜索词”。同一份列表只应由一个读取者负责：loader、查询缓存或请求 Hook 三者择一，不要叠加。
+等两次变化完成后按 Back，POP 提交 recent 时请求 `(recent, "Ops")`。地址记录了排序，搜索词仍由未卸载的组件持有。在这个方案里，loader 交付参数，请求 Hook 独自管理行副本。防抖只决定何时更新第二个输入。[debounce 与 throttle：闭包里的计时状态](../javascript/wrapping-functions.md#debounce%20与%20throttle：闭包里的计时状态)
 
 ## 首次加载：HydrateFallback
 
@@ -72,7 +74,7 @@ URL 的三段在这里分工明确：
 
 ## 片段导航与滚动恢复
 
-fragment 不进 loader，但片段变化会不会重新运行 loader，有专门的规则。在 v8.5.1 中，如果 pathname 和 query 都不变，导航只是从无片段变为有片段，或把一个非空片段换成另一个非空片段，并且没有显式要求重验证（revalidation，重新运行 loader），路由器直接提交新位置，不运行 loader。**移除**已有片段（如从 `#rows` 回到无片段）不走这条快速路径，按默认规则重验证，本例会再读一次同一排序。query 变化默认会让相关 loader 重验证。
+fragment 只负责页内定位。应用导航时，路由器仍需决定是否 revalidation (重验证)，也就是重新运行 loader。以 v8.5.1 的默认行为为例，pathname 和 query 不变、未显式要求重读时，新增片段或从 `#summary` 换到 `#rows` 可以直接提交新位置。移除已有片段会走默认重验证，本例因而再读一次同一排序。改 query 默认也会让相关 loader 重验证。
 
 默认重读在数据依赖 URL 时最稳妥。如果已确认某个上层 loader 只读报表标题，切换行排序时重取标题就是多余请求。可以通过 `Link` 或 `navigate` 的 `defaultShouldRevalidate` 传入不同的默认值，路由若定义了 `shouldRevalidate`，收到默认值后作最终决定。每个匹配路由各有自己的判定，跳过重读前要确认这些 loader 的真实依赖。
 
@@ -133,7 +135,7 @@ import { BrowserRouter, Routes, Route } from "react-router-dom";
 </BrowserRouter>
 ~~~
 
-访问 `/reports/42` 时，布局里的 `Outlet` 显示 `ReportPage`，`useParams()` 得到字符串 `reportId="42"`；`Link`、`useNavigate()`、`useLocation()` 分别负责链接导航、程序化导航和读取位置。6.3.0 的这套写法没有 loader，数据读取由应用自己负责。
+访问 `/reports/42` 时，父布局 `ReportsLayout` 要在内容区渲染 `<Outlet />`，匹配到的 `ReportPage` 才会出现在那里。`useParams()` 读到字符串 `reportId="42"`。这套声明式写法由应用自行读取数据。
 
 更早的 v5 代码里，`component={Post}`、`withRouter` 和 `match.params` 属于旧的路由上下文；旧版 `StaticRouter` 的固定 location 服务端匹配，也不能当作当前 Framework Mode 的服务端入口。
 
@@ -232,9 +234,9 @@ import { BrowserRouter, Routes, Route } from "react-router-dom";
 >       <h1 id="summary">报表 {reportId}</h1>
 >       <div role="group" aria-label="行排序">
 >         <button type="button" aria-pressed={sort === "recent"}
->           onClick={() => go("recent")}>Most recent</button>
+>           onClick={() => go("recent")}>最近优先</button>
 >         <button type="button" aria-pressed={sort === "oldest"}
->           onClick={() => go("oldest")}>Oldest first</button>
+>           onClick={() => go("oldest")}>最早优先</button>
 >       </div>
 >       {loading && (
 >         <p role="status">
@@ -314,9 +316,11 @@ import { BrowserRouter, Routes, Route } from "react-router-dom";
 > }
 > ~~~
 
-## 本章交出了什么
+## 路由在哪里读取数据？
 
-路由把 URL 变成两份状态：已提交的位置与数据决定屏幕显示，待定导航只决定等待提示；PUSH 在 loader 结算后才改地址，POP 先改地址再读数据。被放弃的导航结果按身份作废。下一章[服务端数据的缓存与乐观更新](server-state-and-optimistic-updates.md)接手这份已提交的 `sort`：当行数据交给查询缓存而不是 loader 管理时，缓存怎样用 query key 标识每份结果，迟到的响应又怎样只落到它所属的那一格。
+本例在浏览器里的 loader 取报表行。支线从同一 URL 出发，把读取放到 Next.js 服务端，看摘要和行怎样分开到达。[Next.js App Router 怎样把服务端渲染、缓存和客户端交互分开？](next-js-app-router.md)
+
+主线接着用已提交的 `sort` 给查询缓存选键。这样从 oldest 按 Back 回到 recent 时，页面可以找到 recent 对应的缓存，再判断要不要重取。[服务端数据怎样缓存、刷新和乐观更新，迟到的响应又归谁？](server-state-and-optimistic-updates.md)
 
 > [!info]- 来源
 > 版本与日期：React Router v8.5.1（Changelog 标为 2026-10-27 发布），核对于 2026-11-12 至 2026-11-13。

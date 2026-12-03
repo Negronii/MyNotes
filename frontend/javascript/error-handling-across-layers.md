@@ -4,33 +4,30 @@
 
 ## 每个失败先回答三个问题
 
-一条错误链要回答三个问题：**哪个操作失败了？哪一层还有足够的上下文？这一层选择恢复，还是继续拒绝？**
+用报表返回 `404` 来看三次判断。请求层知道是取报表失败，页面层知道用户正在看哪次刷新，以及是否还应显示已经加载的摘要。最终哪一层能给出可用结果，就由它选择恢复；仍需上层做决定时，当前层把失败传出去。
 
 在报表页里，服务层的 `loadReport` 知道哪个接口、哪一步失败，但不知道该显示什么；页面处理器知道当前排序、中止信号和界面状态，最适合决定显示什么提示、保留哪些旧数据、要不要重试。两种做法会弄错层次：
 
 - 低层记一条日志就正常返回，上层会以为操作成功；
-- 页面已经决定恢复，却没有结束原来的拒绝链，原错误又变成一条未处理拒绝。
+- 页面显示了错误提示，却在处理器里又抛出同一个值；按钮监听器若没有观察处理器返回的 Promise，宿主仍可能报告未处理拒绝。
 
 页面之外还有两个入口，但职责不同。React 的 error boundary (错误边界) 处理组件树渲染时的失败；浏览器的全局错误事件只给出诊断信号。下文先看失败从哪里来，再看语言怎样传递它，最后看各层入口。
 
 ## 报表链路上的失败点
 
-从点击刷新到报表行出现，每一步都可能失败，失败的形态也不同：
+先找到拒绝从哪一次调用出来，再决定用哪个 `await` 接住它。
 
-| 步骤 | 怎样失败 | 失败以什么形式出现 |
+| 出错处 | 下面的调用方看到什么 | 这一层能提供的上下文 |
 | --- | --- | --- |
-| 三个 `fetch()` | 网络错误；`Response` 交出之前被中止 | Fetch Promise 拒绝 |
-| 检查 `response.ok` | HTTP 404、500 | Fetch 正常履行，由 `loadReport` 自己抛错 |
-| `response.json()` | 正文读取失败、读取期间被中止、无效 JSON | `json()` 拒绝 |
-| 运行时校验 | 结构不符 | 校验器同步抛错 |
-| 分页生成器 | 某页 HTTP 失败、坏结构、重复游标 | `appendReportRows` 拒绝 |
-| 追加行 | `prepareReportRow` 或 DOM 操作抛错 | `appendRow` 拒绝，经 `appendReportRows` 传出 |
+| 请求、HTTP 状态、正文解析、字段校验 | `await loadReport(...)` 抛出拒绝原因 | 失败的请求或数据步骤 |
+| 分页生成器 | `await appendReportRows(...)` 抛出拒绝原因 | 本页响应出错，或下一页游标不可用 |
+| 准备节点或追加到 DOM | `appendRow` 拒绝，经 `appendReportRows` 传出 | 当前准备或写入的是哪一行 |
 
-前四步的履行和拒绝条件在[“fetch 履行不等于请求成功”](./promises-and-async-functions.md#fetch%20履行不等于请求成功)有完整说明。和错误处理相关的是 `loadReport` 第一轮 `Promise.all` 的时序：任一 Fetch Promise 先拒绝，`loadReport` 立即以该原因拒绝，状态检查根本不运行；三项都履行时，即使报表的 404 最先到达，也要等另外两份 `Response` 到齐才被发现。`Promise.all` 拒绝本身不中止其他请求；本章页面处理器在 `catch` 里调用 `controller.abort()`，那是页面选择的同组取消策略。
+请求层知道响应出错的环节，页面还要把错误归到具体的一轮刷新。尤其是 `loadReport` 已因一项错误拒绝时，其余请求可能仍在运行。下文由页面处理器选择中止同组请求。HTTP 状态与请求拒绝各从哪里产生，见[Fetch 的四个交付步骤](./promises-and-async-functions.md#fetch%20履行不等于请求成功)。
 
 ## try 语句覆盖哪段控制流
 
-`try/catch` 捕获的是 `try` 块执行期间、当前同步调用栈上抛出的值。在 `try` 里 `await` 的 Promise 拒绝时，拒绝在 `await` 处变成一次抛错，同样进入 `catch`。捕获之后只有两条路：明确恢复，返回一个表示成功的结果；或继续抛出，让上层拿到错误。JavaScript 的 `throw` 可以抛出任意值，不限于 `Error` 实例。
+`try/catch` 能接住执行 `try` 块时同步抛出的值，也能接住块内 `await` 的拒绝，因为该拒绝会在恢复执行时从 `await` 处抛出。接住后可以恢复并正常返回，也可以继续抛出原值，或附上当前层的上下文再抛。JavaScript 允许抛出任意值，记录器因此要能接收字符串、`null` 和 `Error` 等不同输入。
 
 ~~~javascript
 try {
@@ -44,7 +41,7 @@ try {
 }
 ~~~
 
-`try` 看不到“稍后另一个调用栈”里的抛错。计时器回调运行时，原来的 `try` 早已结束；而 `async` 函数即使在第一个 `await` 之前就抛错，调用方得到的也只是一个拒绝的 Promise，必须 `await` 它或注册拒绝处理器：
+同一个 `try` 里，直接抛错、安排计时器、调用异步函数，对应三个不同的时点。安排计时器时，`try` 只覆盖注册回调的调用，回调在另一段调用栈上执行。调用 `async` 函数则会得到 Promise，即使它在第一个 `await` 之前抛错，也要等待这个 Promise 或注册拒绝处理器才能接到。
 
 ~~~javascript
 try {
@@ -54,7 +51,9 @@ try {
 } catch (error) {
   // 捕获不到计时器回调里的抛错
 }
+~~~
 
+~~~javascript
 try {
   await loadReport("42", currentSort, controller.signal);
 } catch (error) {
@@ -64,7 +63,7 @@ try {
 
 ### finally 会替换结果
 
-语句级 `finally` 在 `try` 正常结束、抛错或 `return` 时都会运行。`finally` 自己 `return` 或抛错时，会替换原来的结果，可能把真正的业务失败掩盖掉：
+语句级 `finally` 在 `try` 正常结束、抛错或 `return` 时都会运行。只要清理正常走完，之前的返回值或异常就继续交给上层。清理代码自己 `return` 或抛错时，才会换掉刚才的结果。
 
 ~~~javascript
 async function languageFinally() {
@@ -78,7 +77,7 @@ async function languageFinally() {
 languageFinally().then(console.log); // 被 finally 替换的值
 ~~~
 
-`Promise.prototype.finally()` 不同：回调的普通返回值被忽略，原值或原拒绝原样传下去，只有清理自己失败才取代结果，见[上一章 then 链一节](./promises-and-async-functions.md#then%20链怎样决定下一个%20Promise)。
+如果用的是 [`Promise.prototype.finally()`](./promises-and-async-functions.md#then%20链怎样决定下一个%20Promise)，回调返回普通值时仍会交付原结果，清理失败才会替换它。
 
 ### return p 与 return await p
 
@@ -100,19 +99,29 @@ async function catchAfterAwait(pendingPromise) {
   try {
     return await pendingPromise;
   } catch (error) {
-    logReportError(error, { operation: "pending report" });
+    console.log("本层捕获：", error.message);
     throw error;
   } finally {
     console.log("await 结束后 finally 才运行");
   }
 }
+
+let rejectReport;
+const pendingReport = new Promise((_, reject) => { rejectReport = reject; });
+const returned = returnWithoutAwait(pendingReport).catch(() => {});
+const awaited = catchAfterAwait(pendingReport).catch(() => {});
+rejectReport(new Error("HTTP 404"));
+await Promise.all([returned, awaited]);
+// return Promise 后先运行 finally
+// 本层捕获： HTTP 404
+// await 结束后 finally 才运行
 ~~~
 
 `return pendingPromise` 立即离开 `try` 并运行 `finally`，函数返回的 Promise 之后才跟随它的结局；它后来拒绝，也不会回到已经离开的 `catch`。`return await pendingPromise` 在 `await` 处等待，拒绝先进入本层 `catch`，然后才运行 `finally`。需要本层处理或记录时，写 `return await`。
 
 ### 拒绝处理器决定链恢复还是继续拒绝
 
-`.catch()` 和 `.then()` 的拒绝处理器返回普通值或最终履行的 Promise，后续链就恢复为履行；抛错或返回最终拒绝的 Promise，后续链继续拒绝。下面的诊断层记录后重新抛出，把拒绝交回掌握上下文的页面层：
+同一个 `HTTP 404` 经过两层可能得到不同处理。下面的诊断层只记录，继续抛出；页面层能显示提示，因此把这次错误处理成一次履行 `undefined` 的操作。最外层仍为处理器自身意外失败保留一个日志出口。
 
 ~~~javascript
 function loadReportWithDiagnostic(sort, signal) {
@@ -160,7 +169,7 @@ function decodeReport(raw) {
 
 给用户看的文字另外映射。服务端返回的消息可能含内部细节、用户数据或随实现变化的措辞，不应直接展示。页面的 `toUserMessage` 按已知的错误类型或 `code` 映射到安全文案，遇到未知值——包括 `null`、字符串这类非 `Error` 的抛出值——给出通用兜底消息。
 
-按类别判断时，`instanceof` 只在构造函数只有一份时可靠。它沿对象的原型链查找右侧构造函数的 `prototype`；跨 iframe 或 realm (执行环境)，或同一个库被重复加载出多份构造函数时，错误对象继承的是另一份原型，判断就会失败。跨这类边界时应依赖 `code` 这类明确字段或序列化格式。只有代码被转译到无法正确继承内置 `Error` 的旧目标（如 ES5）时，才需要用 `Object.setPrototypeOf` 修复原型链。
+当错误来自另一份库实例或另一个 iframe 时，`instanceof ReportDecodeError` 要匹配的构造器原型可能来自不同的 realm (执行域)，此时用约定的 `code` 或序列化格式更合适。原型比较见[运行时类型检查各回答什么](./values-types-and-equality.md#类型检查各回答什么)。维护转译到 ES5 等旧目标的代码时，如果内建 `Error` 的继承链无法正常建立，才考虑检查并修复实例原型。
 
 ## 记录器自己不能再抛
 
@@ -180,11 +189,11 @@ function logReportError(error, context) {
 }
 ~~~
 
-`diagnostics.capture` 是应用自己的诊断出口。记录器自身的失败若也必须保存，要走另一个独立的诊断出口，不能递归调用同一个记录器。
+`diagnostics` 是应用提供的绑定，`capture` 可以同步或异步上报。代码在调用上报函数之外用 `try`，又给结果 Promise 加拒绝处理器，两个位置分别隔离两种上报失败。若上报失败本身也必须记录，应交给另一个独立出口。
 
 ## 全局 error 和 unhandledrejection 只是诊断信号
 
-浏览器还提供全局入口，但它们看到的既不是“应用里所有未恢复的错误”，也不能代替页面的恢复逻辑：
+当错误越过局部处理器，浏览器还有三种可观察的诊断信号，先看错误是由脚本抛出、Promise 拒绝，还是资源加载失败产生的。比如上一章已启动的 Promise 数组中，第二项提前拒绝而循环还在等第一项，就可能被浏览器发现。
 
 - **`window.onerror` 和全局 `error` 事件**观察宿主报告的脚本异常。HTML 的 muted errors (静音错误) 规则会隐藏某些跨源 classic script (经典脚本) 的错误细节，页面只看到通用的 `Script error.`；静音脚本里的 Promise 拒绝还可能根本不被追踪。要拿到这类脚本的错误详情，`<script>` 要加 `crossorigin` 属性启用 CORS 检查，并由服务器允许该来源。两种失败处在不同阶段：CORS 检查失败时脚本根本不加载；静音是脚本已经运行，只是错误细节被隐藏。
 - **`unhandledrejection`** 只在宿主准备报告时该拒绝仍无人处理才触发。宿主报告前就补上拒绝处理器，事件不派发；报告之后才补上，页面还会收到 `rejectionhandled`。事件发生时，拒绝产生时的调用栈早已结束。
@@ -209,9 +218,9 @@ window.addEventListener("error", event => {
 
 可预期的失败应尽早回到掌握上下文的那一层处理；全局监听器只用来发现漏网的错误，不应把本可恢复的请求错误静默吞掉。
 
-## React 错误边界只接住渲染错误
+## 报表按钮的请求失败归谁处理？
 
-React 错误边界在子组件渲染抛错时显示局部备用界面，但接不住事件处理器和 `setTimeout` 这类普通异步回调里的错误。所以按钮触发的 Fetch 仍要像下面的 `onRefreshClick` 一样，自己 `await` 并处理拒绝。边界的分类、粒度和重置见 [错误发生在哪里，决定了谁能接住它？](../ui-state/react-error-boundaries.md)。
+子组件渲染抛错时，React 错误边界能展示局部备用界面。这里的报表请求由按钮监听器发起，它的拒绝会交回监听器启动的异步处理器，因此要在 `onRefreshClick` 中等待并处理。React 各类错误入口与重置规则见[错误发生在哪里，决定了谁能接住它？](../ui-state/react-error-boundaries.md)。
 
 ## 完整例子：刷新报表的页面处理器
 
@@ -221,7 +230,7 @@ React 错误边界在子组件渲染抛错时显示局部备用界面，但接�
 - **每次请求自己的 `AbortController`**：尽力停止支持取消的网络工作。
 - **每次筛选一个新的 `ol#reports`**：没能取消、又在之后完成的旧行追加，最多写进已经脱离文档的旧列表。
 
-下面的代码假定页面已有主线一的报表列表 `ol#reports`、刷新和取消按钮、排序控件，以及 `setReport`、`setLoading`、`setError` 等状态更新函数；这些同步初始化与 DOM 替换都按约定正常运行。`prepareReportRow` 只创建 `li` 行节点，`appendRow` 再把它加进本次筛选的列表。
+这份页面在刷新开始时就换上新的空 `ol#reports`，至于报表、摘要和权限，要等三项都校验通过才提交。`prepareReportRow` 只创建 `li`，`appendRow` 把它写到本轮闭包保存的列表，即使旧工作来不及取消，也写不进下一轮的列表。示例的按钮、列表和状态更新函数都由页面预先提供。
 
 ~~~javascript
 let latestReportRequest = 0;
@@ -247,7 +256,7 @@ async function onRefreshClick(sort) {
   try {
     const { report, summary, permissions } =
       await loadReport("42", sort, controller.signal);
-    if (requestId !== latestReportRequest) return;
+    if (requestId !== latestReportRequest || controller.signal.aborted) return;
 
     setReport(report);
     setSummary(summary);
@@ -261,7 +270,7 @@ async function onRefreshClick(sort) {
   } catch (error) {
     // 只静默本请求自己的取消原因；其他错误都留下诊断记录。
     if (controller.signal.aborted &&
-        error === controller.signal.reason) return;
+        Object.is(error, controller.signal.reason)) return;
 
     if (!controller.signal.aborted) controller.abort();
     logReportError(error, { requestId, sort });
@@ -282,7 +291,7 @@ refreshButton.addEventListener("click", () => {
 });
 ~~~
 
-当前请求的取消在两处被接住：基础三项请求以与 `signal.reason` 完全相同的值拒绝时，`catch` 直接静默返回；分页阶段的取消已由 `appendReportRows` 吞掉并正常返回，根本不进 `catch`。其他错误——包括与 `signal.reason` 不同的追加错误——都会被记录，并为当前请求显示提示。最外层的 `.catch` 只防止处理器本身意外抛错变成未处理拒绝。
+序号区分两轮刷新，同一轮的取消则看自己的信号。三项请求即使已给出结果，提交前也会检查 signal。如果请求以同一个中止原因拒绝，页面在 `catch` 中直接返回；分页阶段的中止已由 `appendReportRows` 转成正常完成。其他错误统一记录，当前请求才可以设置提示。按钮上的 `.catch` 观察处理器自身意外抛出的错误。
 
 下面用三种情况检验这段代码。
 
@@ -331,7 +340,7 @@ sequenceDiagram
 
 本章交出的是一套分工：服务层只把失败变成带上下文的拒绝；页面处理器用序号、信号和独立列表决定提交什么、显示什么，并把自己的取消与真正的错误分开；记录器接受任意值且自身不抛；全局事件只做诊断。请求序号背后“异步结果按身份落到对的界面上”的一般原理，以及它在 Effect、Redux 和查询缓存里的对应物，由[服务端状态与乐观更新一章](../ui-state/server-state-and-optimistic-updates.md)接手；渲染期的失败交给[错误边界一章](../ui-state/react-error-boundaries.md)。
 
-主线三的“函数与异步”一组到这里结束。下一组转向程序与运行时：代码拆成多个文件后，`import` 写下的依赖由谁找到、链接和执行？见[import 写下后，谁负责找到、链接和执行文件？](./modules-and-host-boundaries.md)。
+页面处理器已经可以调用独立的取数、校验和渲染函数。把这些职责拆进文件后，调用方还要把依赖接起来。下一章从 `import { loadReport }` 出发，看[谁找到文件、连上导出并执行模块](./modules-and-host-boundaries.md)。
 
 > [!info]- 来源
 > - **“try 语句覆盖哪段控制流”：try/catch/finally 完成值优先级、async/await、`return` 与 `await`、Promise `catch` / `finally` 的结果传递、`Promise.all` 首个拒绝。** [ECMAScript 2026](https://tc39.es/ecma262/2026/)，正式版，§14.15、§15.8、§27.2.4.1、§27.2.5.1、§27.2.5.3。
@@ -339,5 +348,6 @@ sequenceDiagram
 > - **“错误值怎样补上下文又不丢根因”：`cause` 与 `instanceof`。** [ECMAScript 2026](https://tc39.es/ecma262/2026/)，§20.5.1.1（`Error` 的 `cause` 选项）与 §7.3.21（`instanceof` 按右侧构造函数的 `prototype` 身份沿原型链检查）。
 > - 分层包装错误时保留原始错误的动机见 [TC39 Error Cause 提案](https://github.com/tc39/proposal-error-cause#motivation)。
 > - **“全局 error 和 unhandledrejection 只是诊断信号”。** [HTML runtime script errors](https://html.spec.whatwg.org/multipage/webappapis.html#runtime-script-errors)、[unhandled promise rejections](https://html.spec.whatwg.org/multipage/webappapis.html#unhandled-promise-rejections)、[HostPromiseRejectionTracker](https://html.spec.whatwg.org/multipage/webappapis.html#host-promise-rejection-tracker)，WHATWG HTML Living Standard（最近更新 2026-11-11），核对日期 2026-11-12：后补的拒绝处理器触发 `rejectionhandled`，静音经典脚本可跳过拒绝追踪。资源错误事件在元素上触发且不冒泡：[HTML 4.8.4.3.5 Updating the image data](https://html.spec.whatwg.org/multipage/images.html#updating-the-image-data)、[DOM event dispatch](https://dom.spec.whatwg.org/#concept-event-dispatch)。
-> - **“React 错误边界只接住渲染错误”。** [React Component reference：`componentDidCatch`](https://react.dev/reference/react/Component#componentdidcatch) 与 [Catching rendering errors with an Error Boundary](https://react.dev/reference/react/Component#catching-rendering-errors-with-an-error-boundary)，官方文档 v19.3，核对日期 2026-11-12。
+> - **“报表按钮的请求失败归谁处理”。** [React Component reference：`componentDidCatch`](https://react.dev/reference/react/Component#componentdidcatch) 与 [Catching rendering errors with an Error Boundary](https://react.dev/reference/react/Component#catching-rendering-errors-with-an-error-boundary)，官方文档 v19.3，核对日期 2026-11-12。
+> - **提交前读取中止状态、比较当前中止原因。** [DOM Standard `AbortSignal`](https://dom.spec.whatwg.org/#interface-abortsignal)、[ECMAScript 2026 `Object.is`](https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-object.is)。
 > - **运行核对。** 原稿在 Node.js v26.13.0 检查 `return promise` / `return await promise`、Promise `finally` 与拒绝链、任意抛出值、跨 realm Error、`Promise.all` 同组失败、计时器回调抛错与后补拒绝处理器的宿主事件；本次在 Node.js v26.13.1 重跑 `languageFinally`、两种 `return` 写法与 Promise `finally`，结果一致。Node 观测不外推为浏览器保证。

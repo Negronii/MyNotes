@@ -1,8 +1,8 @@
 # 怎样包装一个函数而不弄丢参数、this 和结果？
 
-wrapper (包装器)是一个新函数：它调用原函数，并在调用前后加一种策略，比如固定部分参数、计时、只执行一次、缓存结果、推迟执行。上一章讲了闭包保存跨调用的状态、`this` 由调用形式提供；本章把两者用到包装器上。
+给 `service.onReport(row)` 加计时后，Sales 服务仍应收到原来的行参数，调用方也仍应拿到原来的格式化结果。wrapper (包装器)在原调用外加一层策略，既可以原样转发，也可以有意改变何时调用、哪些结果可复用。上一章的 `this` 决定如何保住接收者，闭包则用来保存跨调用的状态。
 
-每个包装器都要回答四个问题：实参何时凑齐，`this` 怎样转给原函数，返回值和异常怎样传出，闭包里存什么状态。本章按这四个问题依次看 currying (柯里化)、composition (组合)、计时包装、`once`、memoization (记忆化)，最后是 debounce (防抖)和 throttle (节流)。
+沿着一次调用看四件事：参数何时凑齐，接收者怎样传，调用方拿到什么，以及这次调用会为下次留下什么状态。先看如何收集参数和接起多步，再把几种策略加在实际调用上。
 
 ## rest 参数收集实参
 
@@ -18,7 +18,7 @@ argumentsLength(undefined);   // 1
 argumentsLength({}, null, 3); // 3
 ~~~
 
-返回的函数只有在以后要读外层绑定时才需要闭包状态。`createHelloWorld` 返回的函数不声明形参也能接收多余实参；它既不读实参也不读外层变量，所以既不需要 rest 参数也不需要闭包。
+是否声明 rest 取决于包装器要不要读取实参。用一个只返回固定文本的函数做对照：`createHelloWorld` 的结果可以被传入多个实参，但从来用不到这些值，也没有要保存的状态。
 
 ~~~javascript
 function createHelloWorld() {
@@ -30,17 +30,17 @@ createHelloWorld()({}, null, 42); // "Hello World"
 
 ## 柯里化与部分应用：实参分几次给
 
-三个值都已知时，直接调 `sum(a, b, c)` 即可。同一个 `a` 以后会配多组 `b, c` 时，可以写一个 `(b, c) => sum(a, b, c)` 保存它。如果值分几步取得，或许多函数都需要分阶段传参，就要反复写保存前面实参的包装。严格意义的 currying 把多参数函数变成一串单参数函数：`sum(a, b, c)` 变成 `curriedSum(a)(b)(c)`。partial application (部分应用)先固定一部分实参，返回等待其余实参的函数，不要求每次只给一个。
+三个值都已知时，直接调 `sum(a, b, c)` 即可。同一个 `a` 以后会配多组 `b, c` 时，可以写 `(b, c) => sum(a, b, c)`，这种先固定部分实参的做法叫 partial application (部分应用)。参数分多次到达时，currying (柯里化)可以把调用拆成 `curriedSum(a)(b)(c)`，严格的柯里化每一步只收一个参数。
 
-下面是常见的宽松版 `curry`：每次可以给一个或多个实参，凑够声明的个数才调用原函数。“声明的个数”取 `fn.length`，即 arity (元数)。
+下面的 `curry` 允许每次给一个或多个实参，用 `fn.length` 作为触发调用的门槛。函数的 arity (元数)在这个例子里是 `3`，门槛是否合适还要看目标的参数契约。
 
 ~~~javascript
 function curry(fn) {
   "use strict";
   return function curried(...args) {
-    if (args.length >= fn.length) return fn.apply(this, args);
+    if (args.length >= fn.length) return Reflect.apply(fn, this, args);
     return function (...next) {
-      return curried.apply(this, args.concat(next));
+      return Reflect.apply(curried, this, args.concat(next));
     };
   };
 }
@@ -79,7 +79,7 @@ partial.call({ name: "final" }, "May"); // "final:daily/May"
 
 ## 组合：上一步的输出接到下一步的输入
 
-步骤固定时，可以直接写 `f(g(h(x)))`。步骤由配置决定时，调用方得每次遍历列表、把上一步结果传给下一步。function composition (函数组合)把接线写成可复用的函数，本节的 `compose([f, g, h])(x)` 保留原嵌套顺序，从最右侧的 `h` 开始。列表为空时返回 identity function (恒等函数)，原样返回输入。
+柯里化解决的是一个函数等多次输入。若有多个函数要依次处理同一个值，步骤固定时可以直接写 `f(g(h(x)))`。步骤由配置决定时，function composition (函数组合)把“取上一步的输出给下一步”写成可复用的函数。`compose([f, g, h])(x)` 从最右侧的 `h` 开始，列表为空则返回 identity function (恒等函数)，输入原样通过。
 
 ~~~javascript
 function compose(functions) {
@@ -111,7 +111,7 @@ compose([])(42); // 42
 
 ## 包装通则：用 apply 转发，用 finally 收尾
 
-只测一处调用，可以就地取开始时间，用 `finally` 统一记录结束时间。每个报表方法都需要做时，在各调用点重复这段代码容易漏掉异常路径。计时包装器把日志放到一处，仍转发调用时的 `this` 和全部实参。代价是多一层调用，而且这里计的是同步耗时。
+回到报表服务。只测 `service.onReport(row)` 一处，可以在调用点用 `try/finally` 写计时。多个方法都要计时时，把这段逻辑放进 `withTiming`，包装器再转发收到的接收者和全部参数。下面测的是原函数这次调用从进入到返回或抛错的时间。
 
 ~~~javascript
 function withTiming(fn) {
@@ -119,7 +119,7 @@ function withTiming(fn) {
   return function (...args) {
     const started = performance.now();
     try {
-      return fn.apply(this, args);
+      return Reflect.apply(fn, this, args);
     } finally {
       console.log((fn.name || "operation") + ": " +
         (performance.now() - started) + " ms");
@@ -128,7 +128,9 @@ function withTiming(fn) {
 }
 ~~~
 
-- **`fn.apply(this, args)` 转发接收者和实参。** 包装器本身是严格函数，所以被直接调用时收到的 `undefined` 会原样交给 `fn`，再由 `fn` 按自己的模式处理。若包装器是非严格函数，`undefined` 会先被换成全局对象，`apply` 就保不住原调用的接收者。
+沿用上一章尚未处理任何行的 `service`，先设 `service.onReport = withTiming(service.onReport)`，再调用 `service.onReport({ label: "May report" })`。这次的接收者仍是 `service`，计时日志之外仍会得到 `"Sales/daily: May report #1"`。
+
+- **`Reflect.apply(fn, this, args)` 转发接收者和实参。** 包装器用严格模式保留调用传入的 `this`，裸调给出的 `undefined` 也照传。`Reflect.apply` 直接调用目标，目标上即使有一个名为 `apply` 的属性也不会改变这一步。
 - **`finally` 覆盖返回和抛错两条路径。** 只要 `finally` 里的代码正常结束，原返回值或异常就继续向外传。`finally` 自己抛错或执行 `return`，会覆盖原结果。
 - **只测同步时间。** `fn` 返回 Promise 时，`finally` 在 Promise 对象返回后就运行，不计异步操作完成前的时间；测完成耗时要按 Promise 的生命周期另写包装。
 
@@ -145,7 +147,7 @@ function once(fn) {
   return function (...args) {
     if (called) return undefined;
     called = true;
-    return fn.apply(this, args);
+    return Reflect.apply(fn, this, args);
   };
 }
 
@@ -160,7 +162,7 @@ onlyOnce(2, 3, 6); // undefined
 calls;             // 1
 ~~~
 
-因为标志先于调用设好，首次调用抛错也算用掉了机会，不会重试；首次返回的 Promise 后来拒绝，同样不会重置标志：
+标志先写成 `true`，目标即使在执行中再次调用包装器，第二次也会被挡住。所以第一次抛错仍算用掉了机会，返回的 Promise 事后拒绝也不会重置标志。
 
 ~~~javascript
 let attempts = 0;
@@ -178,9 +180,9 @@ attempts;   // 1
 
 ## memoize：先定义缓存键和失败结果
 
-像 `add` 这么便宜的函数，直接重新算即可。若每次都要做昂贵的计算，且同一组实参会反复出现，直接调用会重复那份工作。memoization 缓存函数结果，命中时跳过原调用，换来键计算和缓存空间的成本。下面三次调用只计算两次，说明复用方式。使用前要确认同键可复用、跳过副作用可接受。如果函数读取会变化的状态，还要规定何时失效。应查键**是否存在**：`0`、`false`、`undefined` 都可能是有效结果。
+像 `add` 这么便宜的函数，直接算即可。若计算昂贵而同组实参会重复出现，memoization (记忆化)可以用缓存空间和键计算换掉重复求值。下例仍用加法，方便观察 `evaluations`：`add(2, 2)` 第二次出现时跳过原调用。命中用 `cache.has(key)` 判断，缓存的 `0`、`false`、`undefined` 也都是有效结果。
 
-下例假设输入契约是有限范围的整数实参（如 `0 ≤ a, b ≤ 10^5`），这时按顺序把实参用 `JSON.stringify` 序列化成键是安全的。键只含实参，所以只适用于结果不依赖 `this` 的函数；未命中时代码照样转发 `this`，但键并没有考虑它。
+例子只接受 `0` 到 `10^5` 的整数，正负零在这里含义相同，结果也只依赖实参。用 `JSON.stringify(args)` 能区分这组输入的数字与顺序。若目标读取 `this.prefix` 或会变化的外部状态，缓存键或者失效策略也得考虑这些输入。
 
 ~~~javascript
 function memoizeNumeric(fn) {
@@ -189,7 +191,7 @@ function memoizeNumeric(fn) {
   return function (...args) {
     const key = JSON.stringify(args);
     if (cache.has(key)) return cache.get(key);
-    const result = fn.apply(this, args);
+    const result = Reflect.apply(fn, this, args);
     cache.set(key, result);
     return result;
   };
@@ -205,14 +207,7 @@ const add = memoizeNumeric(function (a, b) {
 // [4, 4, 3, 2]
 ~~~
 
-把这种键推广到任意值就会出错：
-
-| 输入 | 序列化结果 | 问题 |
-| --- | --- | --- |
-| `[NaN]`、`[Infinity]`、`[undefined]`、`[null]` | 都是 `"[null]"` | 不同输入碰撞成同一键 |
-| `[-0]` | `"[0]"` | `-0` 与 `0` 不再可分 |
-| 对象实参 | 按当前内容序列化 | 对象身份丢失，之后修改对象也不会让旧键失效 |
-| 含循环引用的对象 | 抛 `TypeError` | 包装器在调用原函数前就失败 |
+把这种键推广到任意实参会丢信息。比如 `[NaN]` 和 `[null]` 都生成 `"[null]"`，对象内容相同也可能有不同身份，循环输入甚至会在原函数调用前抛错。细节见 [JSON 往返怎样处理各种值](copying-and-object-graphs.md#JSON%20往返：只保留%20JSON%20能表示的部分)。
 
 `[2, 3]` 和 `[3, 2]` 是不同键，即使结果相同。通用的记忆化必须先定义实参怎样比较、接收者身份算不算、可变输入怎么办、失败结果存不存，再选缓存结构。“相同”有哪几种定义，见[JavaScript 的值有哪些类型，“相等”又有几种？](./values-types-and-equality.md)。
 
@@ -226,7 +221,7 @@ const add = memoizeNumeric(function (a, b) {
 
 给报表页加搜索框时，最直接的写法是每次输入都发请求。下面 0、40、110 ms 的三次输入会发三次请求，其中 A、B 的结果可能在用户已经输入 C 后才返回。如果只想查最后一个词，可以等一段静默再查。如果想在连续输入时也更新预览，可以让第一次输入立即查，之后限制频率。排序按钮点击后应立即导航，继续用直接调用。
 
-debounce (防抖)在一串连续调用停下、静默一段时间后，只执行最后一次；throttle (节流)限制执行频率。执行时机可以在 leading edge (首沿，一串调用的开头)、trailing edge (尾沿，一串调用结束后)，或两者都要。两者都由返回的包装函数用闭包保存状态，区别在存什么、何时更新。
+先比较两种最小实现。尾沿 debounce (防抖)等待输入静默，只执行最后一次。首沿 throttle (节流)让第一次调用立即执行，再按执行间隔筛选后续调用。leading edge (首沿)和 trailing edge (尾沿)指开始时和等待窗口结束时的执行机会，稍后再看它们怎样组合。
 
 ### 尾沿防抖与首沿节流的实现
 
@@ -234,6 +229,7 @@ debounce (防抖)在一串连续调用停下、静默一段时间后，只执行
 
 ~~~javascript
 function debounce(fn, wait) {
+  "use strict";
   let timer;
 
   function debounced(...args) {
@@ -241,7 +237,7 @@ function debounce(fn, wait) {
     clearTimeout(timer);
     timer = setTimeout(() => {
       timer = undefined;
-      fn.apply(receiver, args);
+      Reflect.apply(fn, receiver, args);
     }, wait);
   }
 
@@ -254,18 +250,20 @@ function debounce(fn, wait) {
 }
 
 function throttleLeading(fn, interval) {
+  "use strict";
   let lastCallAt = null;
 
   return function (...args) {
     const now = performance.now();
     if (lastCallAt !== null && now - lastCallAt < interval) return;
     lastCallAt = now;
-    return fn.apply(this, args);
+    return Reflect.apply(fn, this, args);
   };
 }
 ~~~
 
 - **防抖存一个 `timer`。** 它属于某一次 `debounce(fn, wait)` 调用，被返回的 `debounced` 在多次调用间共享。每次调用 `debounced` 都新建本次的 `args` 和 `receiver`；旧计时器被清除，新计时器的回调读到的就是本次的接收者和参数，所以静默期结束时只执行最后一组输入。
+- **返回时机随策略变化。** 防抖收到输入时只安排计时器，当下返回 `undefined`。首沿节流在放行时返回目标的结果，被略过的调用返回 `undefined`。
 - **节流存上次通过的时刻 `lastCallAt`。** 它用 `performance.now()` 这个单调时钟计算间隔，系统校时不影响差值。初值 `null` 表示“还没执行过”，即使时钟读数恰好是 `0`，第一次调用也会通过；差值正好等于 `interval` 时也放行。
 - **节流先写 `lastCallAt` 再调用目标。** 目标同步重入时看到的是这次调用的时刻：未过间隔就被挡下；目标同步耗时已达到间隔才重入，则会通过。`interval` 为 `0` 时不限制同步重入，所以本节只讨论正间隔。
 
@@ -275,7 +273,7 @@ function throttleLeading(fn, interval) {
 
 ![合成时间线：0、40、110ms 三次输入；尾沿防抖两次清掉旧计时，只在 210ms 以 pageC "C" 执行；首沿节流在 0ms 执行 A、40ms 丢弃 B、110ms 执行 C](resources/debounce-throttle-timeline.svg)
 
-防抖只执行了最后一次，而且用的是最后一次的接收者和参数；首沿节流执行了第一次和间隔外的一次，丢掉了中间的 B。
+图中蓝条显示还在等待的时间，虚线表示被清除的尾段。A 原定 `100 ms`，B 在 `40 ms` 把时刻改为 `140 ms`，C 在 `110 ms` 再改到 `210 ms`。首沿节流比较的是距上一次放行的时长，B 距 A 只有 `40 ms`，C 距 A 已有 `110 ms`，因此放行 A 和 C。
 
 ### leading、trailing 与 maxWait
 
@@ -285,7 +283,7 @@ function throttleLeading(fn, interval) {
 - **只要首沿**：一串调用的第一次立即执行，之后在窗口内的调用被忽略。按钮防连点通常这样用。
 - **首沿和尾沿都要**：第一次立即执行；窗口内若又有调用，窗口结束时再执行最后那次。窗口内只有一次调用时，尾沿不会重复执行它。
 
-只用尾沿防抖时，用户一直输入就永远不触发。maxWait (最大等待时间)给出上限：从这串调用开始（或上次执行）算起，等满 `maxWait` 就先执行当时最新的输入，不再等静默。节流可以看成 `maxWait` 等于 `wait` 的防抖：连续调用期间每隔 `wait` 至少执行一次。
+只用尾沿防抖时，持续输入会不断重设计时器。加上 maxWait (最大等待时间)后，连续输入再久，也会安排一次用当时最新输入的执行机会。具体时刻还取决于宿主何时运行计时回调。下节用 Lodash 看一种把 `maxWait` 配进节流的实现。
 
 ### cancel 和 flush 只管还没执行的调用
 
@@ -316,7 +314,7 @@ function throttleLeading(fn, interval) {
 
 ![lodash 4.18.1：默认 _.throttle 在 0ms 首沿执行 A、100ms 尾沿执行 B、210ms 尾沿执行 C；maxWait 1000 时，输入 9 次只在 1000ms 执行 Ops 8，输入 12 次在 1000ms 执行 Ops 8、1620ms 尾沿执行 Ops 11](resources/lodash-throttle-maxwait-timeline.svg)
 
-上半部分与手写的首沿节流不同：B 不会被丢弃，而在 `100ms` 尾沿执行；C 到达时已处在新窗口里，于 `210ms` 尾沿执行。要得到“只要首沿”的行为，需显式传 `{ trailing: false }`。下半部分说明尾沿只执行仍待执行的输入：只输入 9 次时，`Ops 8` 已在 `1000ms` 被 maxWait 执行，lodash 同时清掉计时器，`1260ms` 不会再有一次尾沿检查。
+上半部分先在 `0 ms` 执行 A，在 `100 ms` 的尾沿执行 B。C 在 `110 ms` 到达时距 B 只过了 `10 ms`，所以留到 `110 + 100 = 210 ms`。只要首沿时，可以关闭 `trailing`。下半部分的 `Ops 8` 在 `8 × 120 = 960 ms` 到达，`1000 ms` 时先被 maxWait 执行。若这就是最后一次输入，它也就没有待执行的尾沿了。输入到第 12 次时，最后的 `Ops 11` 在 `1320 ms` 到达，`1320 + 300 = 1620 ms` 时走尾沿。
 
 首沿、尾沿都开时，第一次立即执行；窗口内再有调用，尾沿才执行。需要立即提交尚待执行的尾部输入时调用 `flush()`：
 
@@ -330,6 +328,8 @@ search.flush();                           // 现在就执行 "Ops"
 在 React 组件里，同一个 debounce 实例要跨渲染保存（例如放进 ref，只创建一次）。下面的 Hook 把本章规则放回报表页：排序由路由提交，Hook 只用已提交的 `committedSort`（已提交与待定导航的区别见[路由怎样把 URL 变成已提交的数据和界面？](../ui-state/routing-and-loaders.md)）；每次输入只更新参数和请求代次，不取消实例；清空输入、排序提交或卸载时才取消，并递增代次让旧响应作废。
 
 > [!example]- React Hook：复用计时器、按已提交排序重查、拒绝过时响应
+>
+> 读代码时跟踪三份数据。`scheduleRef` 管同一个包装器里的计时器，`requestGenerationRef` 标记哪次请求可以写回，`searchResult` 和 `searchFailure` 再按当前排序和输入决定能否显示。只有 loader 成功提交的新排序才会驱动 Effect 重查。
 >
 > 输入 `Ops` 后，计时器调用 `fetchReports({ sort: "recent", query: "Ops" })`，合成服务返回 `[May Ops, April Ops]`。点击“最早优先”会立即导航；loader 成功提交 `oldest` 后，Effect 清理旧计时器、作废旧的 recent 请求，再排入 `(oldest, Ops)`。等待期间页面显示 loader 给的基础列表 April、May，拿到当前结果后显示 `[April Ops, May Ops]`。Back / Forward 同样以成功提交的 sort 驱动重查。点击当前已提交的排序是空操作，不取消当前搜索。页面用 `searchResults ?? loaderReports` 在搜索结果和基础列表间选择；只有 `(committedSort, query)` 与当前一致的结果和错误才显示。
 >
@@ -431,19 +431,19 @@ search.flush();                           // 现在就执行 "Ops"
 | `useDebounceFn(fn, options)` | `{ run, cancel, flush }` | `wait` 1000 ms，`leading` false，`trailing` true |
 | `useThrottleFn(fn, options)` | `{ run, cancel, flush }` | `wait` 1000 ms，`leading` 与 `trailing` 都为 true |
 
-默认等待是 1000 ms，比搜索框常用的 300 ms 长，用时要显式传 `wait`。`useDebounce` 只返回一个延迟更新的值，本身不发请求；请求由依赖这个值的请求 Hook 发起，`useRequest` 的依赖刷新与取消契约见[服务端数据怎样缓存、刷新和乐观更新，迟到的响应又归谁？](../ui-state/server-state-and-optimistic-updates.md)。这里的 `cancel` 同样只取消尚未执行的调用，已发出的请求要另行管理。
+若要沿用本例的 `300 ms`，需要显式传 `wait`。选择 `useDebounce` 时，Hook 只交出延迟更新的值，请求由依赖该值的代码发起。选择 `useDebounceFn` 时，通过 `run` 调度原函数，`cancel` 取消尚未运行的调用。请求发出后的刷新与取消见[服务端数据的刷新和请求归属](../ui-state/server-state-and-optimistic-updates.md)。
 
 `useRequest` 自带的选项在 v3 叫 `debounceWait` / `throttleWait`；维护 v2 项目时会遇到旧名 `debounceInterval` / `throttleInterval`。升级前核对实际依赖版本，不要混用两代选项。
 
 ## 包装异步函数时，策略要重新定义
 
-本章的包装器都在同步调用上回答了四个问题：用 rest 参数收齐实参，用 `fn.apply(this, args)` 转发接收者，用 `finally` 保证收尾而不吞掉结果，用闭包保存 `called`、缓存或计时器这类状态。防抖与节流的闭包状态决定了 leading、trailing、maxWait 的时序，而 `cancel` / `flush` 只管还没执行的调用。
+包装一个函数时，返回值或同步异常可以直接交给调用方。紧接着的[事件总线支线](./event-bus-and-observer-patterns.md)把同样的调用规则用于一组监听器，`once` 还得处理分发中的重入。
 
-一旦原函数返回 Promise，这些策略就要重新定义：计时包装少算了异步时间，`once` 把拒绝也算作用掉的一次，`memoize` 缓存了可能拒绝的 Promise。Promise 怎样传递值和失败，见[Promise 和 async 函数怎样传递值和失败？](./promises-and-async-functions.md)。
+若原函数返回 Promise，包装器在调用结束时看到的是 Promise 对象，异步操作可能仍在进行。计时这时只测到了同步部分，`memoize` 存进去的也是一个可能拒绝的 Promise。下一段主线追踪 [Promise 怎样传递随后才到的结果](./promises-and-async-functions.md)。
 
 > [!info]- 来源
 > - rest 参数、函数闭包与 `length` 属性（“rest 参数收集实参”“柯里化与部分应用”）：[ECMAScript 2026 Function Objects](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ecmascript-function-objects)（§10.2）、[Function instances `length`](https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-function-instances-length)（§20.2.4.1）。
-> - 包装器转发接收者与实参（“包装通则”及各实现）：[ECMAScript 2026 Function.prototype.apply](https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-function.prototype.apply)；计时 API：[W3C High Resolution Time `performance.now()`](https://www.w3.org/TR/hr-time-3/#dom-performance-now)（Level 3，核对日期 2026-11-12）；TypeScript 显式 `this` 参数：[TypeScript Handbook: Declaring `this` in a Function](https://www.typescriptlang.org/docs/handbook/2/functions.html#declaring-this-in-a-function)。
+> - 包装器转发接收者与实参（“包装通则”及各实现）：[ECMAScript 2026 Reflect.apply](https://tc39.es/ecma262/2026/multipage/reflection.html#sec-reflect.apply)、[OrdinaryCallBindThis](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinarycallbindthis)。计时 API：[W3C High Resolution Time `performance.now()`](https://www.w3.org/TR/hr-time-3/#dom-performance-now)（Level 3，核对日期 2026-11-12）。TypeScript 显式 `this` 参数：[TypeScript Handbook: Declaring `this` in a Function](https://www.typescriptlang.org/docs/handbook/2/functions.html#declaring-this-in-a-function)。
 > - 缓存键的存在检查与序列化（“memoize”）：[ECMAScript 2026 Map.prototype.has](https://tc39.es/ecma262/2026/multipage/keyed-collections.html#sec-map.prototype.has)（§24.1.3.9）、[JSON.stringify](https://tc39.es/ecma262/2026/multipage/structured-data.html#sec-json.stringify)（§25.5.4）。
 > - 原始练习的题目契约与作者解法（rest 参数、组合、`once`、记忆化）：存档 [Return Length of Arguments Passed](../../archive/front-end/0-1_Learning_Notes/Typescript/leetcode30days/FunctionTransformations/2703.%20Return%20Length%20of%20Arguments%20Passed.md)、[Function Composition](../../archive/front-end/0-1_Learning_Notes/Typescript/leetcode30days/FunctionTransformations/2629.%20Function%20Composition.md)、[Allow One Function Call](../../archive/front-end/0-1_Learning_Notes/Typescript/leetcode30days/FunctionTransformations/2666.%20Allow%20One%20Function%20Call.md)、[Memoize](../../archive/front-end/0-1_Learning_Notes/Typescript/leetcode30days/FunctionTransformations/2623.%20Memoize.md)。
 > - 计时器延迟只是安排任务、Node.js 的延迟钳制（“cancel 和 flush 只管还没执行的调用”末段）：[WHATWG HTML Timers](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timers)（Living Standard，核对日期 2026-11-12）、[Node.js Timers: `setTimeout`](https://nodejs.org/api/timers.html#settimeoutcallback-delay-args)（官方文档 26.13.1；略短等待为 Node.js 26.13.0 实测）。请求取消只停客户端：[WHATWG DOM Aborting ongoing activities](https://dom.spec.whatwg.org/#aborting-ongoing-activities)、[Fetch Standard: Aborting a fetch](https://fetch.spec.whatwg.org/#abort-fetch)、[MDN AbortController.abort()](https://developer.mozilla.org/en-US/docs/Web/API/AbortController/abort)。

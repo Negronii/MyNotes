@@ -1,10 +1,10 @@
 # 服务端数据怎样缓存、刷新和乐观更新，迟到的响应又归谁？
 
-报表的行数据归服务端所有，浏览器里只有它的副本。副本会过期，会被乱序到达的响应改写，用户的修改还要在服务器确认之前就显示出来。本章回答四个问题：客户端怎样标识每一份副本；一个迟到的异步结果凭什么决定自己该落在哪里；什么时候重新读取；乐观更新怎样在失败和并发读取下仍然正确。读者手上已有上一章的结论：路由给出已提交的 `sort`，见[路由与 loader](routing-and-loaders.md)。
+从 oldest 按 Back 回到 recent 时，路由能恢复读取条件。如果 recent 的行刚读过，页面能否立即用上它们？当 oldest 的响应这时才到，又该写到哪里？本章让路由继续交付已提交的 `sort`，把浏览器里的报表行副本交给查询缓存。读路径走通后，再看怎样在服务端确认之前显示一次行内修改。[路由与 loader](routing-and-loaders.md)
 
 ## 案例：同一份报表、两个排序、两个账户
 
-沿用主线一的报表页 `/reports/42?sort=recent#summary`，报表 42 的两行 May、April 的行 ID 分别是 `r-104`、`r-103`。本章新增三点：当前账户 `acct-a`；行数据由查询缓存而不是 loader 读取；每行有“标为已审阅”按钮，把该行的 `reviewed` 写成 `true`。
+打开账户 `acct-a` 下的 `/reports/42?sort=recent#summary`。首屏附带 May（`r-104`）、April（`r-103`）两行和它们所属的账户、报表、排序。查询缓存接过这份结果，负责后续读取和刷新。每行多了一个“标为已审阅”按钮，用来把 `reviewed` 从 `false` 改为 `true`。
 
 用户依次做这些事：先看 recent（May、April），切到 oldest（April、May），在 oldest 下把 April 标为已审阅，最后切换到账户 `acct-b`。我们要保证三件事：每个排序显示自己那份服务端结果；April 的已审阅状态在保存期间立即可见、失败后撤去、成功后与服务器一致；`acct-a` 的行永远不会出现在 `acct-b` 下。
 
@@ -16,68 +16,63 @@
 
 ## 查询键就是结果的身份
 
-查询缓存把一次读取描述成两样东西：`queryFn` (查询函数)负责取数，`queryKey` (查询键)标识这次取数的**结果**。规则只有一条：凡是会改变 `queryFn` 返回值的输入，都要进键。本例的行数据取决于账户、报表和排序：
+若缓存只用报表号 `42` 作键，oldest 的行会覆盖 recent，两个账户也会共用一格。把决定结果的参数都列进 query key (查询键)，每种读取条件就有自己的格。查询函数 `queryFn` 用这一组参数去取数。本例的键是：
 
 ~~~ts
 ["reports", "acct-a", "42", "rows", "recent"]
 ~~~
 
-键按段组成一棵树。完整键选中一格结果，前缀选中一棵子树，失效和移除都按前缀批量操作：
+图中从左到右沿账户、报表、数据类型、排序走到具体结果。完整键读写一格。对单张报表标记数据失效时，选到 `"rows"` 为止的前缀，可以覆盖其全部排序。退出账户时用更短的账户前缀移除整组缓存。图展示的是 A 的两个排序都已有结果后、B 尚未读取的时刻。
 
 ![报表行查询键按账户、报表、rows、排序分层；报表前缀用于失效全部排序，账户前缀用于整体移除，acct-b 下没有缓存](resources/react-query-key-tree.svg)
 
-若再加筛选、搜索词或页码，它们也要进键，各占一段。fragment `#summary` 不随请求发送、不改变结果，所以不进键；只有应用明确把某个片段转成请求参数时，转换后的值才属于查询输入。
+若再加筛选、搜索词或页码，将它们放进键的各段或同一个参数对象。默认的 `#summary` 只负责浏览器定位。如果应用主动把某个片段转换为读取条件，才把转换后的值放进键。
 
 | 阶段 | 当前键 | 列表与提示 |
 |---|---|---|
 | 初始路由 | `…/rows/recent` | 路由随页面交付的 May、April 作为这个键的初始数据，直接显示 |
-| 点“最早优先” | 路由提交 `sort=oldest`，键变为 `…/rows/oldest` | 若该键无缓存：把同账户、同一完整行集合的路由行在本地排成 April、May，标明“正在等待服务端确认”，行内操作禁用 |
-| oldest 响应到达 | 只写 `…/rows/oldest` | 列表换成该键的服务端数据；较早的 recent 请求此后才完成，也只写进 recent 的键 |
+| 点“最早优先” | 路由提交 `sort=oldest`，键变为 `…/rows/oldest` | 该键无缓存时，将同账户、同报表的完整首屏行排成 April、May，标明尚待确认，禁用行内操作 |
+| oldest 响应到达 | 只写 `…/rows/oldest` | 列表显示这份结果。若 recent 原先还在后台刷新，其响应只能写 recent 键 |
 | 切换到 `acct-b` | `["reports", "acct-b", "42", "rows", sort]` | 没有 B 的缓存或路由行时，显示等待或空状态；绝不把 A 的行当成 B 的结果 |
 
-第二行的本地重排有严格前提：行的成员完全相同，只是顺序不同。只要账户、筛选、搜索词或页码改变了集合，旧集合重排后就不能冒充当前结果，切换期间只能显示当前键的缓存或等待状态。
+第二行的本地重排只适用于同一账户下同一报表、成员完全相同的一组行。换报表或改变筛选、搜索、页码时，旧集合即使重新排序也无法补出缺少的行，页面要等当前键的结果。
 
 ## 异步结果按身份归属
 
-上表最后两行用到了一条贯穿整个前端的规则。它值得单独说清，因为几乎每一层都会重新遇到它。
+先发 recent，再发 oldest。如果回调都只负责“把响应设为当前列表”，先返回的 oldest 会被后返回的 recent 覆盖。解决办法是在发起时保留请求所属的账户、筛选等输入，收到结果时用那组值选择落点。身份可以保存在闭包、查询键、提交参数或 Redux action 的 `meta`（元数据）里。
 
-**问题。** 一个异步操作在 t₀ 发起、在 t₁ 返回。到 t₁ 时，界面可能已经换了排序、换了账户、关掉了抽屉、发起了更新的请求。响应本身不知道这些。如果代码在 t₁ 时“把结果写进当前界面”，那么只要两次请求的返回顺序和发起顺序不同，旧结果就会覆盖新界面。网络、缓存、服务器负载都不保证顺序，所以这不是边角情况。
+- **存哪一份结果。** 有多个缓存格时，仍可采用的响应写进自己的格，当前视图只订阅当前键。只有一个预览或表单槽时，响应要匹配那里当前等待的身份才可写入。
+- **同一份结果的哪一轮。** 从 recent 切到 oldest 又回 recent，查询键可以相同，两次读取却是不同的尝试。若自己的实现允许它们同时在途，需用请求编号判断当前等哪一轮。服务端数据能否替换已知结果，还要看读写契约或服务端提供的版本。请求先后本身说明的是客户端在等什么。
+- **写入成功后的两个去向。** 回执即使已不属于当前表单，仍要用提交时的身份处理原资源的缓存，例如核对并更新仍可用的副本，或让它下次读取时重新验证。是否更新当前表单，要另查编辑会话和提交身份。
 
-**原理。** 每个异步结果都要带着它所属的身份回来，并只落到这个身份对应的位置：
+取消负责尽早停止工作。采用结果前照样要做归属判断，服务端已经发生的写入则由服务端协议处理。[取消与超时停得住什么？](../javascript/cancellation-timeouts-and-concurrency.md)
 
-1. **身份在发起时铸造，随结果一起回来。** 它存在闭包、请求变量或 action 的 `meta` 里；结果到达时不要回头读“现在的”props 或 state 来推断它属于谁。
-2. **身份覆盖所有会改变结果的输入，以及结果所属的作用域。** 排序、筛选、页码是输入；账户、编辑会话是作用域。少一项，两份不同的结果就会共用一个身份。
-3. **到达时与唯一的当前所有者比较。** “最后到达的赢”和“最后发起的赢”都不是判断依据，判断依据只有“这份结果的身份是否仍是当前身份”。
-4. **落点有两种。** 按身份分格存储时，每份结果都写进自己的格，旧结果不浪费，只是不显示（查询缓存）；只有一个槽位时，身份不匹配的结果直接丢弃（Effect、Redux 预览、编辑抽屉）。
-5. **认领与取消是两件事。** 取消尽量省掉客户端工作，但不保证结果不回来，也不撤销服务端已发生的事（见[取消与超时停得住什么](../javascript/cancellation-timeouts-and-concurrency.md)）；按身份认领才保证界面正确。两者通常一起用。
-6. **写入的回执不能丢弃。** 读取结果过期了可以扔掉；写入的回执说明服务器状态已经改变，必须按发起时捕获的身份更新对应的缓存，只有“要不要改当前界面”才看它是否仍属于当前会话。
-
-用案例里先 recent、后 oldest 的两次读取走一遍第 3、4 条：
+下图让两份读取都完成。在第 ④ 步，查询缓存仍可保留 recent 的结果，单槽界面则只认 oldest。这与下文使用 `signal`、可能提前取消 recent 的代码是同一原则下的两个时序。
 
 ![同一组发起与到达次序下，查询缓存把迟到的 recent 结果写进自己的格但不显示，单槽状态把它与当前所有者比较后丢弃](resources/async-result-landing.svg)
 
 下表是本书各处的实例。它们的身份长得不一样，机制相同：
 
-| 场景 | 身份是什么 | 当前所有者在哪里 | 不匹配时 | 详见 |
+| 场景 | 发起时记住什么 | 返回时在哪里核对 | 过期或不匹配时 | 详见 |
 |---|---|---|---|---|
-| Effect 里手写请求 | 每次 Effect setup 一份：cleanup 置位的 `ignore` 标志或请求序号 | 最近一次 setup 的闭包 | 丢弃 | [React 更新模型](react-update-model.md) |
+| Effect 里手写请求 | 发起时捕获的请求编号和排序 | cleanup 检查本轮回调是否有效，render 检查结果能否确认当前选择 | 清理后丢弃。清理前写入的旧结果也无法确认新选择 | [React 更新模型](react-update-model.md) |
 | 页面处理器里的请求 | 递增的请求序号，配合中止 | 组件持有的最新序号 | 丢弃，并中止旧请求 | [失败该由哪一层处理](../javascript/error-handling-across-layers.md) |
 | 防抖搜索、请求 Hook | 请求代次（generation），每次输入或参数变化加 1 | ref 里的最新代次 | 丢弃 | [包装函数](../javascript/wrapping-functions.md)；ahooks 实例见本章末 |
 | 路由导航 | 每次导航本身 | 路由器的当前导航 | 丢弃，并 abort `request.signal` | [路由与 loader](routing-and-loaders.md) |
 | 查询缓存 | query key：输入本身就是身份 | 每个键一格 | 写进自己的格，不显示 | 本章 |
-| mutation 回执 | 提交时的 variables（账户、排序、行 ID） | 变量所指的那个键 | 仍更新那个键；不改其他键 | 本章 |
+| mutation 回执 | 提交时的 variables（账户、报表、排序、行 ID） | 提交时指向的键和行 | 更新原键里仍存在的副本，按报表前缀标记失效 | 本章 |
 | Redux 异步请求 | `createAsyncThunk` 的 `meta.requestId` | state 里的 `currentRequestId` | 丢弃 | [Redux 与异步工作流](redux-state-and-async-workflows.md) |
 | 编辑抽屉的打开 | open intent：`sessionId + accountId + reportId` | 当前打开意图 | 只写自己的详情缓存，不初始化抽屉 | [编辑会话与条件写入](editing-sessions-and-conditional-writes.md) |
 | 字段异步校验 | validation ticket：`sessionId + clientId + generation + snapshot` | 每个字段的最新 ticket | 返回 stale，不改字段错误 | 同上 |
 | 保存尝试 | `sessionId + submitId` | 当前会话的 attempt owner | 只更新缓存，不改当前表单 | 同上 |
 
-最常见的两种错误都来自违反第 1 条：一是在响应到达时读当前 props 决定写到哪里，二是用数组下标或“当前第几行”当身份。另一种错误是用值相等代替身份：两份结果碰巧相等，并不说明它们来自同一次请求或同一次写入。
+用响应到达时的 props 推断它属于谁，可能把 `oldest` 的行写到刚切回的 `recent`。同理，数组下标在换序后可能指向另一行。即使两份结果内容相等，还是要按发起时的键和请求身份判断归属。
 
 ## 首屏数据、占位与新鲜度
 
 若必须拿到最新数据才能展示，可以等本次读取完成。这里路由刚交付了 recent，挂载时再发同一请求并不总有必要。可以先展示这份已知归属的数据，再按新鲜期决定是否刷新。
 
-**`initialData` (初始数据)** 把路由交付的行写进对应键的缓存，只用于 `initialAccountId`、`initialSort` 对应的那个键，其他排序和账户不使用它。缓存需要知道这批数据是什么时候生成的：若路由给出了生成时间，就以毫秒时间戳传给 `initialDataUpdatedAt`，否则客户端会把初始化的时刻当作数据时间，从而高估它的新鲜度。
+**`initialData` (初始数据)** 可以把首屏随路由交付的行写进空缓存。账户、报表和排序都要与当前键相符。若路由知道这批数据的时间，给 `initialDataUpdatedAt` 传毫秒时间戳。否则缓存会从客户端初始化时刻起算新鲜期，可能把较早的数据多留一会儿。
 
 **`placeholderData` (占位数据)** 不写入缓存，查询结果带 `isPlaceholderData` 标记。它常用来在切换键时暂留上一个键的行。用之前先确认上一个键的账户就是当前账户，在界面上标明这些行尚未得到新条件的确认，并禁止在占位行上操作；绝不能拿其他账户的数据作占位。本例主线不用它，而是在成员完全相同的同账户行上做本地重排。
 
@@ -85,16 +80,16 @@
 
 ## 用 status 和 data 一起决定显示
 
-查询结果有两个独立的维度。`status` 描述数据：`pending`（还没有任何数据）、`success`、`error`；`fetchStatus` 描述 `queryFn` 是否正在运行：`fetching`、`paused`（等网络）、`idle`。只看 `status` 判断不了有没有可显示的数据：后台刷新失败时 `status` 是 `error`，同一个键却仍保留上次成功的 `data`。
+先看 `data` 是否有可显示的结果。空数组表示读到了零行，`undefined` 表示还无数据。`status` 区分等待首次结果、成功和失败，`fetchStatus` 区分正在读取、暂停待网和空闲。后台刷新失败时，同一个键可能同时有 `status: "error"` 和上次成功的 `data`，可以保留行并说明刷新失败。
 
-本例用普通 `useQuery`，没有开 `throwOnError`，失败留在返回值里。改成抛错或 Suspense 查询后，失败走错误边界，见 [React 错误边界](react-error-boundaries.md)。
+本例用普通 `useQuery` 从返回值画错误提示。若要把无数据时的失败交给区域错误边界，可以接上 `throwOnError` 或使用 `useSuspenseQuery`。已有数据时，是否保留旧画面要看查询的错误策略。[查询错误怎样交给边界](react-error-boundaries.md#查询错误怎样交给边界（TanStack%20Query%20v5%20实例）)
 
 | 查询状态 | 判断 | 显示 |
 |---|---|---|
-| 新键尚无缓存 | `status: pending`，通常 `fetching`；断网时 `paused` | 有同账户的路由行就本地重排并标明未确认，否则显示等待；禁止行操作 |
+| 新键尚无缓存 | `status: pending`，通常 `fetching`；断网时 `paused` | 能用同账户、同报表的完整路由行时先排好并提示未确认。等待或断网暂停时禁用行操作 |
 | 已有缓存，后台刷新中 | `success` + `fetching` | 保留行，加轻量的“正在更新”提示 |
 | 成功但没有行 | `success`，`data` 为 `[]` | “此报表没有匹配的行”；这是空结果，不是错误 |
-| 首次读取失败 | `error`，`data` 为空 | 有同账户路由行就显示它并说明“确认失败”；否则显示错误；都给重试 |
+| 首次读取失败 | `error`，`data` 为 `undefined` | 有可用的路由行时保留并说明“确认失败”。提供重新读取的入口 |
 | 后台刷新失败 | `error`，`data` 仍在 | 保留上次成功的行，说明“刷新失败” |
 | 旧键的请求在切换后完成 | 结果属于旧键 | 旧结果留在自己的格里，不显示在当前键下 |
 
@@ -102,17 +97,17 @@
 
 等服务器确认后再显示“已审阅”，适合必须先知道服务端裁决的操作。这里想让 April 的标记立即变化，可以先改查询缓存并在失败时恢复快照。但如果保存期间读到了 May 的新标题，整表回滚也会抹掉这个新结果。
 
-假设 `acct-a/oldest` 已显示服务端确认的行，用户点 April 行的“标为已审阅”。点击事件把 `{ accountId: "acct-a", sort: "oldest", id: "r-103", reviewed: true }` 交给 mutation (服务端变更)。保存期间，TanStack Query 暴露这份待处理的 variables；组件按账户、排序和行 ID 找到 April，把它的 `reviewed` 暂时显示为 `true`。查询缓存里仍是上次服务端确认的行。这种只在界面层叠加待处理值、不改缓存的做法，下文称为 overlay (界面覆盖层)。
+假设 `acct-a` 的报表 42 已经显示 oldest 的结果，用户点 April 的“标为已审阅”。这次 mutation (服务端变更) 的提交参数是 `{ accountId: "acct-a", reportId: "42", sort: "oldest", id: "r-103", reviewed: true }`。保存期间，组件把这份待处理的 variables (提交变量) 与当前账户、报表、排序和行 ID 对上，只在显示时把 April 的 `reviewed` 改成 `true`。查询缓存仍保存已确认的行。
 
 ![保存期间查询缓存与待处理 mutation 变量合成界面的状态图](resources/react-server-state-overlay.svg)
 
-上图是失败分支里的一个时刻。保存仍在等待时，已过期的列表在标签页重新可见时重取，缓存拿到 May 的新标题。界面可以同时显示它和 April 的待处理值。接下来保存失败，`onSettled` 发起的校准重取也失败。
+这层待处理的显示称为 overlay (界面覆盖层)。图里的两份输入都属于报表 42，对应的读取已因标签页重新可见而更新。缓存中的 April 仍是 `false`，May 已经有了新标题。叠上 April 的待处理变量，两个变化就能一起显示。接下来假设保存失败，保存结算回调 `onSettled` 发起的校准重取也失败。
 
 | 时点 | `acct-a/oldest` 的缓存；匹配的待处理变量 | 界面 |
 |---|---|---|
-| 焦点重取到达，保存仍在等待 | April `reviewed=false`，May 是新标题；变量为 April `reviewed=true` | April 显示 `true`；May 显示新标题 |
+| 标签页重新可见后取到结果，保存仍在等待 | April `reviewed=false`，May 是新标题；变量为 April `reviewed=true` | April 显示 `true`；May 显示新标题 |
 | 保存失败，`onSettled` 重取中 | 缓存不变；mutation 仍算 pending | 同上 |
-| `onSettled` 重取结束（也失败） | 缓存保留焦点重取的结果；变量解除 | overlay 消失，April 回到 `false`；May 新标题仍在 |
+| `onSettled` 重取结束（也失败） | 缓存保留上次重取结果，提交变量退出 pending | overlay 消失，April 回到 `false`，May 新标题仍在 |
 
 成功分支更简单：`onSuccess` 用这次提交的 variables（而不是可能已切换的组件 props）找到原来的键，把服务器返回的 April 行写进去；`onSettled` 让该报表的整个行前缀失效。联网且查询活跃时，匹配的活跃查询立即重取；非活跃的排序只标为失效，等下次使用时再读。`onSettled` 返回的 Promise 完成前，mutation 仍处于 pending，所以 overlay 会一直盖到校准读取结束，不会在“保存成功、校准未到”的间隙闪回旧值。
 
@@ -136,7 +131,7 @@ onError: (_error, _change, snapshot, context) => {
 },
 ~~~
 
-它只在“保存期间没有任何其他写入碰这个键”时可靠。`cancelQueries` 只取消调用那一刻已在途的读取，不是锁；新鲜期过后的焦点重取、轮询或手动 `refetch` 仍会在保存期间写缓存。下图是一次踩中这一点的本地回放：
+整表回滚要求保存期间没有其他写入碰这个键。`cancelQueries` 只取消调用那一刻在途的读取。图中从写入乐观缓存后推进 31 秒，已超过 30 秒新鲜期，标签页重新可见又触发一次读取。这个新请求能写入缓存，所以随后回滚会把 May 的新标题擦掉。
 
 ~~~mermaid
 %%{init: {"sequence": {"mirrorActors": false, "actorMargin": 40, "width": 130}}}%%
@@ -151,7 +146,7 @@ sequenceDiagram
     M->>C: 写入 April reviewed=true<br/>（乐观值）
     M->>S: 发出保存请求
     Note over UI,S: 时钟推进 31 秒，超过 30 秒的 staleTime；标签页重新可见
-    C->>S: 焦点重取
+    C->>S: 标签页重新可见触发重取
     S-->>C: April false，May 新标题
     Note over C: 乐观的 true 被盖掉
     S-->>M: 保存失败
@@ -167,39 +162,43 @@ sequenceDiagram
 
 单个按钮可以靠自身的 pending 状态防止重复点击，但这里还会从其他报表行或快捷键触发保存。新的组件实例也未必知道上一笔尚未结束。为简化本例的成功与校准顺序，共享门闩让所有入口看到同一笔正在运行的保存。代价是不同报表行也要串行等待。
 
-本例用同一个 mutation key 加共享的 QueryClient 实现一道全局门闩：`useIsMutating({ mutationKey })` 禁用所有行的按钮；`submit` 在启动前再用 `client.isMutating({ mutationKey })` 检查一次，挡住绕过按钮的调用入口（例如键盘快捷键或测试代码）；封装的 Hook 只暴露 `submit` 和状态，不暴露可以绕过门闩的原始 `mutate`。
+本例在同一个 QueryClient 内共享 mutation key。`useIsMutating({ mutationKey })` 控制所有行按钮的可用状态。`submit` 启动前再读 `client.isMutating({ mutationKey })`，这样快捷键也要经过相同检查。调用方统一用 `submit` 进入写入。
 
-若产品允许多行并发提交，`useMutationState` 会返回多份 pending variables。这时必须按账户、排序、行 ID 过滤，同一行有多份时，按 `submittedAt` 或明确的冲突策略决定显示哪一份。本例刻意不开放这种并发。
+若允许多行并发提交，`useMutationState` 会返回多份 pending variables。先按账户、报表、排序和行 ID 过滤。同一行有多份时，还要定一条冲突规则，例如按 `submittedAt` 显示最近提交的待处理值。
 
 ## 保存成功之后，读取仍可能更旧
 
 上面的成功路径假设：保存之后发起的校准读取能看到刚才的写入。这叫 read-your-writes (读己之写)，它是服务端读取契约的一部分，客户端无法自行保证；它能保证什么、版本门槛怎样设，见[版本号和 read-your-writes 能保证什么？](../../engineering-foundations/data/caching-and-staleness.md#版本号和%20read-your-writes%20能保证什么？)。若这次读取落到落后的副本上，它会把刚确认的新行换回旧值，而且客户端看到的只是“一次正常的成功读取”。
 
-修复只能在契约层：让校准读取到达权威数据源，或让服务端返回修订号，客户端拒绝低于已确认修订的结果。延长 overlay 不能修复读取契约。写入后怎样按版本核对缓存，下一章用 ETag 给出完整做法。
+要么让校准读取到达能看到刚才写入的来源，要么由服务端提供可比较大小的修订号，客户端据此拒绝旧副本。编辑章使用的 ETag 只能判断两个表示是否具有相同标签。遇到另一个标签时，编辑器会重新核实当前表示。[成功回执后先核对缓存](editing-sessions-and-conditional-writes.md#成功回执后先核对缓存)
 
 ## 取消停在哪一层
 
 取消分三层，每层只停得住自己那一段：
 
-1. **查询状态。** `queryFn` 若读取了 TanStack Query 提供的 `signal`，查询过时或不再被观察时会被取消，查询状态回退。若根本不读 `signal`，切换键后请求通常照常完成，并写进它自己的旧键。
+1. **查询状态。** `queryFn` 读取了 TanStack Query 提供的 `signal` 时，最后一个观察者离开可能触发取消，查询状态回退。若没有读取 `signal`，切键后在途读取通常会完成，并写回旧键。这里讨论的是在途请求的生命周期。
 2. **传输。** 网络适配器要把 `signal` 继续传给 `fetch`，浏览器才会中止底层请求。适配器忽略它时，请求仍会完成，但已取消的查询不会接收结果。
 3. **服务端。** 无论前两层做了什么，请求一旦到达服务器，服务器都可能继续执行。客户端取消读取只是节省工作，不是授权或写入回滚。
 
 这三层的通用语义见[取消与超时停得住什么](../javascript/cancellation-timeouts-and-concurrency.md)。
+
+下方代码把 `signal` 传给网络层。切走 recent 时如果已无人观察它，查询可以被取消。归属图画的是原读取仍能完成的情形，例如请求没有使用 `signal`，并非每次切键都一定回填旧缓存。
 
 ## 缓存生命周期与账户隔离
 
 查询缓存和页面上任何“已确认”的数据，都只是服务端状态的副本，不是授权来源：每次读写仍由服务端按当前主体逐次授权，见[服务怎样逐次确认这个主体能对这份资源做这个动作？](../../engineering-foundations/services/per-request-authorization.md)。客户端这一侧的账户隔离要分三处做：
 
 - **键。** 账户进键，组件读到的缓存自然按账户隔开。
-- **组件身份。** 路由组件以 `accountId` 作 React key，切换账户时整个页面重建，组件本地 state 和 overlay 不会带到新账户。
+- **组件身份。** 示例以账户和报表共同作为 React key。切换其中任一项时重建列表组件，清除旧视图的本地状态。
 - **生命周期。** 退出登录或权限范围变化时，若旧账户的数据不该留在客户端，要按账户前缀显式移除缓存（`removeQueries`），而不只是失效。
 
 同一份行若另有详情键，也要按账户更新或失效，不能只修当前列表。任何账户对不上的备用显示，都不应临时展示旧账户的行。
 
 ## 实例：TanStack Query v5 的报表行组件
 
-下面的组件只接收路由解析出的 `accountId`、`reportId`、已提交的 `sort`、与之匹配的初始行和排序回调；`pushState`、`popstate` 由路由负责（见[路由与 loader](routing-and-loaders.md)），`QueryClient` 由祖先的 `<QueryClientProvider>` 提供。`fetchRows` 与 `saveReviewed` 是应用的网络适配器：它们检查 HTTP 状态，把 JSON 当作 `unknown` 做运行时校验（见 [TypeScript 能保证什么](../javascript/typescript-guarantees-and-runtime-validation.md)），并确认保存回执的 `saved.id` 等于提交的 `id`，不匹配按错误处理，不能交给 `onSuccess` 改另一行。账户由已授权的请求资源范围绑定。
+下面的组件从路由接收已提交的 `accountId`、`reportId`、`sort` 和排序回调。首屏行另带它实际所属的账户、报表、排序和时间。三个条件都相符才写入初始缓存，仅排序不同时才可在这组完整行上本地重排。`QueryClient` 由祖先的 `<QueryClientProvider>` 提供。
+
+`fetchRows` 和 `saveReviewed` 代表应用的网络函数。它们按参数请求指定报表，由服务端逐次授权，再检查 HTTP 状态和 JSON 结构。保存回执还需验证 `saved.id` 与提交 ID 相同，才交给 `onSuccess` 更新行。[TypeScript 能保证什么，外部数据又该怎样验证？](../javascript/typescript-guarantees-and-runtime-validation.md)
 
 > [!example]- 报表行查询与 overlay 乐观更新（TanStack Query v5）
 >
@@ -249,14 +248,15 @@ sequenceDiagram
 >   reportId: string;             // 路由参数
 >   sort: SortOrder;              // 已提交的排序
 >   onSortChange: (sort: SortOrder) => void;
->   initialAccountId: string;     // 路由行所属的账户与排序
+>   initialAccountId: string;     // 初始行所属的账户、报表与排序
+>   initialReportId: string;
 >   initialSort: SortOrder;
 >   initialRows: Row[];
 >   initialRowsUpdatedAt: number | undefined;
 > };
 >
-> function useRows(p: ReportRowsProps) {
->   const routeRowsMatchKey = p.accountId === p.initialAccountId && p.sort === p.initialSort;
+> function useRows(p: ReportRowsProps, hasMatchingInitialRows: boolean) {
+>   const routeRowsMatchKey = hasMatchingInitialRows && p.sort === p.initialSort;
 >   return useQuery({
 >     queryKey: rowKeys.list(p.accountId, p.reportId, p.sort),
 >     queryFn: ({ signal }) => fetchRows(p.accountId, p.reportId, p.sort, signal),
@@ -292,23 +292,22 @@ sequenceDiagram
 > }
 >
 > export function ReportRowsRoute(props: ReportRowsProps) {
->   // 换账户就换组件身份，本地 state 与 overlay 不跨账户。
->   return <ReportRows key={props.accountId} {...props} />;
+>   const scopeKey = JSON.stringify([props.accountId, props.reportId]);
+>   return <ReportRows key={scopeKey} {...props} />;
 > }
 >
 > function ReportRows(props: ReportRowsProps) {
->   const { accountId, reportId, sort, onSortChange, initialAccountId, initialRows } = props;
->   const query = useRows(props);
+>   const { accountId, reportId, sort, onSortChange, initialAccountId, initialReportId, initialRows } = props;
+>   const hasMatchingInitialRows = accountId === initialAccountId && reportId === initialReportId;
+>   const query = useRows(props, hasMatchingInitialRows);
 >   const update = useMarkReviewed();
 >   const saving = useIsMutating({ mutationKey: rowKeys.markReviewed() }) > 0;
->   const hasRouteRowsForAccount = accountId === initialAccountId;
->   const confirmedRows =
->     query.data ?? (hasRouteRowsForAccount ? sortRows(initialRows, sort) : []);
+>   const baseRows = query.data ?? (hasMatchingInitialRows ? sortRows(initialRows, sort) : []);
 >   const pending = useMutationState<MarkReviewed>({
 >     filters: { mutationKey: rowKeys.markReviewed(), status: "pending" },
 >     select: m => m.state.variables as MarkReviewed
 >   });
->   const visibleRows = confirmedRows.map(row => {
+>   const visibleRows = baseRows.map(row => {
 >     const change = pending.find(c =>
 >       c.accountId === accountId && c.reportId === reportId &&
 >       c.sort === sort && c.id === row.id);
@@ -319,13 +318,15 @@ sequenceDiagram
 >     <section>
 >       <div role="group" aria-label="行排序">
 >         <button type="button" aria-pressed={sort === "recent"}
->           onClick={() => onSortChange("recent")}>Most recent</button>
+>           onClick={() => onSortChange("recent")}>最近优先</button>
 >         <button type="button" aria-pressed={sort === "oldest"}
->           onClick={() => onSortChange("oldest")}>Oldest first</button>
+>           onClick={() => onSortChange("oldest")}>最早优先</button>
 >       </div>
 >       {query.isPending && (
 >         <p role="status">
->           {hasRouteRowsForAccount ? "正在等待服务端确认当前排序…" : "正在读取当前账户的报表…"}
+>           {query.fetchStatus === "paused" ? "等待网络连接…"
+>             : hasMatchingInitialRows ? "正在等待服务端确认当前排序…"
+>             : "正在读取当前报表…"}
 >         </p>
 >       )}
 >       {query.isFetching && !query.isPending && <p role="status">正在更新…</p>}
@@ -333,9 +334,9 @@ sequenceDiagram
 >         <div>
 >           <p role="alert">
 >             {query.data === undefined
->               ? hasRouteRowsForAccount
->                 ? "确认失败；仍显示同账户的路由行。"
->                 : "读取失败；尚无当前账户的数据。"
+>               ? hasMatchingInitialRows
+>                 ? "确认失败，仍显示这张报表的首屏行。"
+>                 : "当前报表读取失败。"
 >               : "刷新失败；仍显示上次成功的结果。"}
 >           </p>
 >           <button type="button" onClick={() => query.refetch()}>重试读取</button>
@@ -343,6 +344,7 @@ sequenceDiagram
 >       )}
 >       {update.isError && <p role="alert">保存失败；已撤去待处理显示，可再次提交。</p>}
 >       {update.isPending && <p role="status">正在保存…</p>}
+>       {query.data?.length === 0 && <p>此报表没有匹配的行。</p>}
 >       <ol aria-busy={query.isFetching}>
 >         {visibleRows.map(row => (
 >           <li key={row.id}>
@@ -391,9 +393,9 @@ sequenceDiagram
 
 ### usePagination：current 来自最近一次调用
 
-用 `useRequest` 读取分页数据时，应用要自行维护页码、总数，并在切换排序时决定是否回第一页。以这张 45 行的报表为例，从 recent 的第 3 页切到 oldest，若沿用页码，用户会直接落到新排序最后 5 行。`usePagination` 可以把依赖变化和页码重置接起来。若页码属于 URL，仍由应用决定怎样同步。
+为说明分页，单独把报表 42 的合成行数扩为 45，每页 20。用普通 `useRequest` 时，应用要自己记录页码和总数。从 recent 的第 3 页换到 oldest，若保留页码，就只能看到新排序末尾的 5 行。`usePagination` 可以在排序依赖变化时重新从第 1 页读。
 
-`usePagination` 的服务函数接收 `{ current, pageSize }`，返回解析为 `{ total, list }` 的 Promise；`refreshDeps` 变化时页码重置为 1 并重新请求。下表假设报表 42 的行数增长到 45 行，每页 20 行（合成数据）：
+`usePagination` 的服务函数接收 `{ current, pageSize }`，返回解析为 `{ total, list }` 的 Promise。前两页各返回 20 行，第 3 页剩 `45 - 2 × 20 = 5` 行。下表里页码由 Hook 控制。
 
 | 操作 | 服务收到的参数 | 返回行数 | `current` 与总数 |
 |---|---|---:|---|
@@ -417,13 +419,13 @@ const lastPage = !data || pagination.current * pagination.pageSize >= data.total
 
 按页号跳转时继续用分页控件。若读者要顺着列表往下看，就要累积已经拿到的行，并记住下一段从哪里读。`useInfiniteScroll` 把已累计的数据交给服务函数，由它用 cursor (游标，下一段的读取起点)取下一段，再由 Hook 追加新行。游标属于生成它的查询条件，把 recent 的游标交给 oldest 可能被服务端拒绝。
 
-本例让父组件以已提交的 `sort` 作子组件的 React key，切换排序时挂载一个空的新 Hook 实例，旧排序的累计数据和游标随旧组件一起丢弃；代价是切换时旧行暂时消失。若产品必须保留旧行，就要同时记录这些行属于哪个排序，并在新首页成功前禁止用旧游标续页。
+本例固定在同一账户，用报表 ID 和已提交的 `sort` 给子组件定身份。切排序或报表时，新的 Hook 从空列表和空游标开始，旧行会暂时消失。若产品要保留旧行，就要记下它们来自哪个条件，等新首页成功后再允许继续加载。
 
 ~~~tsx
 type RowPage = { list: Row[]; nextCursor: string | null };
 
 function SortedRowFeed({ reportId, sort }: { reportId: string; sort: SortOrder }) {
-  return <RowFeed key={sort} reportId={reportId} sort={sort} />;
+  return <RowFeed key={JSON.stringify([reportId, sort])} reportId={reportId} sort={sort} />;
 }
 
 function RowFeed({ reportId, sort }: { reportId: string; sort: SortOrder }) {
@@ -437,7 +439,7 @@ function RowFeed({ reportId, sort }: { reportId: string; sort: SortOrder }) {
 }
 ~~~
 
-下表假设 recent 和 oldest 各有两页（合成数据），展示首页失败和续页失败各该重试哪一段：
+续页示例回到 May、April 两行，每次只返回一行，便于看出两种排序的游标如何不同。这里分开走一次首页失败和一次续页失败。
 
 | 操作 | 服务输入 → 返回 | 累计 `data.list` | 界面与下一步 |
 |---|---|---|---|
@@ -450,9 +452,11 @@ function RowFeed({ reportId, sort }: { reportId: string; sort: SortOrder }) {
 
 改成滚动自动续页时，可另传滚动容器 `target` 与 `threshold`；首屏太短、没填满容器时，Hook 可能自动继续取下一页。若自动滚动和按钮同时存在，两者可能撞上同一个在途游标，应在服务边界合并相同的 `(sort, cursor)` 请求。v3.11.0 修复了空页导致连续自动请求的问题，但仍要处理空列表、错误和没有下一页这三种状态。
 
-## 本章交出了什么
+## 单个预览槽和有草稿的写入
 
-读路径到此完整：查询键给每份服务端副本一个身份，异步结果只落到自己身份对应的格或槽里；`status` 与 `data` 一起决定显示；乐观更新用 overlay 叠在缓存之上，失败无需回滚，成功后按 variables 写回原键并校准；取消只停得住它所在的那一层。还没回答的是写路径：用户在一个抽屉里编辑多个字段、保存要过异步校验、别人可能同时改了同一份报表时，客户端怎样不覆盖别人的修改，也不把迟到的回执写进新打开的表单。下一章[编辑会话与条件写入](editing-sessions-and-conditional-writes.md)接着回答。
+报表行继续由查询缓存按键管理。先看一条支线：如果用户勾选的多行只需一份当前预览，Redux 怎样在勾选变化时让旧预览作废？[Redux 怎样管理跨组件的客户端状态和异步请求？](redux-state-and-async-workflows.md)
+
+标为已审阅只改一个字段。用户在抽屉里修改多个字段时，还要保留自己的草稿，并防止覆盖另一位管理员先提交的版本。[编辑表单怎样在别人同时修改时安全保存？](editing-sessions-and-conditional-writes.md)
 
 > [!info]- 来源
 > TanStack Query 按官方 v5 Latest 文档核对于 2026-11-12；React 按 19.3 文档；ahooks 按 v3.11.0 源码与文档核对于 2026-11-12。

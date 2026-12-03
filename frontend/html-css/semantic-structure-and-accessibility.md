@@ -1,19 +1,17 @@
 # 页面结构怎样让所有人都能读懂和操作？
 
-同一份 HTML 有几类读者：用眼睛看的人、只用键盘的人、靠屏幕阅读器听页面的人，还有浏览器和搜索引擎。本章回答：HTML 要写出哪些结构，这些读者才都能找到内容、理解它，并按合理的顺序操作。
+用户打开 `/reports/42?sort=recent#summary`，想找到 April 的订单数，并在需要时切换排序。字号、颜色和对齐能帮助人扫视。只用键盘或屏幕阅读器时，还需要 HTML 提供标题、行列关系和可操作的控件，才能完成同一件事。
 
-本章沿用主线一的[报表页](../browser/from-url-to-interactive-page.md)：地址 `/reports/42?sort=recent#summary`，标题带 `id="summary"`，`#sort-controls` 里的两个排序按钮“最近优先”（`Most recent`）和“最早优先”（`Oldest first`）用 `aria-pressed` 标出当前排序，数据有 May（`r-104`）、April（`r-103`）两行。主线一关心它何时显示、点击何时生效；这里看同一份 HTML 表达了什么结构。
-
-页面界面沿用主线一的英文文字，正文用中文称呼它们。本章给两行补上“订单数”（`Orders`）和“对账状态”（`Reconciliation`）两列，数值是教学用的合成值。
+例子沿用主线一的[报表页](../browser/from-url-to-interactive-page.md)和英文界面。先搭出页面标题和两个排序按钮，再给 May、April 两条记录补上订单数和对账状态。补入的数值用于演算。
 
 ## 文档骨架先告诉浏览器怎样解释页面
 
 骨架里的每一行都回答浏览器的一个问题：
 
-- `<!doctype html>`：用标准模式解析和布局，而不是兼容旧页面的怪异模式。
+- `<!doctype html>` 让浏览器按标准模式呈现页面，避开为兼容旧页面保留的怪异模式。
 - `<html lang="en">`：页面主要语言，必须与内容的实际语言一致。屏幕阅读器据此选发音规则，浏览器也可能据此选字体、拼写检查词典和日期选择器等控件的界面语言。页面里夹着另一种语言的片段时，在那个元素上再写 `lang`，例如一段中文说明写 `<p lang="zh-CN">`。
 - `<meta charset="utf-8">`：字节按什么编码解码。文件本身也必须真的以 UTF-8 保存；这条声明修不好已经编错的字节。
-- `<meta name="viewport" content="width=device-width, initial-scale=1">`：在窄屏上让 layout viewport (布局视口) 的宽度等于设备宽度。它只设视口，不会把固定宽度的布局变成响应式布局；响应式要靠 CSS，见[页面怎样响应视口、容器和用户设置？](./responsive-units-and-layout.md)。
+- `<meta name="viewport" content="width=device-width, initial-scale=1">` 设置 layout viewport (布局视口)，也就是浏览器用来安排整页布局的区域。`width=device-width` 用设备屏幕按 CSS 像素计的宽度，`initial-scale=1` 设初始缩放比例。视口有了合适的宽度，页面还要用 CSS 适配它，见[页面怎样响应视口、容器和用户设置？](./responsive-units-and-layout.md)。
 - `<title>`：命名浏览器标签页。
 
 ~~~html
@@ -42,14 +40,16 @@
 > [!info]- 其他元数据与内容模型
 > `meta name="description"` 可提供搜索摘要，但搜索引擎可能改从正文生成；`link rel="icon"` 提供站点图标，搜索结果是否展示仍由搜索引擎决定。Google Search 不把 `meta name="keywords"` 当作排名信号。
 >
-> 元素按含义选，不按默认外观选：CSS 能改显示方式，改不了语义。`div`、`span` 留给没有更具体含义的容器。内容模型也不随 CSS 改变：段落只接受 phrasing content (短语内容)，把 `div` 设成 `display: inline` 也不能放进 `p`。
+> 元素按含义选，`div`、`span` 留给没有更具体含义的容器。段落的 content model (内容模型) 只允许 phrasing content (短语内容)，例如正文、链接和 `em`。即使 CSS 把 `div` 画成行内盒，它仍不能作为 `p` 的子元素写在源码里。
+
+这里的 `button` 已经是可用键盘激活的排序控件，`aria-pressed` 让辅助技术知道哪种排序正在使用。表格放在两者下方，同属页面主内容 `main`。
 
 ## 标题和 landmark 让人跳到想去的地方
 
-视力正常的人扫一眼就知道页面分几块。读屏用户靠两种结构做同样的事：按标题跳，或按 landmark (地标区域) 跳。
+视觉上可以用版面位置和字号扫出页面结构。读屏用户也能跳过无关内容，例如略过分类导航，直接去报表结果所在的主内容。HTML 提供两条路径，按标题跳和按 landmark (地标区域) 跳。
 
 - **标题层级**表达文档大纲：页面主题用一个 `h1`，下级区块用 `h2`，再往下用 `h3`。层级表达结构，字号交给 CSS；不要因为想要小一点的字就跳级。
-- **landmark** 标记页面区域：`header`、`nav`、`main`、`aside`、`footer`、带名称的 `section` 和 `form` 等。上面骨架里，读屏用户可以直接跳到 `main` 跳过站点导航；页面有多个 `nav` 时用 `aria-label` 区分它们。
+- **landmark** 标记页面区域。上面的 `main` 标记主内容，`nav` 标记导航，站点级 `header` 和 `footer` 可标记页头和页脚。`aside`、有名称的 `section` 和 `form` 也能提供对应区域。页面有几个 `nav` 时，可以用 `aria-label` 给每个区域起名，例如骨架里的 `Reports`。
 
 `id` 在一份文档中必须唯一，它既用于把标签关联到控件，也是片段导航的目标：地址里的 `#summary` 让浏览器滚到 `h1#summary`。`class` 则把多个元素归入同一组样式，可以重复。
 
@@ -75,11 +75,11 @@
 
 ## 有行列关系的数据用真表格
 
-主线一为了观察加载时序，把两行写成了列表 `ol#reports`。一旦每行有几列可以横向比较的数据，就该改用表格标记。用 CSS Grid 摆出“像表格”的样子没有表格语义：屏幕阅读器无法告诉用户某个单元格属于哪一行哪一列。
+主线一的列表 `ol#reports` 已经能表达 May 和 April 的先后。加上订单数和对账状态后，用户还要知道 `117` 对应哪个月、是哪种数。CSS Grid 能把两行摆齐，行与列的标题关系要由 HTML 表格表达。
 
 ~~~html
 <table>
-  <caption>Report 42: monthly orders, most recent first</caption>
+  <caption>Report 42: monthly orders</caption>
   <thead>
     <tr>
       <th scope="col">Month</th>
@@ -94,16 +94,16 @@
 </table>
 ~~~
 
-`data-id` 仍留给脚本：主线一的排序处理器重排 `ol#reports` 里的 `li`，换成表格后要改为重排 `tbody` 里的 `tr`。这个表格版本只用于本主线讨论结构和布局；其他主线关心行数据和排序代码，仍沿用 `ol#reports`。
+May 的 `r-104`、April 的 `r-103` 仍是脚本用来识别记录的 `data-id`。原处理器重排 `ol#reports` 里的 `li`。在这份表格版本里，排序改为重排 `tbody` 里的 `tr`，整行的月份、订单数和对账状态一起移动。
 
-- `caption` 给表格起名。读屏用户进入表格时先听到它，知道这张表讲什么、按什么排序。
+- `caption` 给表格起名。`Report 42: monthly orders` 说明表的主题，排序变化时表名仍然适用，当前排序由按钮报告。
 - `th scope="col"` 标出列标题，`th scope="row"` 标出标识这一行的值。月份唯一标识一行，所以 May、April 用 `th` 而不是 `td`。
 
 有了这两种标题，用户停在 `117` 上时，屏幕阅读器能告诉他这是 April 行、`Orders` 列；停在 `Pending` 上时，能报出它属于 April 行的 `Reconciliation` 列。具体导航键和播报措辞随浏览器与辅助技术而异。
 
 ### 跨行单元格占住后面的位置
 
-`rowspan`、`colspan` 让一个单元格占据多个格位，被占的格位在后续行里不再写单元格。给表格加一列“季度”（`Quarter`），May 和 April 同属第二季度（`Q2`）：
+月份之外还想让读者知道这几行属于同一个季度，可以加一列并让季度标题跨行。`rowspan` 占用后续行的格位，`colspan` 占用同一行的后续列。下面单独看静态分组，May 和 April 同属 `Q2`，所以只写一个季度标题。
 
 ~~~html
 <thead>
@@ -119,10 +119,10 @@
 
 ### 窄屏上让表格自己横向滚动
 
-列多的表在窄屏上放不下时，不要让整个页面横向溢出，而是把表格放进一个局部横向滚动容器：
+列多的表在窄屏上放不下时，让表格区域单独横向滚动。这样用户看右侧列时，表外的标题和按钮仍留在屏幕内。给滚动区一个可读的名称，并让键盘用户能聚焦到这个区域后横向滚动。
 
 ~~~html
-<div class="table-scroll">
+<div class="table-scroll" role="region" aria-label="Monthly orders table scroll area" tabindex="0">
   <table>…</table>
 </div>
 ~~~
@@ -131,21 +131,21 @@
 .table-scroll { overflow-x: auto; }
 ~~~
 
-这样只有表格区域左右滚动，标题、按钮和正文仍按视口宽度排版。`overflow` 会让容器成为滚动容器，副作用见[盒子的尺寸怎样计算？](./box-model-and-normal-flow.md)；固定内容与流动内容怎样分配宽度见[Flex 和 Grid 怎样把空间分给每个项目？](./flex-and-grid-layout.md)。
+`tabindex="0"` 把这个容器加到后面要走的 Tab 路线上。滚动容器会怎样影响周边布局，见[哪些声明会建立 BFC，各带什么副作用](./box-model-and-normal-flow.md#哪些声明会建立%20BFC，各带什么副作用)。
 
 ## 焦点顺序跟随源码
 
-键盘用户按 Tab 在可聚焦元素之间移动，这条路径叫 sequential focus navigation (顺序焦点导航)。屏幕阅读器线性朗读页面时走的也是同一种顺序。两者的规则相同：**默认顺序就是 DOM 中的源码顺序**，CSS 把元素画在哪里不影响它。
+键盘用户按 Tab 在可聚焦元素之间移动，这条路径叫 sequential focus navigation (顺序焦点导航)。屏幕阅读器线性阅读时还会经过标题、段落和单元格等不能用 Tab 到达的内容。对本页的普通 HTML 结构，两条路线默认都以 DOM 中的文档次序为基础。下列规则具体决定哪些节点会进入 Tab 顺序。
 
 具体有三条规则：
 
-1. 链接、按钮、表单控件等原生可交互元素天生可聚焦，按源码先后进入 Tab 顺序。
+1. 带 `href` 的链接、可用的按钮和表单控件通常按文档次序进入 Tab 顺序。
 2. `tabindex="0"` 把本来不可聚焦的元素按源码位置加入 Tab 顺序；`tabindex="-1"` 让元素可被脚本 `focus()`，但不进入 Tab 顺序。表单出错后把焦点移到错误摘要，用的就是后者。
 3. 正数 `tabindex` 会让这些元素排在所有 `tabindex="0"` 和原生可聚焦元素之前，按数值从小到大访问。它让焦点先跳到页面某处再回到开头，几乎总是破坏顺序，不要用。
 
 ### 视觉重排的代价
 
-Flexbox 的 `order` 和 `flex-direction: row-reverse`、Grid 的放置规则、绝对定位，都只改视觉位置，不改 Tab 顺序和朗读顺序。看报表页的排序按钮：源码里“最近优先”在前。假设设计要求宽屏上把“最早优先”放在左边，有人这样写：
+报表页的源码把“最近优先”写在前面。若要把“最早优先”放在左边，可以用 Flexbox 的 `order` 把它在屏幕上往前移，文档次序仍保持原样。`flex-direction: row-reverse`、Grid 的放置规则和绝对定位也有这种区别。
 
 ~~~css
 #sort-controls { display: flex; }
@@ -192,11 +192,11 @@ td.pending {
 }
 ~~~
 
-样式直接选 `[aria-pressed="true"]`，程序状态和视觉状态就来自同一个属性，脚本只需改一处，两者不会不一致。表单错误也遵循同一原则，见[表单控件怎样命名、提交和校验？](./accessible-forms-and-submission.md)。
+切换排序时，脚本重排行，并把当前按钮的 `aria-pressed` 设为 `true`，另一个设为 `false`。CSS 直接按同一属性加边框和字重，所以每个按钮的可见样式和读屏状态用的是同一份信息。表单错误也要同时照顾可见文字和程序可读的状态，见[表单控件怎样命名、提交和校验？](./accessible-forms-and-submission.md)。
 
 ## 用户输入按文字显示
 
-HTML 源码里的 `<` 和 `&` 有特殊含义，要显示它们本身就写 character reference (字符引用)：普通文本里 `&lt;` 显示为 `<`，`&amp;` 显示为 `&`，`&nbsp;` 是不换行空格。字符引用按所在解析状态处理：`script` 里的 script data 状态和 `style` 里的 RAWTEXT 状态都不会像正文那样解码它们。
+如果模板里要显示 `Orders < 100`，可以在 HTML 正文中写 `Orders &lt; 100`。`&lt;` 是 character reference (字符引用)，浏览器会把它解码成 `<`。同理，`&amp;` 显示 `&`，`&nbsp;` 产生不换行空格。解析 `<script>` 和 `<style>` 内容时，字符引用不会像正文那样解码。
 
 字符引用是写源码的手段，不是安全显示动态字符串的手段。报表标题、负责人姓名这类来自用户的值，要通过 DOM 的文本接口（如 `textContent`）写进页面，浏览器只把它当文字；不要把拼接好的字符串交给 `innerHTML` 当标记解析。几种内容接口的区别见[怎样查询和修改 DOM？](../browser/dom-queries-and-updates.md)，不可信文本的安全显示见[不可信报表标题怎样安全显示？](../../engineering-foundations/services/sessions-and-browser-boundaries.md#不可信报表标题怎样安全显示？)。
 
@@ -208,9 +208,10 @@ HTML 源码里的 `<` 和 `&` 有特殊含义，要显示它们本身就写 char
 
 > [!info]- 来源
 > - 文档骨架、语言、元数据、标题与 landmark 元素、内容模型：WHATWG HTML Living Standard §3–4，[The lang attribute](https://html.spec.whatwg.org/multipage/dom.html#the-lang-and-xml:lang-attributes)（§3.2.6.2：用户代理可据语言选字体、发音、词典和日期选择器等控件界面）、[Document semantics and metadata](https://html.spec.whatwg.org/multipage/semantics.html)、[Sections](https://html.spec.whatwg.org/multipage/sections.html)，更新时间 2026-11-11，检查于 2026-11-11。
+> - 窄屏视口的宽度、CSS 像素与初始缩放比例见 [MDN — Viewport meta tag](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/meta/name/viewport)，检查于 2026-12-03。
 > - 文本语义速查（段落、换行、主题分隔、强调、修订、列表）：WHATWG HTML Living Standard，[Grouping content](https://html.spec.whatwg.org/multipage/grouping-content.html)、[Text-level semantics](https://html.spec.whatwg.org/multipage/text-level-semantics.html)、[Edits](https://html.spec.whatwg.org/multipage/edits.html)，检查于 2026-11-11。
 > - 表格标题、`th scope`、行列标题关系、`rowspan`/`colspan` 格位：WHATWG HTML Living Standard §4.9，[Tables](https://html.spec.whatwg.org/multipage/tables.html)，检查于 2026-11-11。
-> - 顺序焦点导航与 `tabindex` 的 0、负数、正数取值：WHATWG HTML Living Standard §6.6.3，[The tabindex attribute](https://html.spec.whatwg.org/multipage/interaction.html#attr-tabindex)，检查于 2026-11-26。
+> - 顺序焦点导航与 `tabindex` 的 0、负数、正数取值：WHATWG HTML Living Standard §6.6.3，[The tabindex attribute](https://html.spec.whatwg.org/multipage/interaction.html#attr-tabindex)，检查于 2026-11-26。为滚动容器提供键盘入口和可访问名称见 [MDN CSS `overflow` 的 Accessibility 节](https://developer.mozilla.org/en-US/docs/Web/CSS/overflow#accessibility)，检查于 2026-12-03。
 > - `order` 不影响非视觉媒体与顺序导航，以及 `reading-flow`、`reading-order`：W3C CSS Display Level 4，§3.1、§4，Working Draft（2025-11-06），[CSS Display Level 4](https://www.w3.org/TR/css-display-4/#reading-flow)；Flexbox 重排与可访问性：W3C CSS Flexible Box Layout Level 1 §5.4；Grid 放置：W3C CSS Grid Layout Level 2 §4，检查于 2026-11-11。
 > - Chrome 137 支持的 `reading-flow`、`reading-order` 与视觉重排的焦点问题见 [Chrome — Use CSS reading-flow for logical sequential focus navigation](https://developer.chrome.com/blog/reading-flow)，2025-05-01。
 > - landmark 区域与多个同类 landmark 用名称区分：W3C HTML Accessibility API Mappings 1.0（元素到 landmark 角色的映射），[HTML AAM](https://www.w3.org/TR/html-aam-1.0/)；WAI-ARIA Authoring Practices Guide，[Landmark Regions](https://www.w3.org/WAI/ARIA/apg/practices/landmark-regions/)，检查于 2026-11-26。

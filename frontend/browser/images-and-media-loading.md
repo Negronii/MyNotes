@@ -1,10 +1,10 @@
 # 图片和音视频该怎样写语义、定地址、选文件和定加载时机？
 
-一张图片或一段视频进入页面，要依次回答四个问题：它对读者意味着什么，文件地址相对谁解析，在多个候选文件里下载哪一个，什么时候开始请求。本章沿用主线一的报表页 `/reports/42?sort=recent#summary`，在首屏摘要图 `/report-summary.png` 之外，再给它加一张首屏以下的趋势图，对比四月与五月的合计（640×360；懒加载和观察器两节用 `report-chart-640.webp`，选文件一节改用 `report-640.webp`、`report-1280.webp` 两个分辨率版本），按这四个问题走完，并检查图片到达前后布局是否跳动。文件名、尺寸和 URL 都是教学用合成值。
+[上一章](rendering-pipeline-and-forced-layout.md)算出了首屏摘要图 `/report-summary.png` 的盒子，即使文件尚未到达也能留位。现在在报表 42 的首屏下方加一张趋势图，对比四月和五月的合计。先决定怎样表达这张图和它在哪里，再决定取哪个文件、什么时候取。下例的趋势图用 640×360 的 `report-chart-640.webp` 表示，文件名和尺寸是教学用值。
 
 ## 图片在页面里承担什么角色？
 
-先按内容选元素：图像内容用 `<img>`，可播放的音频和视频用 `<audio>`、`<video>`。元素定了，再写 alternative text (替代文本)，也就是 `alt` 属性。`alt` 写什么由图片的用途决定，不由图片长什么样决定：
+趋势图要把“五月合计更高”传给读者。即使加载失败或读者用读屏，也要能得到这条信息。图像用 `<img>`，在它的 `alt` 属性里写 alternative text (替代文本)。每张图要替代的内容，取决于它在页面上的用途。
 
 | 图片用途 | `alt` 怎样写 | 报表页里的例子 |
 |---|---|---|
@@ -13,38 +13,93 @@
 | 是链接或按钮的唯一内容 | 写控件的用途，而不是图案 | 只有放大镜图标的按钮：`搜索报表` |
 | 复杂图表 | 简短 `alt` 说内容和主要结论，完整数据交给旁边的正文或数据表 | 多月趋势图配一张数据表 |
 
-如果趋势图旁边已有一张数据表给出全部数值，图像不再增加信息，才可以当作装饰写 `alt=""`。`title` 不能代替 `alt`；同理，表单控件的名称应来自关联的 `<label>`，`title` 只是不可靠的备选。
+如果图旁边的文字和数据表已经给出了相同结论和数据，图只作重复呈现时可以用 `alt=""`。提示性的 `title` 和替代文本有不同用途。表单控件则通过与它关联的可见 `<label>` 命名，见[表单控件怎样命名和提交](../html-css/accessible-forms-and-submission.md)。
 
-图片常被包在可点击的元素里，这时还要分清链接和按钮：`<a href>` 用于导航到另一个地址，`<button>` 用于在当前页面执行动作。`href="#"` 不是“什么都不做”的占位写法：它会改变 fragment (片段)位置，还可能新增一条历史记录。链接文字要说明去向。
+如果点缩略图是要打开完整图片，就用带 `href` 的链接，文案说明去向。若是切换当前页面中的图表，则用按钮。`href="#"` 本身就是一个片段导航地址，具体怎么定位和记历史见[只改片段时发生什么](navigation-history-and-url-state.md#只改片段时发生什么)。
 
-确需在新浏览上下文打开链接时写 `target="_blank"`。按当前 HTML 标准，只要没写 `rel="opener"`，它默认具有 `noopener` 效果，新页面拿不到指向原页面的 `opener` 引用。显式写 `rel="noopener"` 可以把意图留在标记上，也照顾较旧的浏览器。
+如果要在另一个标签页打开大图并保留报表，可以写 `target="_blank"`。按当前 HTML 标准，只要没写 `rel="opener"`，它默认具有 `noopener` 效果，新页面无法通过 `opener` 引用报表页。显式写 `rel="noopener"` 可以把意图留在标记上，也照顾较旧的浏览器。
 
 ## 资源地址相对哪个基准解析？
 
-`<img src>` 指向要载入的资源，`<a href>` 指向导航目标，两者按同一套规则解析。URL 各分量的含义和分工见[地址变了，浏览器什么时候加载新文档，界面状态何时该写进 URL？](navigation-history-and-url-state.md)，这里只看相对地址怎样补全：
+替代文本解决了图表达什么，`<img src>` 接着告诉浏览器从哪里取文件。`<a href>` 也用同一套规则把相对地址补全。这里用报表地址说明计算过程，URL 的分量与用途见[导航一章](navigation-history-and-url-state.md)。
 
 | 写法 | 示例 | 解析方式 |
 |---|---|---|
 | 绝对 URL（带 `https:` 这类 scheme 前缀） | `https://example.com/a.png` | 直接使用自身的 scheme 和地址；`mailto:team@example.com` 也是绝对 URL，只是没有主机 |
-| 根相对路径 | `/assets/chart.png` | 从文档基准 URL 的 origin (源)根目录解析 |
-| 文档相对路径 | `../assets/chart.png` | 相对文档基准 URL 的路径解析 |
+| 根相对路径 | `/assets/report-chart-640.webp` | 沿用基准 URL 的 scheme、主机和端口，从路径开头解析 |
+| 文档相对路径 | `../assets/report-chart-640.webp` | 从基准 URL 所在目录开始，按路径段解析 |
 
-文档基准 URL 默认就是当前文档的 URL。以报表页地址 `https://reports.example/reports/42?sort=recent#summary` 为例：
+文档基准 URL 默认就是报表页地址 `https://reports.example/reports/42?sort=recent#summary`。路径末尾是 `42` 且没有斜杠，换算相对路径时会用它所在的 `/reports/` 作为起点。给出新的路径时，原来的查询串和片段不会附过去。
 
-- `assets/chart.png` 相对目录 `/reports/` 解析为 `https://reports.example/reports/assets/chart.png`。查询串 `?sort=recent` 和片段 `#summary` 都不参与。
-- `../assets/chart.png` 从 `/reports/` 上退一级，得到 `https://reports.example/assets/chart.png`。
-- `/assets/chart.png` 直接从 origin 根开始，同样得到 `https://reports.example/assets/chart.png`。
+- `assets/report-chart-640.webp` 拼到 `/reports/` 后面，请求 `https://reports.example/reports/assets/report-chart-640.webp`。
+- `../assets/report-chart-640.webp` 先从 `/reports/` 上退一级，请求 `https://reports.example/assets/report-chart-640.webp`。
+- `/assets/report-chart-640.webp` 从路径根开始，在本例也得到 `https://reports.example/assets/report-chart-640.webp`。
 
-`<base href>` 会改写文档基准 URL，连 origin 一起改。若页面写了 `<base href="https://cdn.example.net/reports/42/">`，`/assets/chart.png` 解析为 `https://cdn.example.net/assets/chart.png`，`../assets/chart.png` 解析为 `https://cdn.example.net/reports/assets/chart.png`。所以“根相对路径一定指向页面所在的站点”并不成立。
+`<base href>` 可以指定另一个解析基准。换成 `https://cdn.example.net/reports/42/` 后，根相对地址请求的是 `https://cdn.example.net/assets/report-chart-640.webp`。新的基准以斜杠结尾，`../assets/report-chart-640.webp` 从 `/reports/42/` 上退一级，所以得到 `https://cdn.example.net/reports/assets/report-chart-640.webp`。这里变的是资源 URL，文档自身的 origin (源)仍由该文档的导航决定。
 
-本机文件路径也会被当成 URL。把 `/project/site/image.png` 写进通过 HTTP 访问的页面，浏览器不会去读本机文件，而是把它当作根相对路径，向服务器请求 `https://reports.example/project/site/image.png`。服务器必须真的在这个路径上提供资源。
+把本机文件路径 `/project/site/image.png` 写进这份 HTTPS 页面，它也会被当成根相对 URL。浏览器向报表服务器请求 `https://reports.example/project/site/image.png`，因此文件必须由服务器在那个路径上提供。
+
+## 从多个候选里下载哪个文件？
+
+一个 `src` 就能显示趋势图。若所有设备都下载同一份大图，窄屏可能拿到用不上的像素。为同一画面准备 640×360 和 1280×720 两个文件，浏览器就可以结合盒子展示宽度与 device pixel ratio (设备像素比，DPR)选一个。
+
+- `srcset` 列出候选文件。`640w`、`1280w` 是各文件本身的像素宽度。
+- `sizes` 告诉浏览器布局会给图片留多宽（CSS 像素）。浏览器往往在能测到盒子之前就要选文件，因此这里把布局条件提前写到标记里。
+
+趋势图沿用报表主栏左右各 24px 的内边距，最多展示到 640px 宽。这个例子假设滚动条不占布局空间。视口宽不超过 `640 + 48 = 688px` 时，图片宽度取视口减去 48px，否则取 640px。`sizes` 与 CSS 表达的是同一个宽度。
+
+~~~html
+<img class="report-responsive"
+     src="/assets/report-chart-640.webp"
+     srcset="/assets/report-chart-640.webp 640w,
+             /assets/report-chart-1280.webp 1280w"
+     sizes="(max-width: 688px) calc(100vw - 48px), 640px"
+     width="640" height="360"
+     alt="四月与五月的报表合计对比，五月更高">
+~~~
+
+~~~css
+.report-responsive {
+  display: block;
+  width: min(calc(100vw - 48px), 640px);
+  height: auto;
+}
+~~~
+
+> [!example] 理想文件宽度
+> DPR 是一个 CSS 像素对应的设备像素数。理想文件宽度 = 展示宽度 × DPR。
+>
+> - 视口宽 `368px`，留出内边距后可用 `368 − 48 = 320px`。DPR 为 2 时，目标是 `320 × 2 = 640` 像素，通常选 `640w`。
+> - 视口宽 `1024px`，内边距之后还有 `1024 − 48 = 976px`，按上限展示 640px。DPR 为 2 时，目标是 `640 × 2 = 1280` 像素，通常选 `1280w`。
+>
+> 这个乘法只说明目标。浏览器还会综合可用候选、缩放、缓存和自身策略来选，不保证一定选中某个候选。
+
+两个常见错误：
+
+- **宽度描述符没写 `sizes`。** 浏览器默认按 `100vw` 估算。图片实际只占半屏时，可能下载用不上的像素。
+- **只改 CSS。** 若图搬到 320px 宽的侧栏而漏改 `sizes`，上例在宽屏仍按 640px 选图。对下一节会用到的 `loading="lazy"`，可以在 `sizes` 列表开头加 `auto,`，让支持的浏览器按布局后的实际宽度选择，后续尺寸仍留给不支持的浏览器。
+
+上面的两个文件保留同一画面，只改变像素多少。若手机上还需要放大关键趋势、裁掉两侧，用 `<picture>` 和带 `media` 条件的 `<source>` 选构图。示例在视口不宽于 640px 时用 800×600（4:3）的裁切，其他时候用 `<img>` 的 640×360（16:9）文件。两种构图各自声明宽高，共用 `<img>` 的替代文本。
+
+~~~html
+<picture>
+  <source media="(max-width: 640px)"
+          srcset="/assets/report-narrow-crop.webp"
+          width="800" height="600">
+  <img class="report-responsive"
+       src="/assets/report-wide-crop.webp"
+       width="640" height="360"
+       alt="四月与五月的报表合计对比，五月更高">
+</picture>
+~~~
 
 ## 什么时候开始请求？
 
-首屏摘要图适合默认的立即加载。首屏以下的趋势图如果也立即请求，慢网上可能与摘要图争带宽，即使用户从未滚到那里。可以用脚本在图片接近视口后设置 `src`。只需推迟普通图片的加载时，保留真实地址，用 `loading="lazy"` 把时机交给浏览器。用户快速滚到那里仍可能需要等图。
+文件选好后，还要决定什么时候取。首屏摘要图要尽快出现，沿用默认的立即加载。首屏下方的趋势图若也立即请求，慢网上可能占用摘要图的带宽，用户也未必会滚到那里。只需推迟普通图片时，保留真实地址，把 `loading="lazy"` 加到上一节的 `<img>` 上。下面沿用它的展示样式，固定用 640 像素宽的候选，单独看这个属性的作用。用户快速滚到图的位置时，仍可能等一会儿。
 
 ~~~html
 <img
+  class="report-responsive"
   src="/assets/report-chart-640.webp"
   alt="四月与五月的报表合计对比，五月更高"
   width="640"
@@ -60,90 +115,32 @@
 
 ### 宽高属性怎样防止布局跳动？
 
-延迟请求意味着图片文件到达之前，页面已经排好了版。`width` 和 `height` 让浏览器在文件到达前就知道宽高比，从而预留空间。
+浏览器可能在文件到达前就要布局。比如 CSS 把趋势图缩到 320px 宽，又用 `height: auto` 保持比例，浏览器还缺一个比例才能算高度。先用 HTML 的 `width` 和 `height` 提供比例，下载后再用图片的自然比例。
 
 > [!example] 预留高度的演算
 > 上例 `width="640" height="360"`，宽高比是 `640 : 360 = 16 : 9`。CSS 让图片宽 `320px`、`height: auto` 时，文件到达前预留高度为 `320 × 9 ÷ 16 = 180px`。
 >
 > 如果实际文件是 `800 × 600`，比例是 `4 : 3`。浏览器拿到自然尺寸后把高度改成 `320 × 3 ÷ 4 = 240px`，下方内容被推下 `240 − 180 = 60px`。
 
-所以宽高属性必须对应实际文件的比例；不同裁切的图片尤其要检查。也可以用容器的 `aspect-ratio` 配合 `object-fit` 控制展示盒，让文件比例不同也不改变布局。检查方法：在 DevTools 模拟慢网，分别在图片自然尺寸可用前后读 `getBoundingClientRect().height`，两次读数应相同。这个接口读的是哪一种盒，见[DOM 改动后浏览器重做了什么，读几何值为什么会卡住脚本？](rendering-pipeline-and-forced-layout.md)。
+使用自然比例时，宽高属性应与所选文件的比例一致。若设计要求不同裁切的图都占同样的盒子，可以固定盒子的 `aspect-ratio`，再用 `object-fit` 决定图像怎样放进去。在 DevTools 模拟慢网，用[上一章的 `getBoundingClientRect()`](rendering-pipeline-and-forced-layout.md)比较自然尺寸可用前后的盒高，就能核对留位是否正确。
 
 ### 首屏主图为什么不能延迟？
 
-延迟加载只适合首屏之外的图片。首屏的主图很可能是 Largest Contentful Paint (最大内容绘制，LCP)元素，而浏览器发现和请求它越晚，LCP 就越晚。因此：
+Largest Contentful Paint (最大内容绘制，LCP)衡量视口中最大的那块主要内容何时画出。如果首屏摘要图是这块内容，浏览器晚发现它就晚一些才能开始下载，最早能画出的时间也跟着推迟。把图的地址写进初始 HTML，沿用默认的立即加载，让浏览器边解析边发现这张图。
 
-- 已确认是 LCP 元素的图片不写 `loading="lazy"`；首屏可见、很可能成为 LCP 的主图（例如报表页的摘要图 `/report-summary.png`）也不写。
-- 这张图写在初始 HTML 里，让浏览器边解析边发现并请求它，而不是等脚本插入。
-- 测量显示它的请求优先级不够、且目标浏览器支持时，再加 `fetchpriority="high"`。这只是优先级提示，不保证生效；给大量资源都标高等于没标。
+请求已被发现，但性能录制显示它仍被其他资源拖住时，可以给少数关键图加 `fetchpriority="high"`。这是给浏览器的优先级提示，实际调度还要看资源竞争和浏览器实现。
 
 LCP 怎样测、慢在哪一段，见[用户觉得慢时，怎样从指标走到证据？](../delivery/performance-metrics-and-diagnosis.md)。
-
-## 从多个候选里下载哪个文件？
-
-只写一个 `src` 适合各设备所需尺寸相近的小图。下面的趋势图在宽屏主栏中需要更高的分辨率，若所有设备都下载同一张大图，窄屏也会接收用不上的像素。为同一画面提供几个尺寸，让浏览器按展示宽度和 device pixel ratio (设备像素比，DPR)选择。要准备多个文件，并让声明跟上布局。
-
-- `srcset` 列出候选文件。`640w`、`1280w` 是各文件本身的像素宽度。
-- `sizes` 告诉浏览器布局会给图片留多宽（CSS 像素）。浏览器在下载前还没排版，只能靠这个声明估算展示宽度。
-
-下例让图片在视口不宽于 `640px` 时占满视口宽度，更宽时固定 `640px`。CSS 与 `sizes` 的写法必须一致。它可以和 `loading="lazy"`、宽高属性同时写在一个 `<img>` 上：
-
-~~~html
-<img class="report-responsive"
-     src="/assets/report-640.webp"
-     srcset="/assets/report-640.webp 640w,
-             /assets/report-1280.webp 1280w"
-     sizes="(max-width: 640px) 100vw, 640px"
-     width="640" height="360"
-     alt="四月与五月的报表合计对比，五月更高"
-     loading="lazy">
-~~~
-
-~~~css
-.report-responsive {
-  display: block;
-  width: min(100vw, 640px);
-  height: auto;
-}
-~~~
-
-> [!example] 理想文件宽度
-> DPR 是一个 CSS 像素对应的设备像素数。理想文件宽度 = 展示宽度 × DPR。
->
-> - 视口宽 `320px`，按 `sizes` 展示宽度是 `320px`；DPR 为 `2` 时目标是 `320 × 2 = 640` 像素，通常选 `640w`。
-> - 视口宽 `1024px`，展示宽度是 `640px`；DPR 为 `2` 时目标是 `640 × 2 = 1280` 像素，通常选 `1280w`。
->
-> 这个乘法只说明目标。浏览器还会综合可用候选、缩放、缓存和自身策略来选，不保证一定选中某个候选。
-
-两个常见错误：
-
-- **宽度描述符没写 `sizes`。** 浏览器按 `100vw` 估算。图片实际只占半屏时，它会下载过大的文件。
-- **以为 `sizes` 能自动跟随布局。** 如果图改到宽 320px 的侧栏，漏改 `sizes` 时上例在宽屏仍按 640px 估算。急需加载的图片继续让声明与布局配套。对 `loading="lazy"` 的图片，可以写 `sizes="auto, (max-width: 640px) 100vw, 640px"`，让支持的浏览器按布局后的实际宽度选文件。不支持的浏览器忽略 `auto`，仍要维护后面的尺寸。
-
-如果只是清晰度不同，继续给同一个 `<img>` 提供分辨率候选就够了。若宽图缩到手机后看不清关键趋势，单换分辨率仍保留相同的画面范围。这时可另外制作一份窄屏裁切，用 `<picture>` 里带 `media` 条件的 `<source>` 选择。无匹配项时用 `<img>` 自己的候选和同一份替代文本。下例两份裁切分别是 `800 × 600`（4:3）和 `640 × 360`（16:9），要分别声明宽高，让浏览器按对应比例留位：
-
-~~~html
-<picture>
-  <source media="(max-width: 640px)"
-          srcset="/assets/report-narrow-crop.webp"
-          width="800" height="600">
-  <img class="report-responsive"
-       src="/assets/report-wide-crop.webp"
-       width="640" height="360"
-       alt="四月与五月的报表合计对比，五月更高"
-       loading="lazy">
-</picture>
-~~~
 
 ## CSS 隐藏的图片会被请求吗？
 
 会。CSS 只决定元素显示与否，不推迟普通 `<img src>` 的请求。按 HTML 标准，图片默认立即获取；只要 `<img>` 带着 URL 进入文档，即使它处在 `display: none` 的祖先里，浏览器也可以去取。
 
-横幅切换是常见的误区。下面是一张旧电商页面的归档截图，可见中秋活动文案、商品分类和左右切换箭头：
+横幅轮播一次通常只展示一张。比如归档截图中只能看到当前的中秋活动图。若想知道那些还没显示的图会不会请求，得看初始 HTML 有没有交出地址。
 
 ![归档电商横幅：中秋活动图，两侧有左右切换箭头，左侧列出商品分类](../../archive/front-end/0-1_Learning_Notes/HTML/banner.png)
 
-接下来的代码是另一个独立的合成示例，不是截图页面的源码。它用 `.current` 只显示一项：
+下面用独立的月报和季报横幅复现这个条件。两项都在 HTML 里，样式只展示带 `.current` 的月报。
 
 ~~~html
 <ul class="report-banner">
@@ -183,13 +180,15 @@ LCP 怎样测、慢在哪一段，见[用户觉得慢时，怎样从指标走到
 
 ## 需要自己控制时机时，怎样用 IntersectionObserver？
 
-`loading="lazy"` 适合普通图片。若要在一个滚动容器内提前指定加载距离，可以监听滚动，逐张读取 `getBoundingClientRect()`。图片一多，每次滚动都要检查一批坐标，之前若刚写过样式，还可能触发同步布局。`IntersectionObserver` (相交观察器)让浏览器异步报告目标跨过阈值，业务仍负责设置地址、处理失败及结束观察。可以自行选择：
+`loading="lazy"` 由浏览器挑选时机。如果报表要求图一进入距视口 200px 的范围就开始加载，可以监听滚动并逐张读取 `getBoundingClientRect()`。图一多，每次滚动都得读一批坐标，若刚改过 DOM 还可能[同步更新布局](rendering-pipeline-and-forced-layout.md#为什么读几何值会让脚本停下来？)。`IntersectionObserver` (相交观察器)让浏览器异步报告相交状态，应用在收到通知时设置真实地址。下面这些需求适合自己接管。
 
 - 观察范围是某个滚动容器，而不是视口；
 - 要指定提前多远开始加载，或可见到什么比例才触发；
 - 目标进入范围时，除了加载图片还要做别的事。
 
-下例由一个组件管理一批图片：查询限定在组件容器内，观察器只管这批图片。图片初始 `src` 是本地占位图；`data-src` 只是应用暂存的真实地址，浏览器不会去取它。
+下例先显示占位图。真实趋势图的地址先放在 `data-src` 中，等它进入视口附近的预加载区才交给 `src`。查询和观察都限在这个组件的一批图上。
+
+在这个顶层页面里，假定没有中间容器裁剪图片。`root: null` 使用顶层视口，`rootMargin: "200px 0px"` 把它的上下边各扩 200px。图片上边离视口下缘还有 260px 时，初始通知里的 `isIntersecting` 为 `false`。向下滚动 100px 后只差 160px，图片就进入了扩展区。`threshold: 0` 让这次相交变化产生通知。
 
 ~~~html
 <div id="report-images">
@@ -206,7 +205,10 @@ const observer = new IntersectionObserver((entries) => {
     if (!entry.isIntersecting) continue;
 
     const image = entry.target;
-    image.src = image.dataset.src;
+    const src = image.dataset.src;
+    if (!src) continue;
+
+    image.src = src;
     image.removeAttribute("data-src");
     observer.unobserve(image);
   }
@@ -219,35 +221,32 @@ for (const image of imageBatch.querySelectorAll("img[data-src]")) {
 // 组件卸载时，由拥有该观察器的组件调用 observer.disconnect()。
 ~~~
 
-三个配置项（假设图片在顶层页面里，且没有中间容器裁剪它）：
+一次回调带来多个条目时，逐个处理。
 
-- `root: null` 使用隐式根，即顶层浏览上下文的文档，相交边界是顶层视口。页面嵌在 iframe 里时，这不是 iframe 自己的视口。把某个元素设为 `root` 时，目标必须是它的后代。
-- `rootMargin: "200px 0px"` 把根矩形的上、下边各向外扩 `200px`，左右不变，于是图片在进入视口前 200px 就触发。它只扩大根自身的矩形，不改变其他祖先容器的裁剪。
-- `threshold: 0` 表示一开始相交就通知。开始观察后，浏览器还会先发一次初始状态通知。
+1. `isIntersecting` 为 `false` 时继续观察。已经设置过真实地址的图片没有 `data-src`，也可跳过。
+2. 进入范围且仍有 `data-src` 时，给 `src` 赋真实地址。浏览器从这一步开始加载，命中缓存时可以直接拿到文件。
+3. 移除 `data-src` 并调用 `unobserve`，这张图便退出观察。
 
-一次回调可能带来多个条目，所以要逐个处理：
-
-1. `isIntersecting` 为 `false` 的条目跳过，继续观察。
-2. 为 `true` 时，把真实地址赋给标准的 `src`。这一步才让浏览器开始加载；该地址已在缓存里时，可能不发网络请求就直接拿到图片。
-3. 之后移除 `data-src`、调用 `unobserve`，只是清理属性和观察关系，不会触发加载。
-
-**图：目标进入上下预加载区后，`src` 赋值触发加载；随后清理属性并停止观察**
+图中虚线框表示原视口，蓝框表示扩展区。看趋势图仍在视口外、刚进入蓝框的那一刻，以及下面哪一步真正触发了加载。
 
 ![false 继续观察；true 时赋值 src 触发浏览器加载真实图片，另行移除 data-src 并停止观察](./resources/image-lazy-observer-lifecycle.svg)
+
+若改为观察某个滚动容器，用它作为容器内目标的 `root`。根边距扩大的是根矩形，中间祖先的裁剪仍然生效。页面嵌在 iframe 时，`root: null` 仍使用隐式的顶层根。
 
 这套做法还有几处边界：
 
 - **`isIntersecting` 不等于“至少一像素可见”。** 目标与（扩展后的）根矩形边缘刚好接触时，它也可能为 `true`，此时交集面积为零。它也不能证明图片没被其他元素遮挡。
 - **回调仍在主线程上运行。** 通知是异步发送的，但回调在页面的事件循环中执行，里面做重活照样占用主线程。
-- **失败要自己处理。** 图片加载失败时，应用要监听 `load` / `error`，并做有次数上限的重试。
-- **不运行脚本的用户什么也看不到。** 唯一的地址放在 `data-src` 里，脚本不运行就永远不会加载。需要时另给非脚本后备，例如 `<noscript>` 里的 `<img>`。
-- **卸载时断开。** 加载成功后宽高属性继续保持布局；组件卸载时，由拥有观察器的组件调用 `disconnect()` 停止观察全部目标。
+- **观察结束时只代表地址已设置。** 图片是否成功由 `load` / `error` 通知。如果需要重试，由应用另做有上限的重试。
+- **脚本未运行时会留在占位图。** 需要在这种情况下也显示趋势图，可以在 `<noscript>` 里另放真实的 `<img>`。
+
+组件卸载时调用 `disconnect()`，停止其余还在观察的目标。
 
 只有必须兼容不支持 IntersectionObserver 的浏览器时，才用 `scroll` / `resize` 事件加几何检查作回退：挂载时先检查一次，之后的检查要节流（见[怎样包装一个函数而不弄丢参数、this 和结果？](../javascript/wrapping-functions.md)）；卸载时移除监听器，并取消尚未执行的定时检查，避免回调继续引用已移除的 DOM 节点。
 
 ## 音频和视频还要写什么？
 
-`<audio>` 和 `<video>` 同样有语义和加载时机两方面的问题。
+如果趋势图后面还要放一段报表解说或操作演示，使用 `<audio>` 和 `<video>`。选文件时先考虑设备能播放哪种格式。安排下载时要区分播放器、封面、媒体数据和字幕，用户能看见封面时，视频本身还可以没有开始下载。
 
 语义上：
 
@@ -258,7 +257,7 @@ for (const image of imageBatch.querySelectorAll("img[data-src]")) {
 
 加载时机上：
 
-- `preload` 只提示浏览器要不要预加载媒体数据。即使写 `preload="none"`，首屏下方几个播放器的 `poster` 仍可能立即下载。
+- `preload` 提示浏览器怎样预加载媒体数据。示例的 `metadata` 表示先取时长等元数据即可。即使写 `preload="none"`，播放器的 `poster` 封面图仍可能立即下载。
 - 在支持媒体懒加载的浏览器里，`loading="lazy"` 把封面和媒体加载推迟到接近视口。恢复加载后，`preload` 仍是给浏览器的提示。首屏需要尽快显示的封面可以沿用默认加载时机。
 - `autoplay` 只是自动播放请求，可能被浏览器的自动播放策略拒绝。
 
@@ -281,14 +280,16 @@ for (const image of imageBatch.querySelectorAll("img[data-src]")) {
 
 ## 这些选择交给谁检验？
 
-到这里，报表页的趋势图有了按用途写的 `alt`，地址按文档基准 URL 解析，`srcset`/`sizes` 或 `<picture>` 决定下载哪个文件，`loading`、`fetchpriority` 或 IntersectionObserver 决定何时请求，宽高属性保证到达前后布局不变。
+首屏用摘要图尽快显示主要内容，首屏以下的趋势图可以晚些下载。先在网络记录里找选中的候选和开始请求的时刻，再读文件到达前后的盒高，分别核对下载和留位。
 
-还有两件事不在本章：这些选择是否真的让 LCP 变快，要在[用户觉得慢时，怎样从指标走到证据？](../delivery/performance-metrics-and-diagnosis.md)里测；同一张图下次访问能否直接用缓存、发布新版本时怎样换文件，见[发布新版本时，怎样让缓存和还开着的旧页面都不出错？](../delivery/hashed-release-and-caching.md)。按钮上的小图标该用哪种载体，见[图标该用行内 SVG、外部图片、雪碧图还是图标字体？](../delivery/icon-delivery.md)。
+对首屏体验的影响见[LCP 的测量和诊断](../delivery/performance-metrics-and-diagnosis.md)。同一张图再次访问时能否用缓存，见[发布新版本时怎样保护缓存和旧页面](../delivery/hashed-release-and-caching.md)。若处理的是按钮上的小图标，可以另看[图标载体怎样选](../delivery/icon-delivery.md)。
+
+图片地址决定浏览器要取哪份资源。回到报表页自身的地址，下一章看[点击改变排序后，怎样让地址和前进、后退也恢复正确的界面](navigation-history-and-url-state.md)。
 
 > [!info]- 来源
-> - 替代文本按用途写（信息图、装饰图、功能图、复杂图）：W3C WAI [Images Tutorial](https://www.w3.org/WAI/tutorials/images/)；表单控件标签优先于 `title`：W3C WAI [Labeling Controls](https://www.w3.org/WAI/tutorials/forms/labels/)，核验于 2026-11-12。支持“图片在页面里承担什么角色？”。
+> - 替代文本按用途写，邻近正文已重复呈现同一信息时可以使用空 `alt`：W3C WAI [Images Tutorial](https://www.w3.org/WAI/tutorials/images/) 与 [Alt Decision Tree](https://www.w3.org/WAI/tutorials/images/decision-tree/)。表单控件的名称见 [Labeling Controls](https://www.w3.org/WAI/tutorials/forms/labels/)。
 > - `target="_blank"` 默认 `noopener`：WHATWG HTML Living Standard，[Links / `noopener`](https://html.spec.whatwg.org/multipage/links.html#link-type-noopener)，最后更新于 2026-11-11，核验于 2026-11-12。
-> - 文档基准 URL、`<base>` 与相对 URL 解析：WHATWG HTML Living Standard，[Document base URLs](https://html.spec.whatwg.org/multipage/urls-and-fetching.html#document-base-urls)，最后更新于 2026-11-11；URL Standard，[Basic URL parser](https://url.spec.whatwg.org/#concept-basic-url-parser)，最后更新于 2026-10-19，核验于 2026-11-12。支持“资源地址相对哪个基准解析？”。
+> - 文档基准 URL、`<base>` 与相对 URL 解析：WHATWG HTML Living Standard，[Document base URLs](https://html.spec.whatwg.org/multipage/urls-and-fetching.html#document-base-urls) 和 [Determining the origin](https://html.spec.whatwg.org/multipage/document-sequences.html#determining-the-origin)，以及 URL Standard 的 [Basic URL parser](https://url.spec.whatwg.org/#concept-basic-url-parser)。
 > - 图片与媒体 `loading` 的延迟条件（含脚本禁用时不延迟）、`preload` 优先级与 poster 延迟：WHATWG HTML Living Standard，[Lazy loading attributes](https://html.spec.whatwg.org/multipage/urls-and-fetching.html#lazy-loading-attributes)（最后更新于 2026-11-11）与 [Media elements](https://html.spec.whatwg.org/multipage/media.html#attr-media-loading)（最后更新于 2026-11-12）；`fetchpriority`：[Fetch priority attributes](https://html.spec.whatwg.org/multipage/urls-and-fetching.html#fetch-priority-attributes)，最后更新于 2026-11-11，核验于 2026-11-12。
 > - `picture`、`source`、`img`、宽高属性、`srcset`、`sizes`（含仅用于懒加载图片的 `sizes="auto"`）、图片默认立即获取与媒体元素：WHATWG HTML Living Standard，[Embedded content](https://html.spec.whatwg.org/multipage/embedded-content.html)、[Images / parsing a sizes attribute](https://html.spec.whatwg.org/multipage/images.html#parsing-a-sizes-attribute)、[Media elements](https://html.spec.whatwg.org/multipage/media.html)，均最后更新于 2026-11-12，核验于 2026-11-12。
 > - LCP 图片不宜延迟加载，高优先级提示只给少数关键资源：web.dev，[Optimize Largest Contentful Paint](https://web.dev/articles/optimize-lcp)，最后更新于 2025-03-31，访问于 2026-11-12。

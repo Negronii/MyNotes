@@ -1,27 +1,27 @@
 # DOM 改动后浏览器重做了什么，读几何值为什么会卡住脚本？
 
-点击处理器把报表行改成 April、May 之后，屏幕不会自己变。本章回答两件事：浏览器怎样从 DOM 和 CSS 一路算出像素，一次改动会让其中哪些结果失效；以及脚本读取元素尺寸、位置时，各个几何 API 到底量的是什么，为什么有时要先等浏览器把布局算完。沿用主线一的报表页，读者手上有上一章[一次点击怎样传播到处理器？](./dom-events.md)的结果：同步处理器已经改好 DOM，正等待下一次渲染机会（渲染机会怎样排进事件循环，见[事件循环怎样安排任务、微任务和渲染？](./event-loop-tasks-and-rendering.md)）。
+[点击处理器](./dom-events.md)已把报表的两个原有节点改成 April → May。屏幕还显示 May 在上方。要画出下一帧，浏览器得先知道哪些已有结果还能用、哪一行现在放在哪。如果处理器还想立即测量 April 的新位置，部分计算就可能在脚本返回前完成。本章把这条依赖关系从样式、布局讲到像素，再用它解释几何读数和强制布局。
 
 ## 从 DOM 到像素要更新哪几层？
 
-DOM 只记录节点怎样嵌套。要变成画面，还要依次派生出几层数据：
+新 DOM 给出了行序。要让 April 真的画到上面，还需要每一层把下一层要用的数据算出来。
 
 1. **style (样式)**：CSS 规则匹配当前 DOM，为每个元素算出 computed style (计算样式)。
 2. **layout (布局)**：为盒子求出尺寸与位置。
 3. **paint (绘制)**：把几何、颜色、文字和图片变成有顺序的绘制操作。
 4. **raster (栅格化)与 composite (合成)**：需要新像素时把绘制操作转成像素，再把各绘制表面组合成一帧交给显示。
 
-![点击后的 DOM 状态怎样经过按需的样式、布局与绘制更新进入画面](resources/rendering-update.svg)
+图从处理器写入 DOM 开始。往下看，样式、布局和绘制怎样把这次写入带进画面，取决于原有结果还有哪些能复用。
 
-这是说明依赖关系的概念模型。HTML 标准规定了浏览器何时有机会更新渲染，以及其中包括样式和布局等步骤，但没有规定各浏览器使用同样的内部阶段、线程或绘图技术。浏览器可以推迟和合并工作，复用仍然有效的结果，跳过没有失效的层。
+![点击后的 DOM 状态怎样经过按需的样式、布局与绘制更新进入画面](resources/rendering-update.svg)
 
 ## DOM 节点和 CSS 规则怎样变成布局用的盒？
 
 ### 计算样式不是最终几何
 
-`/reports.css` 到达后，CSS 解析器把文本解析成样式表和规则；脚本可见的 CSS Object Model (CSSOM，CSS 对象模型)用 `CSSStyleSheet`、`CSSRule` 等对象表示它们。规则不是 DOM 节点：渲染时浏览器让选择器匹配 DOM，按层叠与继承为每个元素挑出适用声明（冲突怎样裁决见[多条 CSS 声明冲突时谁赢，没有声明时值又从哪来？](../html-css/css-cascade-and-inheritance.md)），得到 computed value (计算值)，例如标题的字号和行高。
+`/reports.css` 到达后，CSS 解析器把文本变成样式表和规则，脚本可以用 CSS Object Model (CSSOM，CSS 对象模型)里的 `CSSStyleSheet`、`CSSRule` 访问它们。浏览器先把规则的选择器匹配到 DOM，再为每个元素算出属性的 computed value (计算值)。例如下一节的教学样式把标题字号设为 24px，行高设为 30px。如果两条规则都设置同一属性，裁决规则见[多条 CSS 声明冲突时谁赢，没有声明时值又从哪来？](../html-css/css-cascade-and-inheritance.md)。
 
-计算值还不是位置和尺寸。`width: auto` 这样的值要结合可用宽度、字体度量和前面内容，由布局算法求出 used value (使用值)。
+标题即使知道了字号和行高，也要等布局给它分配可用宽度才能确定在哪里换行。`width: auto` 这样的计算值也要经过布局，结合所在容器等约束，才能得到 used value (使用值)。
 
 ### DOM 和盒不是一一对应
 
@@ -31,13 +31,15 @@ DOM 只记录节点怎样嵌套。要变成画面，还要依次派生出几层�
 - `display: contents` 的元素自己不生成盒，子元素照常生成。
 - 一个文本节点换行后，会对应多个行内片段。
 
-布局再按父容器约束和前面内容的尺寸，确定每个盒或片段的宽高、坐标和顺序。Blink 把一种布局结果组织为 fragment tree (片段树)，Gecko 用 frame tree (帧树)，一个节点也可能对应多个 frame。共同点是：这些结构携带布局结果，不是 DOM 的原样复制。
+布局再按父容器约束和前面内容的尺寸，确定各个盒或片段的宽高、坐标和顺序。Blink 的 fragment tree (片段树)和 Gecko 的 frame tree (帧树)都是这类布局数据的具体表示。一个 DOM 节点可以不参与布局，也可以产生多个布局片段。
+
+图里两路输入在计算样式处汇合。注意同一个 `#sort-controls` 怎样从 DOM 节点变成一个 flex 容器，其中的两个按钮由布局横向排开。图中的数值来自下一节的教学样式。
 
 ![DOM 节点和 CSS 规则经过匹配、计算样式、盒生成和布局约束，形成片段结构](resources/browser-basics-rules-to-layout.svg)
 
 ## 报表页的纵向布局可以手算
 
-为了看清布局算了什么，给报表页的 `<main>` 子树（标题、摘要图、排序工具栏、两行报表）配一份教学用 CSS。它不是真实站点样式：为消除默认样式对坐标的影响，规则清掉了标题上外边距、按钮内边距和列表缩进，把图片设为块级以去掉行内基线间隙，并全局使用 `border-box`（盒尺寸的算法见[盒子的尺寸怎样计算，块和浮动怎样在流里排开？](../html-css/box-model-and-normal-flow.md)）。
+要算 April 换到哪里，先算出点击前两个行位的位置。沿用同一棵 `<main>` 子树，给它配一份尺寸固定的教学 CSS。规则清掉默认的标题上外边距和列表缩进，把摘要图变成独立的块，再把 `width`、`height` 统一解释为含内边距和边框的 `border-box` 尺寸。完整规则见[盒子的尺寸怎样计算，块和浮动怎样在流里排开？](../html-css/box-model-and-normal-flow.md)。
 
 ```css
 *, *::before, *::after { box-sizing: border-box; }
@@ -53,12 +55,11 @@ button svg { display: block; width: 16px; height: 16px; flex: none; }
 #reports li { display: block; height: 34px; margin: 0; padding: 0; line-height: 34px; }
 ```
 
-视口宽 720 CSS px 时，从这些声明可以直接推出每个盒的位置：
+在宽 720 CSS 像素的视口里，以左上角为 `(0, 0)`，向下累加各块高度和间距。
 
-- `main` 宽 720，四边 padding 24，所以内容区从 `(24, 24)` 开始，宽 `720 − 2×24 = 672`。
-- 标题、图片、工具栏、列表是纵向排列的块，第一行报表的上边是 `24 + 30 + 12 + 180 + 12 + 36 + 12 = 306`。
-- 两个按钮在 flex 行内横排：第一个覆盖 `x = 24…152`，加 8px 间隙后第二个覆盖 `160…288`。
-- 两行各高 34，边界是 `306–340` 和 `340–374`；`main` 底边再加 24 的 padding，高 `374 + 24 = 398`。
+1. `main` 宽 720，左右各扣 24 的内边距，内容区宽 `720 − 2×24 = 672`。顶部也有 24 的内边距，所以标题从 `y = 24` 开始，高 30，到 `y = 54`。
+2. 标题下留 12，图片从 `y = 66` 到 `246`。再留 12 到 `258`，工具栏高 36，到 `294`。工具栏里的两个按钮横排，各宽 128，中间留 8，所以它们的左右边分别是 `24、152` 和 `160、288`。
+3. 工具栏下再留 12，第一行从 `y = 306` 开始。两行各高 34，分占 `306–340` 和 `340–374`。`main` 再加底部 24 的内边距，总高 `374 + 24 = 398`。
 
 > [!example] 实测核对：headless Chrome 157.0.8103.50
 > 把 `<main>` 子树放进测量页并应用上面的 CSS，图片用本地 `data:` 占位替代。测得 `innerWidth = 720`、`innerHeight = 433`、`devicePixelRatio = 1`。`getBoundingClientRect()`（后文几何 API 一节详解）读数以视口左上为原点、单位 CSS px，与手算一致：
@@ -72,13 +73,15 @@ button svg { display: block; width: 16px; height: 16px; flex: none; }
 > | `ol#reports` | `24, 306` | `672 × 68` | 下边 `374` |
 > | May 行 / April 行 | `24, 306` / `24, 340` | 各 `672 × 34` | `306–340`、`340–374` |
 >
+> 图对应点击前的读数。沿图片、工具栏和两条列表项的上边缘，可以逐段核对纵向坐标。
+>
 > ![720 CSS 像素视口中报表标题、图片、按钮行与两条列表项的纵向位置](resources/browser-basics-layout-geometry.svg)
 
-这条链说明了流式布局的依赖：后面的块位置取决于前面内容的尺寸。所以图片写明 `width` 和 `height` 才能让布局在字节到达前就按 `320×180` 留位（见[打开一个 URL 后，页面怎样变得可见又可交互？](./from-url-to-interactive-page.md)）；没写尺寸的图片、晚到的字体会在到达后改变前面盒子的尺寸，后面的内容跟着移动。排序后 April 行和 May 行交换了 DOM 顺序，于是 April 的盒落到 `306–340`，May 落到 `340–374`。
+这个例子里，点击只交换两个等高行的位置。April 移到 `306–340`，May 移到 `340–374`，前面各块的坐标照旧。如果改的是前面盒子的高度，后面的盒也要跟着移。摘要图能提前留出 `320×180`，在这里是因为 CSS 已给了明确的宽高。只有 HTML 宽高、还要让图片随容器缩放时，怎样留位见[图片的宽高属性](./images-and-media-loading.md#宽高属性怎样防止布局跳动？)。
 
 ## 布局结果怎样变成屏幕上的像素？
 
-布局只给出盒子和文字片段的几何，没有画出字形或背景。绘制阶段按 CSS 绘制顺序把几何、颜色、图片等转成有顺序的绘制项；一个元素可能产生多个绘制项，例如背景和文字。图片未解码时，它的框已参与布局，图像内容要等资源可用。
+布局交出盒子和文字片段的几何。绘制还要决定每个位置画什么、按什么顺序画，例如先画一行的背景、再画文字。摘要图的盒子可以已经占位，真正的图像像素则要等图片可用。把这些绘制内容转成像素，再把各部分组装到一起，才能显示一帧。
 
 之后的步骤因引擎而异，下面以一个公开实现为例。
 
@@ -96,13 +99,13 @@ button svg { display: block; width: 16px; height: 16px; flex: none; }
 
 ![同一报表从已提交的绘制数据与图层进入相邻 tile 栅格区域，再由合成帧描述标题、图片、按钮和两条列表项](resources/browser-basics-tiles-to-frame.svg)
 
-图中的 `3×4` 网格是教学假设：每格 `240×100 CSS px`，最下排高 98px，正好铺满 `main` 的 `720×398`（`3×240 = 720`，`3×100 + 98 = 398`）；`main` 完整位于 `720×433` 的视口内，下方还有 35px 空白。它不代表 Chromium 实际的图块尺寸或图层数量，真实引擎按视口、失效范围、图层属性和设备条件决定更新哪些图块。网格线和虚线只是定位参考，合成帧描述的画面里没有它们。
+图沿用点击前的报表布局。先在上半部分看一张摘要图从 `(24, 66)` 到 `(344, 246)`，跨了 2 列、3 行。每个相交的 tile 只生成自己范围内的图片像素，组成帧后看不到 tile 的边线。为便于手算，图用 `3×4` 的教学网格，宽 `3×240 = 720`，高 `3×100 + 98 = 398`，正好覆盖 `main`。视口比它高 `433 − 398 = 35px`。真实引擎按图层属性、视口、失效范围和设备条件安排图块。
 
 Firefox 的公开说明也从 DOM/CSS 得到布局 frame，再生成 WebRender 显示列表、场景和帧，具体表示和进程安排不同。所以这些阶段名只描述 Chromium，不是网页标准规定的固定流水线。
 
 ## 一次改动会让哪些结果失效？
 
-报表页的点击让 DOM 顺序变了，浏览器要在后续渲染机会更新受影响的部分。改什么决定了哪些数据失效：
+点击结束，April 和 May 在 DOM 中已交换。对刚才那份固定尺寸的布局，标题和图片还在原位，两行的几何对应关系需要更新。若 CSS 还按行号配色，行序变化也可能使一些旧样式失效。下表用几种改动对照会受影响的结果。
 
 | 对报表页做什么 | 可能要更新什么 | 仅凭操作名称推不出什么 |
 |---|---|---|
@@ -133,7 +136,7 @@ reflow (重排)和 repaint (重绘)是常见的工程说法，指“重新布局
 
 ### 用一组固定数字对照 offsetWidth 与 clientWidth
 
-两个元素都声明 `width: 320px`、左右 padding 16px、border 1px，只有 `box-sizing` 不同；假设横排书写、没有占空间的滚动条：
+用两个独立的盒子看清同一个 `width` 为什么能读出不同的数。两个盒子都声明宽 320px，左右 padding 各 16px、border 各 1px，`box-sizing` 决定 320px 写在图中哪条边上。假设横排书写、滚动条不占布局空间。
 
 ~~~css
 .content-box { box-sizing: content-box; width: 320px; padding-inline: 16px; border: 1px solid; }
@@ -151,7 +154,7 @@ margin 不在这两个值里，所以它们都不能直接当作元素与相邻�
 
 ### 滚动区域与 scrollTop
 
-`scrollHeight > clientHeight` 只说明滚动区域比客户区高，不证明用户能滚动：
+例如要判断报表卡片里的说明文字是不是比盒子高，需要比较内容能延伸到哪里和盒子能显示多少。`scrollHeight > clientHeight` 表示内容超出可用高度。还能不能通过拖动或脚本滚动，要再看 `overflow`。
 
 ~~~javascript
 const hasVerticalOverflow = element.scrollHeight > element.clientHeight;
@@ -159,7 +162,7 @@ const currentY = element.scrollTop;
 element.scrollTop = 0; // 在普通向下溢出的例子中，回到滚动起点
 ~~~
 
-`overflow: hidden` 裁剪内容、不让用户直接滚动，但脚本仍能写 `scrollTop` 滚动它；`overflow: visible` 把溢出画在盒外，不形成滚动区域，写入 `scrollTop` 不起作用。
+`overflow: hidden` 会裁剪内容，用户不能直接滚动，脚本仍可以写 `scrollTop` 移动滚动位置。`overflow: visible` 可以读到溢出的高度，但这个盒子没有形成可滚动的容器，写入 `scrollTop` 不会移动它。
 
 书写方向会改变零点。`direction: rtl` 的横向溢出容器从右端开始，初始 `scrollLeft = 0`，向左滚动时读数为负。设 `scrollWidth = 240`、`clientWidth = 100`，可滚动距离是 `240 − 100 = 140`，合法范围就是 `−140…0`；写入正数会被限制回 0。带弹性回弹的浏览器还可能在用户拖过边界时暴露范围外的偏移，这是实现差异。所以判断“已到顶 / 已到底”时，要结合方向和范围，不能假设偏移总是非负整数。
 
@@ -170,19 +173,19 @@ element.scrollTop = 0; // 在普通向下溢出的例子中，回到滚动起点
 
 ### offsetLeft 相对谁：offsetParent 的三种情况
 
-`offsetLeft` / `offsetTop` 按以下三种情况取值：
+拖动示例用 `offsetLeft` / `offsetTop` 记卡片在容器里的起点。要把读数加上指针位移，需要先知道这两个值从哪里开始量。
 
 1. **元素是 `body`，或没有布局盒**：返回 0。
 2. **其他元素的 `offsetParent` 为 `null`**：返回第一个盒片段的边框边缘相对初始包含块原点的位置。例如没有祖先为固定定位建立包含块时，`position: fixed; left: 55px; top: 30px` 的元素得到 `offsetParent === null`，`(offsetLeft, offsetTop) = (55, 30)`；此时初始包含块原点与布局视口左上角重合。
-3. **`offsetParent` 存在**：子元素第一个边框盒片段的边框边缘，减去父元素第一个盒片段的 padding edge。padding edge 指 padding 区靠边框的外缘，不是 content 与 padding 的分界。
+3. **`offsetParent` 存在**：从元素第一个盒片段的边框外缘，减去 `offsetParent` 第一个盒片段的 padding edge，即内边距靠边框的一侧。
 
-`offsetParent` 的选取还要考虑定位方式、表格结构、包含块、缩放和 Shadow DOM 边界，它不总是最近的定位祖先（包含块规则见[定位元素参照谁，为什么大 z-index 还会被盖住？](../html-css/positioning-and-stacking.md)）。上一章拖动卡片时，卡片绝对定位在 `position: relative` 的容器里，容器就是它的 `offsetParent`，所以 `offsetLeft` 和 CSS `left` 量的是同一个起点。
+`offsetParent` 的选取由定位方式、表格结构、包含块等条件决定，见[定位元素参照谁](../html-css/positioning-and-stacking.md)。拖动卡片时匹配的是第三种。容器设了 `position: relative`，卡片绝对定位，容器就是它的 `offsetParent`。卡片没有外边距，`left: 0; top: 0` 对齐容器边框内侧，起点便是 `(0, 0)`。
 
 ### getBoundingClientRect 与 transform
 
-前面的属性都忽略 transform。要知道元素在视口里实际占据的范围，用 `getBoundingClientRect()`：它先取元素的 client rect 列表（每个盒片段一个矩形，已计入元素自身和祖先的 transform），对普通非零片段求最小的轴对齐包围矩形。元素没有布局盒时返回全 0 的矩形。坐标以 layout viewport (布局视口)左上角为原点。
+`offsetWidth` 一类的 offset 属性按布局结果取值，忽略 `transform`。要量变换后的范围，用 `getBoundingClientRect()`。它先拿到每个盒片段经变换后的矩形。对下面这种有宽有高的普通片段，结果是能包住它们的最小轴对齐矩形。没有布局盒时返回全 0 的矩形。坐标以 layout viewport (布局视口)左上角为原点。
 
-一个可以手算的例子：文档没有滚动或缩放，祖先没有 transform。
+用一个单独的元素看布局宽度和变换后矩形为什么不同。把 `#target` 放在 `body` 内，假设没有定位或变换过的祖先，也没有滚动或缩放。
 
 ~~~css
 #target {
@@ -194,8 +197,8 @@ element.scrollTop = 0; // 在普通向下溢出的例子中，回到滚动起点
 ~~~
 
 1. 布局边框盒宽 `100 + 2×2 = 104`、高 `40 + 2×2 = 44`。`offsetWidth` / `offsetHeight` 忽略变换，仍是 `104 × 44`。
-2. `transform` 列表从左到右相乘成一个矩阵，作用到点上时右侧的函数先生效：先以左上角为原点 `scale(1.5)`，再 `translate(20px, 12px)`。左上角在缩放中不动，平移后从 `(100, 100)` 移到 `(120, 112)`。
-3. 宽高变为 `104 × 1.5 = 156`、`44 × 1.5 = 66`。所以 `rect.left = 120`，是视口原点到左边缘的坐标，不是宽度。
+2. CSS 按声明顺序把变换矩阵相乘，应用到点上时右侧函数先作用。这里以原来的左上角为原点先放大，再平移。左上角在缩放中不动，向右 20、向下 12 后，视口坐标从 `(100, 100)` 变成 `(120, 112)`。
+3. 尺寸来自放大倍数，宽 `104 × 1.5 = 156`，高 `44 × 1.5 = 66`。所以图中的 `rect.left = 120` 是从视口原点量到左边缘的坐标，宽度另读 `rect.width`。
 
 ![transform 使边框盒从布局尺寸变为视口矩形；rect.left 是从视口原点到左边缘的距离](resources/dom-viewport-rect.svg)
 
@@ -204,7 +207,7 @@ element.scrollTop = 0; // 在普通向下溢出的例子中，回到滚动起点
 
 ### 判断元素是否与视口重叠
 
-有了视口矩形，就能判断元素是否与布局视口有面积大于 0 的重叠。标准模式下根元素的 `clientWidth` / `clientHeight` 是扣除滚动条后的布局视口尺寸；只在边缘相接不算重叠：
+如果只是问两个矩形是否有重叠，可以直接比较四条边。标准模式下，根元素的 `clientWidth` / `clientHeight` 给出扣除占位滚动条后的布局视口尺寸。比如元素的左边刚好等于视口宽度时，两者只有边缘相接，交叠面积为零。
 
 ~~~javascript
 function overlapsLayoutViewport(element) {
@@ -217,7 +220,7 @@ function overlapsLayoutViewport(element) {
 }
 ~~~
 
-函数名不叫“已可见”，因为它不检查祖先滚动容器的裁剪、遮挡、透明度或旋转后形状内的空白。移动端 pinch-zoom (双指缩放)放大或平移时，布局视口也不等于用户眼前的 visual viewport (视觉视口)。要和视觉视口比较，把 `window.visualViewport` 的 `offsetLeft`、`offsetTop` 当作视觉视口在布局视口中的左上角，四边界取 `(offsetLeft, offsetTop, offsetLeft + width, offsetTop + height)`，再按同样的条件比较。
+这个函数只检查两个矩形的重叠，裁剪、遮挡和透明度要另看。移动端 pinch-zoom (双指缩放)时，眼前的 visual viewport (视觉视口)可以只盖住布局视口的一部分。要测那一小块，把 `window.visualViewport` 的 `offsetLeft`、`offsetTop` 当作它在布局视口里的左上角，加上 `width` 和 `height` 得到右边和下边，再做同样的矩形比较。
 
 只想异步知道元素何时与视口或某个根相交时，`IntersectionObserver` 通常比反复读矩形更合适，用法见[图片和音视频该怎样写语义、定地址、选文件和定加载时机？](./images-and-media-loading.md)。
 
@@ -225,7 +228,7 @@ function overlapsLayoutViewport(element) {
 
 ### 读取必须返回当前值
 
-DOM 或样式写入后，浏览器通常只把样式或布局标记为“待更新”，继续运行 JavaScript，把计算留到下一次渲染更新。但几何 API 必须返回调用这一刻的值。如果此前的写入让返回值依赖的数据失效，浏览器就要在返回前同步重算样式或布局；数据仍有效时，读取直接复用结果。
+假设一次点击里先把 April 移到第一行，紧接着读它的 `getBoundingClientRect().top`。正常情况下，浏览器可以先把布局标为待更新，等脚本结束后再处理。此刻读取却要求给出新位置，浏览器得先把必要的样式和布局算完，才能让 JavaScript 继续。如果早先的改动没影响这次读数，浏览器就可以复用已有结果。图中的分岔取决于读取需要的数据是否已更新。
 
 ![几何读取遇到失效布局时，浏览器先同步更新再把当前值交回脚本](resources/geometry-read-flow.svg)
 
@@ -233,7 +236,7 @@ DOM 或样式写入后，浏览器通常只把样式或布局标记为“待更�
 
 ### 把读和写分批
 
-为了单独观察读写顺序，换一个与报表无关的小例子：两个普通块元素，没有最小 / 最大宽度约束和变换，边框盒宽分别是 100px 和 160px，任务是各加宽 10px。`border-box` 让声明的 `width` 就是边框盒宽度，目标值是 110px 和 170px。
+用两个彼此不影响宽度的普通块隔离读写顺序的成本。它们的边框盒分别宽 100px 和 160px，没有最小、最大宽度约束和变换。目标是各加宽 10px，再核对读回的宽度。`border-box` 让脚本可用同一个边框盒口径读写。
 
 ~~~html
 <div id="width-demo">
@@ -246,11 +249,15 @@ DOM 或样式写入后，浏览器通常只把样式或布局标记为“待更�
 #width-demo .item { box-sizing: border-box; padding: 4px; border: 1px solid; }
 ~~~
 
-下面两种写法各自从相同的初始宽度运行，不是先后执行。第一种每写一个宽度就立刻读回；写入让布局失效，紧接着读取就逼浏览器当场算布局，每一项都付一次：
+两种写法都先取出同一批元素，各自从 100px、160px 开始。
 
 ~~~javascript
 const items = Array.from(document.querySelectorAll("#width-demo .item"));
+~~~
 
+逐项写后读时，每次写入让布局过期，随即又要得到当前宽度。
+
+~~~javascript
 const widthsAfterEachWrite = [];
 for (const item of items) {
   item.style.width = (item.offsetWidth + 10) + "px";
@@ -268,7 +275,7 @@ items.forEach((item, index) => {
 const widthsAfterBatch = items.map((item) => item.offsetWidth);
 ~~~
 
-批量版本先读到 `[100, 160]`，再写入两个新值；末尾第一次读取一次处理两项变更，第二次读取复用刚更新的结果。两种写法的最终宽度都是 `[110, 170]`。
+逐项版本写入 110px 就立即读回一次，写入 170px 再读回一次。批量版本先读到 `[100, 160]`，两次写入之间没有读取。末尾第一次读取时可以处理两项变更，第二次就能复用更新后的布局。两个版本最终都读到 `[110, 170]`。
 
 > [!example] 实测：headless Chrome 157.0.8103.51 的布局次数
 > 探针在开始记录前先读一次两个元素的 `offsetWidth`，保证初始布局已算好；然后用 Chrome DevTools Protocol（CDP）记录脚本段内的 `Layout` 完成事件。逐项写后读观察到 2 次布局，批量读写并在末尾读回观察到 1 次。若开始时布局本已失效，批量代码开头的读取也会先触发一次更新。这只说明这个小例子里读写次序的影响，不证明任何批量写法在所有页面都更快。
@@ -277,13 +284,15 @@ const widthsAfterBatch = items.map((item) => item.offsetWidth);
 
 ## 跨浏览器的结论停在哪一层？
 
-Web 平台规定的是可观察结果：DOM 状态、CSS 计算出的几何、几何 API 的返回值，以及渲染机会何时出现。它不要求各浏览器共享同一条内部管线。所以能跨浏览器成立的解释停在“输入状态、哪些数据失效、画面结果”这一层；pre-paint、tile、Viz、GPU 纹理这些名称只描述 Chromium 的实现，实际设备还可能用不同的栅格后端或回退路径。具体的性能判断要看目标引擎的录制。
+用 Web 标准解释点击后的 DOM 状态、应该得到的几何及 API 读数。要判断浏览器为此做了多少工作，再看目标引擎的性能录制。上面的 pre-paint、tile 和 Viz 是读 Chromium 录制时可能用到的名称。
 
 报表增长到成千上万行时，要先分清网络传输、服务端查询、客户端计算和已挂载节点的样式与布局成本。虚拟滚动主要减少同时挂载的 DOM 节点，不会减少已下载的数据，也不消除对全量数据的计算，见[长列表的成本在哪里，分页和虚拟化各省掉什么？](../delivery/long-lists-pagination-and-virtualization.md)。
 
 ## 画面跟上了，地址还没有
 
-到这里，点击产生的 DOM 变化已经走完样式、布局、绘制和合成：下一帧里 April 在 `306–340`，May 在 `340–374`，“最早优先”按钮的 `aria-pressed` 已是 `"true"`。脚本也知道该用哪个几何 API 量哪种盒子，以及怎样避免逐项写后读造成的强制布局。还没跟上的是地址栏：它仍然是 `/reports/42?sort=recent#summary`，刷新或分享链接会回到最近优先。点击后该用哪种方式改写 URL、前进和后退怎样恢复排序，由[地址变了，浏览器什么时候加载新文档，界面状态何时该写进 URL？](./navigation-history-and-url-state.md)接手。
+画面里 April 已在 May 上方。与此同时，摘要图的盒子能先布好局，再等图片到达。顺读可先沿这个问题看[图片和音视频支线](./images-and-media-loading.md)，弄清资源何时请求、怎样留位。
+
+主线接下来处理点击留下的另一个问题。地址仍是 `/reports/42?sort=recent#summary`，刷新或分享得到的还是最近优先。见[怎样让前进、后退和分享都恢复应有的排序](./navigation-history-and-url-state.md)。
 
 > [!info]- 来源
 > - **渲染机会与更新渲染（概览、失效表、跨浏览器结论）。** [WHATWG HTML §8.1.7 Event loops, update the rendering](https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering)，Living Standard，更新于 2026-11-11，核对于 2026-11-12。规范定义渲染机会和更新渲染中的样式、布局等步骤；绘制、栅格化和合成的分层是概念说明。
@@ -293,7 +302,7 @@ Web 平台规定的是可观察结果：DOM 状态、CSS 计算出的几何、�
 > - **报表页布局实测。** 本地 headless Chrome `157.0.8103.50`，720×433 视口、DPR 1，`getBoundingClientRect()` 读数；只核对教学 CSS 下的几何。
 > - **几何 API 对照表。** `offsetWidth` / `offsetHeight` 忽略变换、量边框盒片段：[W3C CSSOM View §7, HTMLElement 扩展](https://www.w3.org/TR/cssom-view-1/#extensions-to-the-htmlelement-interface)；`clientWidth` / `clientHeight` 的 inline / 无盒返回 0、边框与滚动条、根元素例外，`scrollHeight` 根元素取较大值：[§6 Element 扩展](https://www.w3.org/TR/cssom-view-1/#extensions-to-the-element-interface)；CSS 像素：[§2.1](https://www.w3.org/TR/cssom-view-1/#css-pixels)。W3C Working Draft，2025-09-16，核对于 2026-11-12。
 > - **`box-sizing` 计算。** [CSS Sizing Level 3 §3.3, Box Edges for Sizing](https://www.w3.org/TR/css-sizing-3/#box-sizing)，W3C Working Draft，2026-09-04，核对于 2026-11-12。
-> - **`scrollTop` / `scrollLeft` 可写、范围与负向坐标。** [CSSOM View Editor’s Draft §6](https://drafts.csswg.org/cssom-view/#extensions-to-the-element-interface)，2026-11-05，IDL 为 `unrestricted double`；`overflow: hidden` 仍可程序滚动、`visible` 不形成滚动区域、滚动原点与 RTL：[CSS Overflow Level 3 §2.3、§3.1](https://drafts.csswg.org/css-overflow-3/)，Editor’s Draft，2026-08-13。取整读数来自本地 Chrome 157 合成页。
+> - **滚动尺寸与滚动能力。** [CSSOM View Editor’s Draft §6](https://drafts.csswg.org/cssom-view/#extensions-to-the-element-interface) 定义 `scrollHeight` 的测量和小数滚动位置。[CSS Overflow Level 3 §2.3、§3.1](https://drafts.csswg.org/css-overflow-3/) 定义滚动原点，以及 `hidden` 可用脚本滚动、`visible` 不形成滚动容器。取整读数来自本地 Chrome 157 合成页。
 > - **弹性回弹暴露范围外偏移是实现差异。** [CSSWG issue 4011](https://github.com/w3c/csswg-drafts/issues/4011)、[WebKit bug 198597](https://bugs.webkit.org/show_bug.cgi?id=198597)，2026-11-12 核对时仍无统一约定；未实测 Safari。
 > - **`offsetParent` 三分支与 `getBoundingClientRect()` 片段联合、快照、零尺寸片段规则；布局视口、视觉视口及其偏移。** [W3C CSSOM View §2、§6–7、§12](https://www.w3.org/TR/cssom-view-1/)，W3C Working Draft，2025-09-16，核对于 2026-11-12。零尺寸片段的 Chrome 行为来自本地 Chrome 157.0.8103.51 合成页。
 > - **transform 函数的合成顺序。** [CSS Transforms Level 1 §2, Transform Rendering Model](https://drafts.csswg.org/css-transforms/#transform-rendering)，Editor’s Draft，2025-11-30。

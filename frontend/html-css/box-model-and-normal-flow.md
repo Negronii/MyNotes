@@ -1,10 +1,10 @@
 # 盒子的尺寸怎样计算，块和浮动怎样在流里排开？
 
-层叠决定了每个元素最后拿到哪些声明（见[多条 CSS 声明冲突时谁赢](./css-cascade-and-inheritance.md)）。本章接着回答：尺寸声明怎样变成盒子的实际宽高，块、浮动和外边距又怎样在 normal flow (普通流) 里排开。例子沿用主线一的报表页 `/reports/42`，只看页面上的几个块：筛选面板、带“异常”徽标的摘要卡和上下排列的状态卡。数值都是为了便于手算而设定的，标明 Chromium 实测的除外。
+筛选面板的父级有 `360px` 宽，[层叠之后](./css-cascade-and-inheritance.md)，面板也拿到了 `width: 360px`。加内边距、边框和外边距后，它为什么反而超出了父级？先算清它实际占多宽，再看不用指定宽度时，normal flow (普通流) 怎样把块、浮动旁的文字和相邻外边距排开。本章从报表页取几个布局片段独立演算，标有 Chromium 的数值是实测。
 
 ## width 量的是哪一层盒
 
-每个元素生成的盒子由内到外分四层：content box (内容盒)、padding box (内边距盒)、border box (边框盒) 和 margin box (外边距盒)。margin 在边框外，背景透明，只负责和别的盒子拉开距离。
+一个盒子可以从内往外量四次。content box (内容盒) 只量内容，padding box (内边距盒) 再计入 padding，border box (边框盒) 加上边框，margin box (外边距盒) 还计入透明的外边距。要知道背景和边框画到哪里，量边框盒。要知道在计算间距时要留出多宽，还得看外边距盒。
 
 给 `width` 或 `height` 写固定值时，`box-sizing` 决定这个值量的是哪一层：
 
@@ -15,9 +15,9 @@
 
 ### 用筛选面板逐层演算
 
-筛选面板放在内容区宽 `360px` 的父级里，左右各有 `16px` padding、`1px` border 和 `12px` margin。面板从父级内容区左边界 `x=0` 开始排，左边框因此落在 `x=12px`。
+父级的内容区宽 `360px`。面板左右各有 `16px` padding、`1px` border 和 `12px` margin。以父级内容区左边缘为 `x=0`，从左往右排，先经过左 margin，所以面板的边框盒从 `x=12px` 开始。
 
-为了只看固定宽度的效果，例子排除了会改写尺寸的因素：面板用 `inline-block`，让 `width` 生效、又不触发下一节块盒的“过约束”调整；父级不换行；不设最小/最大宽度，也不放进 Flex 或 Grid。
+三种写法各放一个面板在独立父级里。这里临时用 `inline-block`，让固定宽度和两个 margin 都按给定数值生效。下一节再把面板放回普通的块布局。
 
 ~~~css
 .track { width: 360px; white-space: nowrap; }
@@ -32,7 +32,7 @@
 .panel.border-box.fit { width: 336px; }
 ~~~
 
-下图三行分别对应 `panel`、`panel border-box` 和 `panel border-box fit`，每行各在一个独立的 `360px` 父级里。虚线是父级内容区边界，斜线是透明的 margin。
+图中三行依次对应 `panel`、`panel border-box` 和 `panel border-box fit`。从右侧虚线（父级内容区右缘）分别量到面板边框盒与外边距盒的右缘，就能看出画出来的部分和留出来的空间各超出多少。
 
 ![固定宽度子项的content-box、border-box与父级边界尺寸](resources/box-model-and-bfc-width-comparison.svg)
 
@@ -60,7 +60,7 @@
 
 ## 不写 width 时，块盒怎样放满父级
 
-普通流里的非替换块级盒满足一个等式：
+普通流里，上下相邻的块先各自用可用宽度算出尺寸。在本例里，面板的 containing block (包含块) 就是父级的内容区。对这种内容由自身子元素组成的块，浏览器在确定使用值时满足下式。等式里的 `width` 量内容部分，`box-sizing` 决定 CSS 声明该怎样换算到这一项。
 
 ```text
 margin-left + border-left + padding-left + width
@@ -69,13 +69,13 @@ margin-left + border-left + padding-left + width
 
 `width: auto` 时，浏览器取让等式成立的宽度。把筛选面板改成 `display: block` 并删掉 `width`，内容宽度就是 `360 − 12 × 2 − 1 × 2 − 16 × 2 = 302px`，边框盒 `336px`，margin box 恰好 `360px`，和上表第三行相同，却不需要手算。所以想让块“放满父级”，保持 `width: auto` 就够了。写 `width: 100%` 反而要小心：在 `content-box` 下它把内容盒设成 `360px`，再加 padding 和 border 就越界。
 
-如果 `width` 和两侧 margin 都写了固定值，等式通常不成立，这叫 over-constrained (过约束)。包含块为从左到右书写时，浏览器忽略 `margin-right` 的声明值，改用让等式成立的值。块盒写 `width: 360px` 时，`margin-right` 的使用值变成 `360 − 12 − 394 = −46px`，边框盒右缘照样在 `406px`。上一节用 `inline-block`，就是为了不让这条规则掺进演算。
+如果 `width` 和两侧 margin 都写死，再加上内边距和边框后等式不成立，就叫 over-constrained (过约束)。包含块从左到右书写时，浏览器重算右 margin 的使用值。面板若按默认 `content-box` 写 `width: 360px`，边框盒仍是 `394px`，右 margin 变成 `360 − 12 − 394 = −46px`。等式平衡了，边框右缘仍在 `406px`。这正是上节用 `inline-block` 隔开的影响。
 
-行内盒不认 `width`。普通 `span` 这样的 non-replaced inline box (非替换行内盒) 的宽度由内容决定，写 `width` 不生效；`img` 这类替换元素除外。`inline-block` 对外像一个字一样排在行里，对内按块盒规则计算宽高，所以 `width` 和 `height` 对它生效。
+普通 `span` 属于 non-replaced inline box (非替换行内盒)，它随文字排版，`width` 不生效。`img` 的内容来自外部图像，可以给它指定宽度。给 `span` 设置 `inline-block` 后，它作为一个整体排在行内，外面可以用 `width` 和 `height` 设这个整体的尺寸。
 
 ## 用边框画一个小三角
 
-边框也占几何空间，这一点可以用来画三角。内容宽高和 padding 都为零时，四条等宽的实线边框在中心汇合，各自成为一个三角形（下图是按 CSS 边框几何画的示意，放大 4 倍）。只给左边框着色，其余三边透明，就露出一个朝右的三角：
+想在排序按钮的文字旁画一个小箭头，可以借用边框占据的空间。把内容宽高和 padding 设为零，四条等宽的实线边框就会向中心收尖。图的左半画出四条边，右半给其余三边设透明，只留下尖端朝右的左边框。
 
 ![零尺寸盒子的四条边框收尖到中心，只显示左边框时形成向右三角](resources/box-model-border-triangle.svg)
 
@@ -91,9 +91,9 @@ margin-left + border-left + padding-left + width
 }
 ~~~
 
-用在空 `span` 上时，`inline-block` 让宽高声明生效。透明的三条边框虽然不着色，仍然占位，所以边框盒是 `20 × 20px`。`padding: 0` 和 `border-radius: 0` 保证尖角。
+用在空 `span` 上时，`inline-block` 让宽高声明生效，`currentColor` 沿用文字颜色。透明边框仍然占位，横、纵方向各加两条 `10px` 边框，得到 `20 × 20px` 的边框盒。
 
-需要三角随盒子尺寸缩放时，可以改用 `clip-path` 裁切背景。下面画一个朝下的三角：多边形的百分比坐标以盒子左上角为原点、y 向下增加，三个点依次是左上、右上和底边中点。
+需要三角随盒子尺寸缩放时，可以用 `clip-path` 裁切背景。下例用 `aspect-ratio: 1` 得到正方形，从其左上角出发、沿 y 轴向下量，取左上、右上和底边中点三个百分比坐标，画出一个朝下的三角。
 
 ~~~css
 .caret-down {
@@ -109,9 +109,9 @@ margin-left + border-left + padding-left + width
 
 ## 父级为什么包不住浮动的徽标
 
-float (浮动盒) 脱离普通流，但仍会把旁边的 line box (行框) 挤窄，让文字绕着它排。普通块计算自动高度时，不直接算上内部浮动的底边；只有浮动把行框挤窄、文字因此多出几行时，块才会间接变高。
+另一张摘要卡希望文字先贴着“异常”徽标排，超过徽标的底边后可以用回整行宽。左右分成两列会让文字一直留在右列。float (浮动) 可以让文字沿着徽标绕排。徽标脱离普通流，但会挤窄旁边的 line box (行框)，也就是每一行文字实际可用的那条区域。普通块的自动高度按流中的内容算，只有绕排让文字多出几行时，它才会间接变高。
 
-摘要卡就是这样出问题的。卡片宽 `360px`，根字号 `16px`；“异常”徽标左浮动，宽高各 `3rem`，右 margin `8px`；文字行高 `20px`：
+这次用一张 `360px` 宽的卡片演算。`3rem` 按根字号 `16px` 算，徽标宽高各 `48px`，右 margin `8px`，文字行高 `20px`。
 
 ~~~html
 <div class="summary">
@@ -135,25 +135,25 @@ html { font-size: 16px; }
 
 徽标是 `48 × 48px`，加上右 margin 共占 `56px`，所以文字旁的行框宽 `360 − 48 − 8 = 304px`。段落的块盒本身仍是 `360px` 宽，只是行框被浮动挤窄。文字在 Chromium 中实测约 `162px` 宽，一行就放得下，于是普通块卡片的自动高度只有这一行的 `20px`，徽标在卡片背景下方露出 `48 − 20 = 28px`。
 
-旧样式可以用下面的 clearfix，把一个流内辅助盒放到浮动下方，卡片背景就会跟上。如果只维护既有浮动布局且没遇到其他干扰，可以保留它。另一个做法是让卡片直接用 `display: flow-root` 创建 block formatting context (BFC，块格式化上下文)。根盒自己仍按外层上下文参与布局，内部依然可以让文字绕排。根高为 `auto` 时，会延伸到本 BFC 内浮动后代的 bottom margin edge (底部外边距边缘)，所以卡片高度增至 `48px`。代价是建立了新的排版边界，外部浮动和父子外边距的处理也会随之变化，见接下来两节。固定高度或最大高度仍会限制结果。
+要把徽标也留在卡片的背景里，可以给卡片加 `display: flow-root`，为里面建立一个 block formatting context (BFC，块格式化上下文)。它是一组一起计算浮动和块布局的盒子，卡片是这组布局的根，自己仍参加外层布局。BFC 根高为 `auto` 时会计入同组浮动的底部外边距边缘。图中行框仍绕排，变的是卡片背景的下边缘，从第 `20px` 延伸到 `48px`。固定高度或最大高度仍会约束它。新边界也会影响下一节的外部浮动和后面的父子 margin 折叠。
 
 ![普通块的自动高度不直接计入内部 float 的边缘；flow-root 根按本 BFC 浮动的底部 margin edge 扩展](resources/bfc-internal-float.svg)
 
-clearfix 的辅助盒可以用伪元素生成。
+旧代码常用 clearfix。它用伪元素在卡片末尾生成一个流内辅助盒，再让这个盒排在徽标下方。
 
 ~~~css
-.legacy-parent::after {
+.summary.clearfix::after {
   content: "";
   display: table;
   clear: both;
 }
 ~~~
 
-`clear: both` 把这个生成的盒放到前面浮动的下方。它是普通流子盒，参与父级自动高度，所以父级背景能延伸到浮动底部。但父级并没有成为 BFC 根，下面两节讲的“避开外部浮动”和“阻止父子 margin 折叠”，clearfix 都不提供。新代码只想包住浮动时，用 `flow-root`。
+`clear: both` 把辅助盒放到前面浮动的下方。这次卡片计入的是辅助盒的位置，背景也能延伸到浮动底部。仅维护包住浮动的旧布局时可以保留它。若还需要让卡片形成新的布局边界，用 `flow-root`。
 
 ## BFC 根怎样避开旁边的浮动
 
-上一节的浮动在 BFC 根内部。反过来，浮动也可能在 BFC 根外面、与它并排。若两者属于同一个外层 BFC，BFC 根的边框盒不能与该浮动的 margin box 重叠。空间不够时，根可以变窄，也可以移到浮动下方。
+上节改变的是卡片会不会包住自己的浮动。现在把浮动放到另一张提示卡旁边，观察两者会不会重叠。普通块的背景可以伸到浮动下方，只让行框绕排。提示卡若自己建立 BFC，且与外部浮动同属一个外层 BFC，它的边框盒就要避开浮动的 margin box。放不下时，可以变窄或落到浮动下方。
 
 外层容器宽 `360px`，先放一个 `120 × 80px` 的左浮动，再放一个自身建立 BFC 的提示卡。浮动和提示卡都没有 margin、padding 或 border；有的话，避让比较的仍是浮动的 margin box 和根的 border box。
 
@@ -164,16 +164,16 @@ clearfix 的辅助盒可以用伪元素生成。
 .note.fixed { inline-size: 300px; }             /* 固定宽度 */
 ~~~
 
+图中两幅都从 `360px` 宽的外框出发，蓝色是浮动，绿色是提示卡。改变的是提示卡的宽度设置。
+
 ![相同外层 BFC 中的 float 与内层 BFC 根：自动宽度并排，固定宽300px的测量结果移到下方](resources/bfc-external-float.svg)
 
 > [!example] Chromium 149.0.7827.55 实测
 > 自动宽度的提示卡从 `x=120px` 开始，占满剩余的 `360 − 120 = 240px`；固定为 `220px` 时仍能并排，右边余 `20px`；固定为 `300px` 时放不进 `240px`，提示卡移到浮动下方 `y=80px` 处。规范只要求两者不重叠，并没有为所有空间条件规定唯一的处理方式，所以这些落点是该浏览器在这组数值下的结果。
 
-普通块没有这种避让：它的边框盒会伸到浮动下面，只有里面的行框被挤窄。
-
 ## 相邻 margin 什么时候折叠
 
-BFC 的另一个作用是划定 margin collapsing (外边距折叠) 的范围。在同一个 BFC 里，上下相接的普通流块的垂直 margin 会合成一段，而不是相加。
+两张状态卡上下挨着，分别设了 `24px` 和 `16px` 的外边距，实测间隔却只有 `24px`。在同一个 BFC 中，普通流相接的垂直 margin 可以合成一段，叫 margin collapsing (外边距折叠)。先找出哪两条 margin 真正相接，再计算合成值。
 
 ### 兄弟块之间
 
@@ -190,11 +190,13 @@ BFC 的另一个作用是划定 margin collapsing (外边距折叠) 的范围。
 .report-card + .report-card { margin-block-start: 16px; }
 ~~~
 
+图的斜线只标合并后的实际距离。左边是 CSS 片段中的两个正值。右边只把 B 的上 margin 改成 `−16px`，所以斜线区缩短到 `8px`。
+
 ![同一 BFC 内兄弟块级盒的24px与16px正 margin 合并，以及24px与负16px合并](resources/bfc-sibling-margins.svg)
 
 ### 父级和第一个子块之间
 
-`.panel` 是父级，`.first-row` 是它的第一个普通流子块。父级上边没有 border 或 padding、两条 margin 之间没有行框、子块也没有 clearance 时，父 margin `24px` 与子 margin `16px` 折叠成父级外侧的一段 `24px`，子盒紧贴父盒顶部，父级自动高度只有子盒的 `20px`。
+父子也可能共用同一段间隔。如果给筛选面板第一行加了上 margin，想让它与面板背景的上边缘留出距离，先看这条 margin 最后留在面板的内侧还是外侧。这里把 `.panel` 单独复位成普通块。它上边没有 border 或 padding，两条 margin 之间没有行框，首个子块 `.first-row` 也没有 clearance。于是父的 `24px` 和子的 `16px` 折叠到父盒外面，子盒紧贴父盒顶部，父级的自动高度就是子盒的 `20px`。
 
 ~~~css
 .sheet { display: flow-root; inline-size: 200px; }
@@ -220,7 +222,7 @@ BFC 阻止的只是盒内外跨边界的折叠。BFC 根自己的 margin 仍按�
 - `display: flow-root`：专门用来建立 BFC，不裁切内容，也不创建滚动容器。只想包住浮动或隔开 margin 时选它。
 - 浮动、绝对定位、`inline-block`、表格单元格和表格标题：也为内容建立格式化上下文，但它们自身还带着浮动、定位、行内排版或表格布局的行为。
 - Flex 和 Grid 容器：建立各自的格式化上下文，不是 BFC。相邻项目的 margin 不折叠，项目上写 `float` 也不会让它按浮动盒排布。
-- 块盒的计算值 `overflow` 为 `hidden`、`auto` 或 `scroll`：建立独立格式化上下文，同时让盒子成为 scroll container (滚动容器)。`hidden` 不显示滚动条，但脚本仍能滚动它；`auto` 只在内容溢出时显示滚动界面（在使用可见滚动条的平台上）；`scroll` 在这类平台上即使不溢出也显示滚动条。所以 `overflow: hidden` 不是“无副作用的 BFC 开关”：它会裁掉溢出内容（包括焦点轮廓），会改变 sticky 定位找到的滚动容器，还会让 Flex/Grid 项目的自动最小尺寸变成零。
+- 块盒的 `overflow` 计算值为 `hidden`、`auto` 或 `scroll` 时，建立独立格式化上下文，也建立 scroll container (滚动容器)。`hidden` 裁切溢出内容，包括被裁切边界挡住的焦点轮廓，脚本仍能滚动。会显示独立滚动条的平台上，`auto` 在实际溢出时出现滚动条，`scroll` 则会一直提供滚动界面。变成滚动容器后，sticky 的参照和项目自动最小尺寸也可能变化，见下方两节链接。
 - `overflow: clip`：裁切溢出，但本身不建立格式化上下文，也不成为滚动容器。另一轴设成 `visible`、`clip` 以外的值时，计算值里的 `clip` 可能变成 `hidden`，这时要按计算值判断。
 
 滚动容器对 sticky 的影响见[定位元素参照谁](./positioning-and-stacking.md#sticky%20为什么没有贴住)，对自动最小尺寸的影响见[Flex 和 Grid 怎样分空间](./flex-and-grid-layout.md#自动最小尺寸让项目拒绝收缩)。
@@ -229,7 +231,7 @@ BFC 阻止的只是盒内外跨边界的折叠。BFC 根自己的 margin 仍按�
 
 到这里，给定一组声明，可以算出每个块的边框盒宽度、它在父级里占多少空间，以及浮动和 margin 让它落在哪里。脚本要读这些结果时，各几何 API 量哪一层见[读几何值为什么会卡住脚本](../browser/rendering-pipeline-and-forced-layout.md)：例如 `offsetWidth` 读的是边框盒宽度（含占布局空间的滚动条），不含 margin，也不计 transform。
 
-普通流里的块只会从上到下堆叠。报表页的工具栏要在一行里分配剩余空间，摘要卡要对齐成列，这些交给下一章[Flex 和 Grid 怎样把空间分给每个项目](./flex-and-grid-layout.md)。
+筛选面板可以用 `width: auto` 占满一整行。工具栏里的链接、报表名和导出按钮却要共享同一行，摘要卡还要跨行对齐成列。固定间距扣完后，余量该给谁？见下一章[Flex 和 Grid 怎样把空间分给每个项目](./flex-and-grid-layout.md)。
 
 > [!info]- 来源
 > - **四层盒与 margin/padding 简写**（“width 量的是哪一层盒”）：CSS Box Model Module Level 3，W3C Recommendation 2024-04-11，§2.1、§3.2、§4.2，<https://www.w3.org/TR/css-box-3/#boxes-edges>。margin 在 border 外且背景透明；简写按一至四值分配边缘。访问于 2026-11-12。

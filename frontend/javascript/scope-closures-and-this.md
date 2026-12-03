@@ -1,20 +1,16 @@
 # 函数里的变量和 this 从哪来？
 
-沿用主线一的报表页。本章看它的两段代码：给排序按钮注册点击日志的 `attachLogger(elementId, label)`，以及把一行报表格式化成文本的处理器 `service.onReport(report)`。注册函数早已返回，点击时回调为什么还读得到 `label`？同一个处理器作为方法调用正常，取出来单独调用却抛 `TypeError`，变的又是什么？
+回到报表页的两个回调。给排序按钮注册日志后，`attachLogger(elementId, label)` 已经返回，点击时回调却还读得到 `label`。格式化 May 行的 `service.onReport(row)` 也能记住计数，但取出函数单独调用时会抛 `TypeError`。先找两个函数里的名字来自哪里，再看调用时谁提供 `this`。
 
 答案分两半。函数体里的变量按函数**定义**处的环境查找，closure (闭包)让这些绑定在外层调用返回后仍可访问；普通函数的 `this` 由每次**调用**的形式提供，闭包不保留它。本章先讲变量，再讲 `this`。
 
-以下代码块彼此独立，注释给出求值结果。标为 HTML 的代码要在浏览器里运行；含非严格函数的代码块要作为 classic script (经典脚本)运行，因为模块代码总是严格模式。
+除注明沿用前一段定义的例子外，代码块可以独立运行。涉及页面的代码在浏览器里运行。含非严格函数的示例要作为 classic script (经典脚本)运行，模块代码总是严格模式。
 
 ## 名称沿函数定义处的环境链查找
 
 读取一个标识符时，JavaScript 先在当前 lexical environment (词法环境)里找对应的 binding (绑定，即名称与值的关联)；找不到才去外层环境，逐层向外。“外层”指函数**定义**时所在的环境，不是调用它的地方。
 
-下面的代码里有三个 `label`。按执行顺序走一遍：
-
-1. 调用 `outer` 时，函数体执行前先做声明实例化：建立 `inner` 的绑定并创建函数对象。函数对象的内部槽 `[[Environment]]` 记下这次 `outer` 调用的环境。
-2. 函数体执行，初始化 `label = "outer"`，返回 `inner`。`outer` 调用结束了，但返回的函数仍引用那份环境，所以环境不会被回收。
-3. `callFromElsewhere` 调用这个返回值时，才为 `inner` 新建本次调用的环境，它的外层指向第 1 步记下的环境。
+下面有三个同名的 `label`，分别在顶层、定义 `inner` 的函数和稍后调用它的函数里。要找 `inner` 最终读到哪个，先区分它从哪里被取出、又在哪里被调用。
 
 ~~~javascript
 const label = "global";
@@ -38,7 +34,7 @@ function callFromElsewhere() {
 callFromElsewhere(); // ["outer", "inner"]
 ~~~
 
-`inner` 的环境里有 `detail`，没有 `label`，于是查找沿函数对象保存的外层环境继续，在 `outer` 那次调用里命中：
+调用 `outer()` 时，函数声明 `inner` 在函数体开始前就建立绑定，因此 `const read = inner` 能取到它。创建的函数对象记下本次 `outer` 调用的环境，规范用内部槽 `[[Environment]]` 表示这条引用。执行完 `label = "outer"` 后，`outer` 返回函数，这份环境仍能通过函数找到。稍后执行 `read()` 时才建立 `inner` 的本次调用环境，图里第一步从这里开始。
 
 ~~~mermaid
 flowchart TB
@@ -46,17 +42,17 @@ flowchart TB
   I -->|沿定义时的外层环境| O["outer 本次调用的环境<br/>label = outer；命中并停止"]
 ~~~
 
-调用者 `callFromElsewhere` 的环境（其中也有 `label`）不在这条链上。调用者能影响的只有实参，以及普通函数的 `this`。
+`callFromElsewhere` 虽然在调用栈上，也有同名的 `label`，但其环境不在图中的查找链上。这次调用若要传入自己的 `label`，可以把它作为参数交给 `inner`。
 
 图里的环境节点是规范描述名称查找用的抽象，引擎不必按这个形状分配对象。规范还用 execution context (执行上下文)描述正在执行的代码及其状态，用 environment record (环境记录)保存绑定。调用栈回答“哪些调用还没返回”，词法链回答“名称按什么顺序解析”：上例调用 `inner` 时，调用栈里有 `callFromElsewhere`，词法链里没有。
 
 ## 声明方式决定绑定建在哪里、何时可读
 
-上一节假设绑定已经存在且有值。绑定建在哪个环境、何时初始化，取决于声明方式：
+前一节读到的是已经初始化的 `label`。若块里和块外都声明了 `count`，在块内声明行之前读取它，会先命中哪一个绑定？先区分什么时候创建绑定，什么时候才能读出它的值。
 
 | 声明 | 绑定范围 | 初始化时机 | 重复声明与重新赋值 |
 | --- | --- | --- | --- |
-| `var` | 所在函数；在脚本或模块顶层时属于各自的顶层 | 进入作用域时就初始化为 `undefined`（与形参同名时沿用形参值）；`= 值` 要执行到这一行才运行 | 兼容的 `var` 可重复声明；可重新赋值 |
+| `var` | 所在函数；在脚本或模块顶层时属于各自的顶层 | 进入作用域时已可读，通常初始为 `undefined`；`= 值` 要执行到这一行才运行 | 兼容的 `var` 可重复声明；可重新赋值 |
 | `let` | 所在代码块，或脚本、模块顶层 | 进入作用域时建立未初始化的绑定，执行到声明才初始化；中间这段是 temporal dead zone (暂时性死区，TDZ) | 同一作用域不能重复声明；可重新赋值 |
 | `const` | 同 `let` | 同 `let`；必须写初始化式（`for...in` / `for...of` 头部除外） | 同一作用域不能重复声明；不能重新赋值 |
 
@@ -103,7 +99,7 @@ try {
 
 ## 各宿主的“顶层”不同
 
-只在浏览器页面运行的脚本可直接读 `window`。同一段代码进入 Worker 后就没有 `window`，放到 ECMAScript 模块里也不能靠 top-level `this`（顶层 `this`）取全局对象。需要跨宿主取当前 Realm (执行域，一套独立的全局对象和内建对象)的全局入口时，使用 `globalThis`。如果要访问页面独有的 DOM，则仍需确认这段代码在窗口里运行。
+词法查找可以一路走到脚本或模块的顶层，但“顶层名称”与“全局对象的属性”是两回事。下面以顶层声明和 top-level `this` (顶层 `this`)为例。跨宿主取当前 realm (执行域)的全局入口时可用 `globalThis`，访问页面独有的 DOM 则仍要在窗口环境运行。
 
 | 运行方式 | 顶层声明 | 顶层 `this` | 全局对象入口 |
 | --- | --- | --- | --- |
@@ -112,7 +108,7 @@ try {
 | Node.js CommonJS（CJS） | 都是模块包装函数内的局部绑定 | 包装函数收到的初始 `exports` 对象 | `globalThis` |
 | Node.js ECMAScript module（ESM） | 都是模块局部绑定 | `undefined` | `globalThis` |
 
-浏览器主线程的 `window` 代表窗口全局。Web Worker 有自己的全局环境，用 `self` 或 `globalThis` 访问，没有 `window`。
+浏览器窗口中的 `globalThis` 和 `window` 都给出 `WindowProxy` 这个全局入口。Web Worker 有自己的全局环境，用 `self` 或 `globalThis` 访问。
 
 ~~~html
 <script>
@@ -133,7 +129,7 @@ try {
 
 ## 闭包保留的是绑定，不是快照
 
-有了名称查找和初始化规则，就能准确地说闭包保留了什么：函数以后仍能访问它定义处可见的**绑定**，而绑定的值可以继续变化。
+报表服务的处理器能在每次调用后增加 `calls`，下一次再接着数。外层工厂早已返回，处理器依然沿定义处的环境找到同一份绑定，并能更新它。先去掉报表格式化，只看这份计数怎样保存。
 
 每次调用 `makeCounter(start)` 都建立一份独立的 `value`。`value++` 先读旧值，把加一后的值写回原绑定，再以旧值作表达式结果。所以第一次调用把 `value` 从 `10` 写成 `11` 并返回 `10`；第二次从 `11` 开始。
 
@@ -143,9 +139,10 @@ function makeCounter(start) {
   return () => value++;
 }
 
-const first = makeCounter(10);
-const second = makeCounter(-2);
-[[first(), first(), first()], [second(), second(), second()]];
+const countFromTen = makeCounter(10);
+const countFromMinusTwo = makeCounter(-2);
+[[countFromTen(), countFromTen(), countFromTen()],
+  [countFromMinusTwo(), countFromMinusTwo(), countFromMinusTwo()]];
 // [[10, 11, 12], [-2, -1, 0]]
 ~~~
 
@@ -230,7 +227,7 @@ sortButton.dispatchEvent(new MouseEvent("click"));
 // 控制台输出："Clicked: sort"
 ~~~
 
-只有起点、终点和时长时，可以用 [CSS 过渡](../html-css/transitions-and-animations.md#先按状态模型选机制)。脚本要逐帧计算位置时，可用 [`requestAnimationFrame` 将回调交给渲染更新](../browser/event-loop-tasks-and-rendering.md)。每次 `animate` 都建立 `element`、`from`、`to`、`duration`、`start` 这几份绑定。每一帧的 `update` 用它们按实际经过的时间算位置，再决定是否请求下一帧。`duration` 以毫秒计，须大于 `0`。
+点击只调用一次回调。再看报表更新提示条：如果脚本负责逐帧移动，每一帧都要读同一个起点、终点和开始时间。`requestAnimationFrame` 让浏览器在渲染更新中调用 `update`，而 `update` 保留的是这次 `animate` 调用的五个绑定。只需要从一个位置过渡到另一个时，可以交给 [CSS 过渡](../html-css/transitions-and-animations.md#先按状态模型选机制)。这里保留脚本写法，专门观察同一份绑定怎样被多次读取，`duration` 传入正毫秒数。
 
 ~~~javascript
 function animate(element, from, to, duration) {
@@ -253,43 +250,44 @@ document.body.append(banner);
 animate(banner, 0, 100, 1000);
 ~~~
 
-进度到 `1` 时 `left` 停在 `100px`，不再请求下一帧。`position: relative` 只移动绘制位置，元素在正常流中占的空间不变。rAF 回调在事件循环里的位置见[事件循环怎样安排任务、微任务和渲染？](../browser/event-loop-tasks-and-rendering.md)。
+若某次回调离 `start` 恰好经过 `250 ms`，它会用同一份 `duration = 1000` 算出进度 `0.25`，将 `left` 设为 `25px`。进度达到 `1` 时左偏移停在 `100px`，这一帧之后不再请求下一帧。`position: relative` 让元素偏移之后仍占据正常流中的原位置。回调的调度见[事件循环中的渲染更新](../browser/event-loop-tasks-and-rendering.md)。
 
 闭包保留绑定，会不会造成内存泄漏？语言只保证返回的函数仍能读到它用到的绑定；引擎通常只保留闭包实际可能用到的部分。数据能否回收取决于可达性：长期挂着的监听器让它的闭包和闭包引用的数据一直可达，所以控件销毁时要移除监听器。循环引用本身不等于泄漏。可达性与保留路径见[对象什么时候能被回收，弱引用能帮什么、不能帮什么？](./memory-reachability-and-weak-references.md)。
 
 ## 普通函数的 this 由调用形式提供
 
-现在看开头的第二个问题。报表服务用工厂函数 `makeReportHandler(tag)` 创建处理器：返回的普通函数通过闭包访问 `tag` 和计数器 `calls`，但闭包不会顺带保留 `this`。
+现在看开头的第二个问题。报表服务仍由 `makeReportHandler` 产生处理器，`tag` 和 `calls` 仍由闭包保存。这个例子把 `format` 简化成对象自身的方法，只变动 `onReport` 的调用写法，观察同一函数每次收到哪个接收者。
 
 ~~~javascript
 function makeReportHandler(tag) {
   let calls = 0;
-  return function onReport(report) {
+  return function onReport(row) {
     "use strict";
     calls += 1;
-    return this.format(report, tag, calls);
+    return this.format(row, tag, calls);
   };
 }
 
 const service = {
   prefix: "Sales",
-  format(report, tag, sequence) {
-    return `${this.prefix}/${tag}: ${report.title} #${sequence}`;
+  format(row, tag, sequence) {
+    return `${this.prefix}/${tag}: ${row.label} #${sequence}`;
   },
   onReport: makeReportHandler("daily"),
 };
 
-const firstReport = service.onReport({ title: "May" });
+const mayRow = { label: "May report" };
+const firstReport = service.onReport(mayRow);
 const detached = service.onReport;
 let detachedError;
 try {
-  detached({ title: "May" });
+  detached(mayRow);
 } catch (error) {
   detachedError = error.name;
 }
-const thirdReport = service.onReport({ title: "May" });
+const thirdReport = service.onReport(mayRow);
 [firstReport, detachedError, thirdReport];
-// ["Sales/daily: May #1", "TypeError", "Sales/daily: May #3"]
+// ["Sales/daily: May report #1", "TypeError", "Sales/daily: May report #3"]
 ~~~
 
 `service.onReport(...)` 是方法调用：属性访问 `service.onReport` 的基底 `service` 成为这次调用的 `this`；函数体里的 `this.format(...)` 又是方法调用，所以 `format` 里的 `this` 也是 `service`。存进变量 `detached` 再调用时，调用表达式里没有基底，严格函数的 `this` 是 `undefined`，读 `this.format` 抛 `TypeError`。失败发生在 `calls += 1` 之后，所以第三次调用返回 `#3`：`tag`、`calls` 来自定义处的环境，`this` 每次由调用形式重新提供。
@@ -338,7 +336,7 @@ try {
 
 ## call、apply 与 bind 显式指定接收者
 
-手上有服务对象时，直接写 `service.onReport(report)` 可以保住接收者。把刚才的 `detached` 交给别处裸调时，接收者就丢了。可以显式用 `call` 或 `apply` 当场提供接收者，或用 `bind` 为后续调用固定它。第一个参数都是 `thisArg`，由目标按上一节的模式规则处理。实参来自哪里、函数何时运行，见下表。
+直接写 `service.onReport(row)` 就能保住接收者。已有取出来的 `detached` 时，可用 `detached.call(service, row)` 把接收者补回来，或者用 `detached.bind(service)` 生成一个供别处稍后调用的函数。`call`、`apply` 和 `bind` 的第一个参数都是 `thisArg`，由目标按上一节的模式规则处理；区别在实参怎样传、目标函数什么时候运行。
 
 | 方法 | 目标何时执行 | 实参来源 |
 | --- | --- | --- |
@@ -349,26 +347,30 @@ try {
 目标若是箭头函数或 bound function (绑定函数)，会忽略传入的 `thisArg`。
 
 ~~~javascript
-function describe(prefix, report, punctuation) {
+function describe(prefix, row, punctuation) {
   "use strict";
-  const message = this.prefix + ": " + prefix + " " + report.title;
+  const message = this.prefix + ": " + prefix + " " + row.label;
   return message + (punctuation === undefined ? "" : punctuation);
 }
 
 const salesContext = { prefix: "Sales" };
-const report = { title: "May" };
+const mayRow = { label: "May report" };
 const boundDescribe = describe.bind(salesContext, "Ready");
-const reboundDescribe = boundDescribe.bind({ prefix: "Ignored" }, report, "!");
+const reboundDescribe = boundDescribe.bind({ prefix: "Ignored" }, mayRow, "!");
 
 [
-  describe.call(salesContext, "Ready", report),
-  describe.apply(salesContext, ["Ready", report]),
-  describe.apply(salesContext, { 0: "Ready", 1: report, length: 2 }),
-  boundDescribe(report),
+  describe.call(salesContext, "Ready", mayRow),
+  describe.apply(salesContext, ["Ready", mayRow]),
+  describe.apply(salesContext, { 0: "Ready", 1: mayRow, length: 2 }),
+  boundDescribe(mayRow),
   reboundDescribe(),
 ];
-// 前四项都是 "Sales: Ready May"，最后一项是 "Sales: Ready May!"
+// 前四项都是 "Sales: Ready May report"，最后一项是 "Sales: Ready May report!"
+~~~
 
+把 `apply` 的目标换成只数参数的 `countArgs`，就能直接看到不同形式的实参列表各交出了几项。下面接着用上面的 `salesContext`。
+
+~~~javascript
 function countArgs() {
   return arguments.length;
 }
@@ -429,7 +431,7 @@ try {
 
 宿主 API 调用回调时也会提供接收者。普通函数作 DOM 事件监听器时，`this` 是注册监听器的那个对象（`event.currentTarget`），箭头函数则仍是外层 `this`，详见[一次点击怎样传播到处理器，处理器该怎样注册和清理？](../browser/dom-events.md)。
 
-> [!example]- 练习：借方法调用实现一个范围受限的 call 与 apply
+> [!example]- 借方法调用说明 call 与 apply 如何传入接收者
 >
 > 既然方法调用以基底为 `this`，就能借它模拟 `call`：把函数放到接收者的一个临时 Symbol 键上，以 `receiver[key](...)` 调用，再删掉这个键。唯一的 Symbol 避免与已有字符串键冲突；`finally` 保证目标抛错时也尝试删除。
 >
@@ -490,15 +492,13 @@ try {
 
 ## 包装函数要同时保住这两个来源
 
-本章得出两条规则：变量来自函数定义处的环境链，闭包让这些绑定活得比外层调用更久；普通函数的 `this` 来自每次调用的形式，再经严格模式处理，箭头函数则沿用外层的 `this`。
-
-下一章把两条规则用在包装函数上：包装器用闭包保存计时器、缓存这类跨调用的状态，又必须把调用者的 `this` 和全部实参转给原函数。见[怎样包装一个函数而不弄丢参数、this 和结果？](./wrapping-functions.md)。
+现在给 `service.onReport` 加一层计时。调用方仍传 May 行，包装器要把调用时的 `this` 和实参交给原函数，闭包可以保存这层附加策略需要的状态。下一章从[包装函数怎样保住原调用](./wrapping-functions.md)开始。
 
 > [!info]- 来源
 > - 名称查找沿词法环境链（“名称沿函数定义处的环境链查找”）：[ECMAScript 2026 Execution Contexts](https://tc39.es/ecma262/2026/multipage/executable-code-and-execution-contexts.html#sec-execution-contexts)、[Environment Records](https://tc39.es/ecma262/2026/multipage/executable-code-and-execution-contexts.html#sec-environment-records)、[GetIdentifierReference](https://tc39.es/ecma262/2026/multipage/executable-code-and-execution-contexts.html#sec-getidentifierreference)、[NewFunctionEnvironment](https://tc39.es/ecma262/2026/multipage/executable-code-and-execution-contexts.html#sec-newfunctionenvironment)；函数对象的 `[[Environment]]`：[ECMAScript Function Objects](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ecmascript-function-objects)（§10.2）。
 > - `var` / `let` / `const` 的绑定建立、初始化与声明限制（“声明方式决定绑定建在哪里、何时可读”）：[ECMAScript 2026 FunctionDeclarationInstantiation](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-functiondeclarationinstantiation)、[Source Text Module Record InitializeEnvironment](https://tc39.es/ecma262/2026/multipage/ecmascript-language-scripts-and-modules.html#sec-source-text-module-record-initialize-environment)、[Let and Const Declarations](https://tc39.es/ecma262/2026/multipage/ecmascript-language-statements-and-declarations.html#sec-let-and-const-declarations)、[Variable Statement](https://tc39.es/ecma262/2026/multipage/ecmascript-language-statements-and-declarations.html#sec-variable-statement)。
 > - 各宿主的顶层与全局（“各宿主的‘顶层’不同”）：[WHATWG HTML The `script` element](https://html.spec.whatwg.org/multipage/scripting.html#the-script-element)、[Workers: The global scope](https://html.spec.whatwg.org/multipage/workers.html#the-global-scope)（Living Standard，核对日期 2026-11-12）；Node.js [CommonJS module wrapper](https://nodejs.org/api/modules.html#the-module-wrapper) 与 [ECMAScript modules](https://nodejs.org/api/esm.html)（官方文档 26.13.1，实际回放 Node.js 26.13.0）。
-> - 跨宿主的全局入口见 [ECMAScript 2026 `globalThis`](https://tc39.es/ecma262/2026/multipage/global-object.html#sec-globalthis)。
+> - 跨宿主的全局入口见 [ECMAScript 2026 `globalThis`](https://tc39.es/ecma262/2026/multipage/global-object.html#sec-globalthis)；浏览器窗口的代理对象见 [HTML Standard：Window 对象](https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-window-object)。
 > - `for (let ...)` 每轮复制绑定再更新（“循环里的回调各读哪份绑定”）：[ECMAScript 2026 ForBodyEvaluation](https://tc39.es/ecma262/2026/multipage/ecmascript-language-statements-and-declarations.html#sec-forbodyevaluation)、[CreatePerIterationEnvironment](https://tc39.es/ecma262/2026/multipage/ecmascript-language-statements-and-declarations.html#sec-createperiterationenvironment)。
 > - 延后回调示例的宿主 API（“工厂函数和延后执行的回调”）：[Document.body](https://html.spec.whatwg.org/multipage/dom.html#dom-document-body)、[WHATWG DOM `dispatchEvent`](https://dom.spec.whatwg.org/#dom-eventtarget-dispatchevent)、[`addEventListener`](https://dom.spec.whatwg.org/#dom-eventtarget-addeventlistener)、[WHATWG HTML `requestAnimationFrame`](https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#dom-animationframeprovider-requestanimationframe)（Living Standard，核对日期 2026-11-12）；[W3C High Resolution Time `performance.now()`](https://www.w3.org/TR/hr-time-3/#dom-performance-now)（Level 3）；[CSS Positioned Layout Level 3 `position: relative`](https://drafts.csswg.org/css-position-3/#valdef-position-relative)（Editor’s Draft，2026-05-14）。
 > - 调用形式提供接收者、严格与非严格函数的 `this` 转换（“普通函数的 this 由调用形式提供”“严格模式改变 this 的第二步”）：[ECMAScript 2026 Function Calls](https://tc39.es/ecma262/2026/multipage/ecmascript-language-expressions.html#sec-function-calls)、[EvaluateCall](https://tc39.es/ecma262/2026/multipage/ecmascript-language-expressions.html#sec-evaluatecall)、[OrdinaryCallBindThis](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinarycallbindthis)（§10.2.1.2）、[Strict Mode Code](https://tc39.es/ecma262/2026/multipage/ecmascript-language-source-code.html#sec-strict-mode-code)。

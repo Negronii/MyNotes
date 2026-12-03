@@ -1,6 +1,6 @@
 # 错误发生在哪里，决定了谁能接住它？
 
-本章回答：React 应用里的一次失败，什么时候会被错误边界接住、换成局部的备用界面，什么时候必须由抛出它的那段代码自己处理；以及边界该放多大、“重试”按钮实际重试了什么。读者已经知道 render、commit 和 Effect 的分工，也知道 Suspense 怎样表示“还在等待”；这里处理“已经失败”。
+上一章用 Suspense 等待摘要和列表就绪。若等来的代码或数据在使用时出错，页面还要知道哪一块能换成错误提示、用户从哪里恢复。本章用报表列表失败的一次 render，区分 React 能接住的错误和应用要自行处理的失败。
 
 [一次失败该由哪一层处理？](../javascript/error-handling-across-layers.md)给出了三个问题：哪个操作失败、哪一层还有足够的上下文、这一层选择恢复还是继续传播。错误边界是其中 UI 层的一个答案：它知道“这块界面坏了，换成什么给用户看”，但不知道请求为什么失败、数据该怎样修。
 
@@ -8,7 +8,7 @@
 
 ## 错误边界是什么
 
-对已知的报表读取失败，组件可以用请求状态显示提示和重试。若报表列表在 render 时抛错，外围的请求处理器已经结束，父组件用 `try/catch` 包住 JSX 也接不住。这里用 `ReportBoundary` 把恢复范围定在列表，保留工具栏。代价是失败子树被替换，与它一起卸载的局部状态也要重新建立。
+读取接口失败时，可以在拿结果的地方显示重试，仍保留列表。另一种情况是 `ReportsList` 已经拿到了输入，却在计算 JSX 时抛错。React 需要知道哪一棵子树可以换成备用界面。本例用 `ReportBoundary` 包住列表，出错时卸载失败的子树，工具栏继续可用。恢复列表时也要重新建立这块子树的局部状态。
 
 Error Boundary (错误边界)是一个包住子树的组件：子树出错时，它改为显示 fallback (备用界面)。React 内置的边界只能写成类组件，靠两个方法：
 
@@ -21,7 +21,7 @@ Error Boundary (错误边界)是一个包住子树的组件：子树出错时，
 
 ## 哪些失败会交给边界
 
-关键在于失败发生时，是不是 React 正在调用你的代码。React 调用组件、生命周期和 Effect 时同步抛出的错误，它能接住；代码自己启动、之后才失败的异步工作，已经离开了 React 的那次调用，必须自己处理。下表按 React 19.3 列出各类失败的去向：
+先看 React 能在哪个调用里观察到失败。Effect 的 setup 当场抛异常时，React 仍在调用它。若 setup 启动一个 fetch 后已返回，后来拒绝的 Promise 需要请求代码处理。另有两条 React 主动接手 Promise 的路径：render 里用 `use` 读取它，或把它作为 `useTransition` 启动的 Action 的结果返回。
 
 | 失败发生在哪里 | 去向 |
 | --- | --- |
@@ -30,21 +30,21 @@ Error Boundary (错误边界)是一个包住子树的组件：子树出错时，
 | `useTransition()` 返回的 `startTransition` 中，Action 同步抛错或返回的 Promise 被拒绝 | 交给包住调用 `useTransition()` 的那个组件的边界。Action 里另行启动、既没 `return` 也没 `await` 的 Promise，它的拒绝不算这个 Action 的。 |
 | 从 `react` 直接导入的独立 `startTransition` 回调抛错或返回被拒绝的 Promise | 不交给边界，进入全局错误报告。它只用来标记更新，和 Hook 返回的同名函数是两回事。 |
 | `use(promise)` 在 render 中读到被拒绝的 Promise | 最近的边界。Promise pending 时归 Suspense 管。 |
-| 普通事件处理器、定时器、Effect 里启动的 Promise 后来被拒绝 | 边界接不住。处理器里用 `try/catch`，异步任务显式处理拒绝，或把错误写进状态再由界面显示。 |
+| 普通事件处理器或定时器里抛错，或自行启动的 Promise 后来被拒绝 | 处理器用 `try/catch`，异步任务显式处理拒绝，或把错误写进状态再由界面显示。 |
 | `useEffect` 里的普通请求失败 | 边界接不住，也不会变成 Suspense 挂起。把失败和重试放进请求状态。 |
 | 服务端渲染期间抛错 | 类错误边界不捕获服务端错误，由服务端渲染管线处理。流式 SSR 可由最近的 `Suspense` 输出 fallback，客户端随后重试渲染；重试仍出错时，才可能由客户端的边界接住。 |
 
-React 文档把错误边界的用途描述为捕获子树的渲染错误，明确排除事件处理器、一般异步代码、服务端渲染和边界自身的错误。Effect 需要单独说明：普通 `useEffect` 通常在绘制之后才运行，但 setup 和 cleanup 仍由 React 调用，其中同步抛出的错误会被捕获；Effect 启动的 Promise 之后才被拒绝，就已经不在这次调用里了。表中关于 Effect 和“仍挂载的边界”的结论按 React 19.3.0 的浏览器回放核对；`useTransition` 是文档列出的异步例外，独立导入的 `startTransition` 没有这条路径，按 19.3.0 实现核对。
+排查 Effect 时，即使 setup 在绘制之后才执行，它也仍由 React 调用。表中关于同步异常和仍挂载边界的行为来自 React 19.3.0 的浏览器回放。两个 `startTransition` 的差异分别依据 Hook 文档和独立函数的 19.3.0 实现。
 
 ### 为什么 try/catch 包住 JSX 接不住
 
-在父组件里写 `try { return <ReportsList reports={reports} /> } catch { … }` 不能代替边界。这一行只是创建一个元素描述；`ReportsList` 要等 React 稍后 render 这棵树时才被调用，那时早已离开了这个 `try` 块。
+父组件执行 `try { return <ReportsList reports={reports} /> } catch { … }` 时，只创建了元素描述。等 `ReportsList` 真的读取 `report.id`，已经是 React 在渲染这棵树，父组件的 `try` 已退出。把边界放在树上，才能覆盖 React 随后对这个子组件的调用。
 
 ## 边界放在用户能理解、能恢复的位置
 
 ![报表列表位于错误边界内，排序区在边界外](resources/react-error-boundaries-scope.svg)
 
-图中虚线是组件树的父子关系，橙色箭头表示列表出错后被 fallback 替换。列表 render 抛错时，最近仍挂载的 `ReportBoundary` 用 fallback 替换列表，边界外的排序工具栏照常显示。
+沿图中虚线从 `ReportsShell` 往下看，排序工具栏和 `ReportBoundary` 是两个区域。列表抛错时，橙色箭头表示只有边界内的列表换成 fallback，用户还可以操作边界外的工具栏。
 
 粒度按“用户能理解、能恢复的区域”来定：
 
@@ -128,7 +128,7 @@ fallback 里的“重新渲染列表”只是把边界的 `hasError` 设回 `fal
 4. 父组件改传有效的行：边界的 `hasError` 仍为 `true`，继续显示 fallback；要等用户再点一次重试，列表才恢复。
 5. 若同时换成新的账户 ID 并传入有效行：`key` 变了，边界直接重建，不需要点重试。
 
-所以真正的恢复顺序是：先由持有数据的一方修复输入、重新读取或离开出错的路由，再重置或重新挂载边界。这里人为注入的 render `TypeError` 只用来演示边界；真实的 API 响应应该在数据边界做运行时校验，校验失败作为数据状态处理，不要等它在 render 里炸开，见[TypeScript 能保证什么，外部数据又该怎样验证？](../javascript/typescript-guarantees-and-runtime-validation.md)。
+本例的坏输入会稳定复现错误，重试前要让数据拥有者修正或重新读取。暂时性渲染错误则可能只需重置边界。真实的 API 响应先在数据入口校验，失败时直接提供读取错误和重试入口。[TypeScript 能保证什么，外部数据又该怎样验证？](../javascript/typescript-guarantees-and-runtime-validation.md)
 
 ## 查询错误怎样交给边界（TanStack Query v5 实例）
 
@@ -136,22 +136,15 @@ v5 的普通 `useQuery` 把失败作为结果状态交给组件。需要在旧�
 
 可以配置 `throwOnError`、改用 `useSuspenseQuery`，或在 render 里自己抛出查询错误。`useSuspenseQuery` 没有缓存数据时会把错误交给边界。已有缓存而后台刷新失败时，默认继续显示缓存。
 
-用边界承接查询错误、并在 fallback 里提供重试时，要用 TanStack 的 `QueryErrorResetBoundary`（或 `useQueryErrorResetBoundary`）把查询的错误重置和边界的重置连起来。只把 React 边界的 `hasError` 清掉，查询仍处于错误状态，子树一 render 又会抛同一个错误。
+重试涉及两个状态。React 边界要重新挂载查询子树，查询层也要允许这次挂载重新尝试读取。把 TanStack 的 `QueryErrorResetBoundary`（或 `useQueryErrorResetBoundary`）提供的 `reset` 接到 React 边界的重置处理里。只清除 `hasError` 时，子树还可能立即读到并抛出原来的查询错误。
 
 ## Suspense fallback 不是错误 fallback
 
-两者表达的状态不同：
-
-- **Suspense 的 fallback** 表示资源还没就绪、仍在等待。首次挂载，或不保留旧内容的更新，会切到它。
-- **错误边界的 fallback** 表示子树已经失败。
-
-`use(promise)` 把两者连在一起：Promise pending 时挂起，交给 Suspense；被拒绝时抛出，交给错误边界。所以一块用 `use` 读取数据的区域通常两种边界都要有，错误边界一般包在 Suspense 外面。写在 `useEffect` 或点击处理器里的普通 `fetch` 两者都不会触发。
-
-更新包在 Transition 里时，若新内容暂时挂起，React 可以继续显示已提交的旧内容，而不立即换成 Suspense fallback；但 Transition 不会把旧数据变成新请求的结果。等待时保留什么，见[昂贵更新时，怎样让输入保持即时？](./urgent-and-deferred-updates.md)。
+同一块摘要可以从“正在加载”变成“摘要无法显示”。用 `use(promise)` 读取时，pending 会让这块区域交给 Suspense，拒绝则抛错，把区域交给错误边界。把错误边界包在 Suspense 外面，两种结局就能覆盖同一片区域。等待时能否保留已经显示的内容，由更新方式与等待边界决定。[Suspense 在等什么，等待时显示什么](./urgent-and-deferred-updates.md#Suspense%20在等什么，等待时显示什么)
 
 ## 内存之外，状态还能存在哪？
 
-现在可以按失败发生的位置判断去向：React 调用代码时的同步错误、Hook 返回的 Transition 里的 Action 失败、`use` 读到的拒绝，交给最近仍挂载的边界；事件处理器、定时器和自行启动的 Promise 由各自的代码处理；查询失败默认作为数据状态。边界按可恢复的功能区域放置，用 `key` 随数据域重置，重试之前先修好输入。到这里，报表页的状态都活在当前页面的内存里，刷新就没了，另一个标签页也看不到。浏览器能把哪些状态存下来、标签页和窗口之间怎样互相通知，是[浏览器能把状态存在哪里，标签页和窗口之间怎样互相通知？](./browser-storage-and-cross-context-messaging.md)的问题。
+列表恢复时，可以从父层重新得到报表行。若行距或列宽偏好只留在组件里，重载后就回到了默认值，另一个标签页也读不到它。接下来用一个“紧凑列”偏好看浏览器怎样存值，再用报表状态看标签页怎样告诉对方有了新版本。[浏览器能把状态存在哪里，标签页和窗口之间怎样互相通知？](./browser-storage-and-cross-context-messaging.md)
 
 > [!info]- 来源
 >

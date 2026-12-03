@@ -1,47 +1,47 @@
 # 一份界面状态该由谁持有？
 
-本章回答：报表页上的每一份状态（排序、报表行、勾选的行、编辑草稿、行距偏好）该放在哪里，由谁负责更新和恢复，以及 React 用哪些组合手段把它交给需要它的组件。读者已经知道一次更新怎样经过 render 和 commit，以及 `key` 怎样决定组件状态的身份；这里决定的是状态放在树的哪一层，或者干脆放到 React 之外。
+重排时，May 的草稿能跟着行移动。若用户离开后再回来，或者两处修改同一份选择，组件 key 还能解决多少？本章从完整报表页的行为反推每份状态的所有者，再看 React 怎样把同一份值交给多个组件。
 
-**案例。** 沿用主线一的报表页 `/reports/42?sort=recent#summary`，以及上一章的排序控件 `sort` 和 May、April 两行。本章新增：管理员可以勾选多行（已选 ID 集合）、打开一行的编辑抽屉（一次编辑会话），以及一个行距偏好 `density`（`"comfortable"` 或 `"compact"`）。所有代码按 React 19.3 核对，数据为教学用合成示例。
+**案例。** 报表 42 已有排序控件和 May、April 两行。现在管理员可以勾选多行、打开编辑抽屉，并在舒适与紧凑两种行距间切换。用一组 ID 表示选择，用 editing session (编辑会话) 表示从打开抽屉到保存或放弃的这次尝试，后文用 `density` 表示行距。代码按 React 19.3 核对，数据为合成示例。
 
 ## 所有权表：每份状态只有一个所有者
 
-所有者是负责更新一份状态、并在刷新、Back、请求完成时决定它该是什么的那一方。同一份数据有两个所有者，就会有两份可能互相矛盾的副本，迟早有一份是错的。报表页上的状态按所有者分成六类：
+所有者负责决定某个值应该是什么，以及何时更新或恢复它。判断的是**哪一种值**。服务端决定已保存的报表内容，查询缓存管理客户端上次确认的那份副本，编辑器持有用户尚未保存的输入。它们回答三个不同问题，可以同时存在。
 
 | 所有者 | 管什么 | 报表页里的例子 | 刷新、Back、分享时 | 什么时候选它 |
 | --- | --- | --- | --- | --- |
-| URL 与路由 | 决定“看哪一页、按什么条件看”的可序列化参数 | `sort`、筛选 `status`、页码 `page`；片段 `#summary` 只供浏览器定位，不进请求 | 复制地址、刷新、前进后退都能恢复；值读出后要校验 | 用户期望能分享、收藏、刷新后仍在、用 Back 回到的状态 |
-| 服务端 | 数据的权威表示与版本 | 报表 42 的详情和它的 ETag | 不受客户端操作影响；每次读写由服务端按当前身份授权 | 一切业务数据的最终真相 |
-| 查询缓存 | 服务端数据在客户端的副本，按查询键区分 | 当前排序和页码对应的行；按 ID 读取的详情 | 内存缓存随页面消失；按新鲜度策略复用或重取 | 读服务端数据时；同一批数据只选一个缓存所有者 |
-| 全局 store | 纯客户端、被多个相距较远的组件读写、需要统一可追踪更新的状态 | 已选报表 ID（行、批量工具栏、导出预览都要读写） | 默认只活在本次运行；Back 不会自动改它；刷新后是否恢复取决于是否另做持久化 | 状态提升到共同祖先会穿过太多层，或需要统一的更新日志和中间件 |
+| URL 与路由 | 决定“看哪一页、按什么条件看”的可序列化参数 | `sort`、筛选 `status`、页码 `page`；`#summary` 供浏览器定位 | 复制地址、刷新、前进后退都能恢复读取条件 | 用户希望通过链接重现的视图 |
+| 服务端 | 已保存的数据与版本 | 报表 42 的详情和该版本的 ETag (实体标签) | 以服务端已确认的写入为准，每次读写由服务端授权 | 业务数据的权威来源 |
+| 查询缓存 | 服务端数据在客户端的副本，按查询键区分 | 当前排序和页码对应的行、按 ID 读取的详情 | 内存缓存随文档重载消失，文档内按新鲜度复用或重取 | 需要在客户端复用服务端读取结果 |
+| 全局 store | 纯客户端、被多个相距较远的组件读写、需要统一可追踪更新的状态 | 已选行 ID，供表格和批量工具栏共享 | 默认只活在本次运行；Back 不会自动改它；刷新后是否恢复取决于是否另做持久化 | 状态提升到共同祖先会穿过太多层，或需要统一的更新日志和中间件 |
 | 编辑会话 | 一次编辑尝试的基线、草稿和提交状态 | 抽屉打开时的详情基线、匹配的 ETag、当前草稿、校验和提交状态 | 关闭抽屉、切换记录或账户时整体作废；列表刷新不重置草稿 | 用户正在改一份服务端数据、提交前不能让外部变化覆盖输入 |
-| 组件 | 只影响一个组件或一小块子树的展示状态 | 弹层是否打开、输入框的即时文本、行距偏好（放在 Provider 组件里） | 组件卸载即消失 | 只有它自己或它的子树用 |
+| 组件 | 只影响一个组件或一小块子树的展示状态 | 弹层是否打开、输入框的即时文本、报表区域的行距偏好 | 组件卸载即消失 | 只有它自己或它的子树用 |
 
 判断时依次问：
 
 1. **它是不是服务端数据？** 是，真相在服务端，客户端只用查询缓存保存副本。不要再把同一批行复制进 Redux 或 Context，否则两份副本各自更新，迟早不一致。
-2. **用户是否期望刷新、分享或 Back 后它还在？** 是，放进 URL。
+2. **它定义了链接所指向的视图吗？** 排序、筛选和页码进 URL，刷新、分享和 Back 才能恢复条件。只想让同一浏览器记住行距时，可以单独持久化这项偏好。[浏览器能把状态存在哪里？](./browser-storage-and-cross-context-messaging.md)
 3. **它是不是一次编辑尝试的一部分？** 是，放进编辑会话。草稿和服务端已确认的数据是两份状态：表格后台刷新可以换掉列表行，但不能改写用户正在输入的字段。
 4. **剩下的纯客户端状态有几个使用者？** 一个组件用就留在组件里；相邻几个组件共用就提升到最近的共同父组件；页面上多处相距较远的部分都要读写，或需要统一、可追踪的更新，再考虑全局 store。
 
-这张表是本领域其他章节引用的权威版本。查询缓存怎样以查询键区分结果、乱序响应怎样按身份归属，见[服务端数据怎样缓存、刷新和乐观更新，迟到的响应又归谁？](./server-state-and-optimistic-updates.md)；编辑会话的完整协议见[编辑表单怎样在别人同时修改时安全保存？](./editing-sessions-and-conditional-writes.md)；URL 参数的设计、校验与默认值见[地址变了，浏览器什么时候加载新文档，界面状态何时该写进 URL？](../browser/navigation-history-and-url-state.md)；Redux store 的更新链见[Redux 怎样管理跨组件的客户端状态和异步请求？](./redux-state-and-async-workflows.md)；浏览器存储能持久化什么，见[浏览器能把状态存在哪里？](./browser-storage-and-cross-context-messaging.md)。
+同一种客户端副本也只需一个写入入口。若查询缓存管理报表行，表格和详情就都需要按各自的查询键读，避免再复制进 store 或 Context。[查询键怎样标识结果](./server-state-and-optimistic-updates.md#查询键就是结果的身份)
 
 两个容易混淆的边界：
 
-- **已选 ID 要记住它属于哪个范围。** 勾选的是稳定 ID，所以翻页和排序后仍指向同一份报表；但筛选或账户变了，旧 ID 就不再属于当前表格，要清空。这个范围检查不能只挂在筛选按钮上，浏览器 Back 也会改筛选。
+- **已选 ID 要记住它属于哪个范围。** 本例允许跨页、跨排序操作同一批 ID，约定切换账户或筛选时清除。改筛选的入口也包括 Back，因而要根据已提交的范围检查。[选择怎样跨页保留，又在何时作废](./editing-sessions-and-conditional-writes.md#选择怎样跨页保留，又在何时作废)
 - **客户端持有的任何状态都不授予权限。** 勾选、URL 和缓存里的 ID 只表示用户的意图，服务端每次读写仍按当前身份授权。
 
 本章剩下的部分讲表中最后一行：状态留在 React 组件里时，怎样放在合适的层、怎样交给需要它的组件。
 
 ## 状态提升：放在共同使用者之上的最近一层
 
-只有工具栏用到排序选中态时，局部 state 足够。这里列表也要根据同一个 `sort` 排行。如果各自保存一次，工具栏可以先切成 oldest，列表仍显示 May 在前。把 state 提到最近的共同父组件 `ReportsPage`，让两处用同一轮的值。代价是父级需要往下传值与更新入口：
+先沿用 React 入门章的页内排序原型，用它演示状态如何在树里移动。工具栏和列表若各存一份 `sort`，按钮可能显示 oldest，行仍是 May 在前。把 `sort` 提到最近的共同父组件 `ReportsPage`，两处就用了同一轮的值。图中的向下箭头是父层给的 props，向上的箭头是点击时调用的回调。
 
 ~~~mermaid
 flowchart TD
-    P["ReportsPage<br/>持有 sort<br/>派生有序 rows"] -->|"sort、onSortChange"| T["ReportToolbar<br/>显示选中按钮"]
-    P -->|"reports（有序 rows）"| L["ReportList<br/>按顺序显示行"]
-    T -->|"点击调用 onSortChange"| P
+    P["ReportsPage<br/>持有 sort<br/>派生有序 rows"] -->|"排序与回调"| T["ReportToolbar<br/>显示选中按钮"]
+    P -->|"有序报表"| L["ReportList<br/>按顺序显示行"]
+    T -->|"请求换序"| P
 ~~~
 
 数据向下，意图向上。工具栏不直接改列表，它接收 `sort` 和 `onSortChange`（就是父组件的 `setSort`），点击“最早优先”时调用回调。父组件下一轮 render 从 `oldest` 派生出 April、May，commit 后工具栏和列表一起更新。`ReportList` 只显示收到的有序数组，用报表 ID 作 `key`。
@@ -111,21 +111,17 @@ flowchart TD
 
 `useState(initialSort)` 只在组件首次挂载时读取 `initialSort`。之后父组件把同一实例的 `initialSort` 从 `"recent"` 改成 `"oldest"`，按钮和列表仍停在“最近优先”、May 在前；只有调用 `setSort("oldest")` 才会排入更新。
 
-完整的报表页里，排序的真正所有者是 URL：Back 之后路由拿到新的 `sort`，必须让界面跟上。有三种接法：
+完整报表页的要求是 Back 恢复排序。这时把 `sort` 交给 URL，路由向组件传入已提交的值，工具栏的 `onSortChange` 改为请求导航。工具栏由外层给定选中值、通过回调表达意图，这就是 controlled component (受控组件)。保留 `useState(initialSort)` 再用 Effect 抄一遍 prop，会先按旧 state render 一轮。
 
-- **让 URL 直接持有，组件做受控组件。** 路由把已提交的 `sort` 作为普通 prop 传入，组件不再用 `useState` 复制一份。这是首选：只有一个所有者。
-- **在收到新值时显式更新**组件自己的 state。
-- **换 key 重新挂载**状态所有者，整个子树从新的初始值开始，见[React 怎样把一次用户操作变成界面更新？](./react-update-model.md#key%20决定状态属于谁)。
-
-把同一个值既作 prop 又复制进 state，再用 Effect 同步两者，是最容易出错的做法：两份副本之间总有一轮 render 不一致。
+若 prop 只是本地草稿的起点，草稿仍由组件持有。用户明确要求撤销编辑时，可以用 setter 恢复初始值。若切换到账户或记录、整个编辑器都需要一份新状态，就用 key 重建子树。[key 决定状态属于谁](./react-update-model.md#key%20决定状态属于谁)
 
 ## Context：远距离读取同一份值
 
-`sort` 只跨一层父子关系，用 props 传很自然。行距偏好不同：读它的按钮和列表中间隔着布局组件，逐层转发 props 会让中间组件接收自己不用的值。这时用 Context (上下文)。
+`sort` 只跨一层父子关系，用 props 传很自然。行距按钮和列表则都嵌在布局里，逐层传 props 会让布局组件接收它用不到的值。可以让 `ReportViewProvider` 持有行距 `density`，子树用 Context (上下文) 读取。
 
 ![Provider 持有行距状态，布局组件只转交 children，两个消费者读取同一个 Context](resources/report-context-ownership.svg)
 
-图中的框表示组件包含关系。几个要点：
+图中的框表示组件包含关系。点 `DensityControl` 时，按钮调用 Provider 提供的 setter。下一轮两个消费者各自读取新行距，夹在中间的 `ReportPanel` 只负责摆放它们。
 
 - **Context 对象不保存状态。** 持有 `density` 的是 `ReportViewProvider` 里的 `useState`；Context 只负责把 Provider 给出的值送到子树里。
 - **`useContext` 读最近的 Provider。** 子树里再嵌一个同类 Provider，它下面的消费者就改读内层值。消费者上方没有 Provider 时读到 `createContext` 的默认值；本例默认值是 `null`，`useReportView` 遇到 `null` 就抛错，提醒调用方补上 Provider。
@@ -224,9 +220,9 @@ export function useWindowSize() {
 
 每次调用 `useWindowSize()` 都创建自己的 `size` state 和自己的 `resize` 监听器。两个组件都调用它，在 700×900 的窗口里，它们各自从占位值 0×0 更新到 700×900；窗口变成 720×900 后，各自的监听器再更新各自的 state。输出相同只是因为都读了同一个 `window`，不是共用一份 state。卸载时每次调用都移除自己的监听器。
 
-首次 render 返回 0×0，是因为 Effect 要等首次 commit 后才运行。服务端不运行 Effect，所以服务端渲染和客户端首轮 hydration 都看到同一个占位值，不会产生不匹配。
+首次 render 返回 0×0，因为 `window` 尺寸要等 Effect 在 commit 后读取。服务端和浏览器接管 HTML 的首轮 render 都使用同一个占位值，后续再更新实际尺寸。[客户端首轮怎样和服务端 HTML 一致](./urgent-and-deferred-updates.md#hydration：客户端首轮必须和服务端%20HTML%20一致)
 
-值由 React 自己管理时，提升 state 或用 Context 就能共享。若值来自 React 外的同一个数据源，像上例那样在各组件的 Effect 里维护副本，数据在 render 与订阅之间变化时，副本可能暂时落后。`useSyncExternalStore` 保留外部来源的所有权，让 React 在渲染时读取快照，并在提交非阻塞更新前确认它没变。接线要提供订阅和稳定的快照。是否复用底层监听器仍由 `subscribe` 决定。
+窗口尺寸实际由 `window` 提供，上面的两个 Hook 各维护自己的副本，要等 Effect 才有实际尺寸。要让 React 在 render 里直接读取外部值，可以用 `useSyncExternalStore`。第一个参数 `subscribe` 负责在变化时通知 React，第二个参数 `getSnapshot` 读取当前值，第三个参数给服务端和浏览器接管 HTML 时使用相同的初始值。React 在提交非阻塞更新前还会核对快照是否变化。是否共用底层监听器由 `subscribe` 决定。
 
 ~~~jsx
 import { useSyncExternalStore } from "react";
@@ -248,10 +244,10 @@ export function useWindowWidth() {
 
 大多数 Hook 必须在组件或自定义 Hook 的顶层、以固定顺序调用：不能放进条件、循环或嵌套函数。React 按调用顺序把每个 Hook 和它保存的状态对应起来，顺序一变，状态就会错配。
 
-两个较新的 API 有自己的规则：
+前面几个 Hook 的调用次数在每轮 render 里都固定。读资源或提供长期 Effect 回调时，再看以下两种调用方式。
 
 - **`use`**。每一轮都要读同一个 Context，顶层的 `useContext` 就足够。只有某个分支才读时，通常要先无条件读，或拆成独立子组件。React 19 的 `use` 允许在条件和循环里读 Context 或 Promise。调用位置仍须在组件或 Hook 里，并且不能放进 `try/catch`。读 Promise 时的等待与复用要求见[昂贵更新时，怎样让输入保持即时？](./urgent-and-deferred-updates.md)。
-- **`useEffectEvent`** 是普通 Hook，在顶层创建；返回的 Effect Event 只能由同一组件或 Hook 里的 Effect（或另一个 Effect Event）调用，不能传给子组件或当点击回调。自定义 Hook 可以接收调用方传入的普通回调，用 `useEffectEvent(callback)` 包装后交给自己的 Effect 调用，这样回调变化不会让 Effect 重建。它解决什么问题见[React 怎样把一次用户操作变成界面更新？](./react-update-model.md#长期回调怎样读到最新值)。
+- **`useEffectEvent`** 仍在顶层创建。自定义 Hook 可以接收一个普通回调，用 `useEffectEvent(callback)` 包装后交给自己内部的 Effect 调用，这样能读取最新值，同时保持订阅继续运行。[长期回调怎样读到最新值](./react-update-model.md#长期回调怎样读到最新值)
 
 > [!info] 版本：`use` 与 `useEffectEvent`
 > `use` 自 React 19 提供；`useEffectEvent` 自 React 19.2 起为稳定 API。本章使用 React 19 要求的自动 JSX 转换。
@@ -293,11 +289,11 @@ export function ReportFocusControl() {
 
 ## children、render prop 与 HOC
 
-这三种都是“让调用方决定一部分内容”的组合方式：
+组件可以接收调用方传入的内容，也能接收生成内容的规则。旧代码里还常见让外层组件提供数据或行为的包装：
 
 - **children**：调用方提供内容，接收组件决定放在哪。前面的 `ReportPanel` 就是这样把按钮和列表放进 `<section>`。
-- **render prop**（渲染属性）：组件接收一个返回 JSX 的函数，在需要时调用它。例如让 `ReportList` 接收 `renderRow`，调用方传 `renderRow={report => <strong>{report.title}</strong>}`，列表对每条报表调用一次，把结果放进对应行。
-- **HOC**（higher-order component，高阶组件）：一个函数接收组件、返回包装后的新组件，常用来注入数据或行为。
+- **render prop (渲染属性)** 由调用方传一个返回 JSX 的函数。例如 `ReportList` 收到 `renderRow={report => <strong>{report.title}</strong>}`，对每条报表调用一次，把结果放进对应行。
+- **Higher-Order Component (高阶组件，HOC)** 是一个接收组件并返回包装组件的函数，由包装层注入数据或行为。
 
 复用带状态的逻辑，现在通常写自定义 Hook。但旧库里的 render prop 或 HOC 若接口稳定清楚，不必只为“改成 Hook”而重写。
 
@@ -314,7 +310,7 @@ export function ReportFocusControl() {
 
 ## 排序交给 URL 之后，路由要回答什么？
 
-报表页的每份状态现在都有了唯一的所有者：排序和筛选归 URL，报表数据归服务端并由查询缓存保存副本，勾选的 ID 归 store，草稿归编辑会话，展示细节归组件。留在 React 里的状态，用提升、Context、自定义 Hook 和 ref 交给需要它的组件。所有权表的第一行把排序交给了 URL，接下来的问题是：路由怎样把一个新 URL 变成已提交的数据和界面，在数据到达前地址、屏幕和待定目标各是什么？这是[路由怎样把 URL 变成已提交的数据和界面？](./routing-and-loaders.md)的内容。若一次交互的 render 成本已经测出来，见[React 渲染慢时，先改什么？](../delivery/react-rendering-optimization.md)；本章不把 memoization 当作组合规则。
+把工具栏接回完整报表页后，点击“最早优先”会提出一个新的 URL，按钮和列表则读取路由已经提交的结果。新 URL 需要的数据尚未到达时，哪一份排序控制按钮、列表和地址栏？[路由怎样把 URL 变成已提交的数据和界面？](./routing-and-loaders.md)
 
 > [!info]- 来源
 >

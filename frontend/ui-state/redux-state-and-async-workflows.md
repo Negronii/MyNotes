@@ -1,6 +1,6 @@
 # Redux 怎样管理跨组件的客户端状态和异步请求？
 
-当一份纯客户端状态要被页面上相距很远的几个组件同时读写，而且希望每次变化都可追踪时，可以把它放进 Redux 的 store (状态容器)。本章沿一次“勾选行 → 请求导出预览 → 显示结果”的操作，说明 Redux 的更新链、异步请求放在哪里、怎样不让迟到的响应覆盖较新的选择，以及组件怎样订阅才不会多余渲染。读者需要知道一份状态该归谁（见[界面状态的所有权](state-ownership-and-composition.md)），以及“异步结果按身份归属”的原理（见[服务端数据的缓存与乐观更新](server-state-and-optimistic-updates.md#异步结果按身份归属)）。
+报表行已经能按查询键从缓存里读取。现在用户勾了 May，要让工具栏和导出预览一起跟上。改勾选后，旧预览怎样立即作废，后台迟到的响应又怎样判断它还属于当前勾选？本章用 Redux 的 store (状态容器) 走一遍当场更新、发请求和接回执。
 
 示例按 Redux Toolkit 2.14.0 与 React-Redux 9.3.1 核对（2026-11-12 时两者均为 npm latest）。
 
@@ -8,41 +8,41 @@
 
 沿用主线一的报表页 `/reports/42?sort=recent#summary`。排序归 URL，May、April 两行归服务器、由查询缓存保存副本（见[路由与 loader](routing-and-loaders.md) 和上一章）。本章新增的是一份纯客户端状态：用户勾选了哪些行，以及针对这组勾选的导出预览。两行的行 ID 沿用主线一：May 是 `r-104`，April 是 `r-103`。
 
-勾选框在每一行里，批量操作栏在表格上方，预览结果显示在页面另一侧；三处都要读写同一份状态。预览接口 `POST /api/reports/42/export-preview` 只估算行数和字节数，不创建文件或作业。接口、ID 和返回值都是合成示例。
+每行的勾选框修改选择，上方工具栏读取选择并发起预览，另一侧的预览区读取结果。本例固定在报表 42，只切排序。合成接口 `POST /api/reports/42/export-preview` 接收行 ID，返回行数和预计字节数。真正创建导出作业是另一项操作。
 
 ## 哪些状态进 Redux
 
 先按所有权把这页的状态分开：
 
-- **排序** 在 URL：分享、刷新和 Back 都恢复它。Back 不会改动 Redux 里的勾选。
-- **报表行** 归服务器，查询缓存保存副本，键里含 `sort`。不要把同一批行再复制进 Redux：两个缓存所有者会各自过期、各自更新，迟早不一致。Redux 应用若要缓存服务器数据，官方方案是 RTK Query；本例已用 TanStack Query，就只用它。
+- **排序** 由 URL 恢复，本例 Back 只改变排序，勾选仍指向同一批行。
+- **报表行** 继续读上一章按查询键保存的副本。Redux 应用也可用 Redux Toolkit 的 RTK Query 管远端数据。[一份界面状态该由谁持有？](state-ownership-and-composition.md)
 - **已选行 ID** 进 Redux：行、工具栏都读同一组稳定 ID，排序或列表位置变了也仍指向同一行。
 - **预览状态与结果** 进同一个 slice (状态切片)：工具栏和预览区共用，而且勾选一变，预览就要在同一次更新里作废。
 - **弹层开关** 这类只影响一个组件的值，留在组件本地。
 
-只有相邻组件共用时，把状态提升给最近的共同父组件就够了。若行、工具栏、预览区各管一部分，例如选项已从一行变两行，旧预览还显示“1 行”，修正就要让两个更新入口协调。可以由共同父级的 reducer 一次改两份值。还需要多处订阅、跨区域派发和追踪先后顺序时，再把同一组更新规则交给 Redux。代价是要维护 store、action 与订阅。若预览结果本就按选择集合缓存复用，查询缓存可能更合适。本例只保留当前选择的一个预览槽。
+选中项从一行变成两行时，预览的“1 行”要随这次更新一起清除。使用者都在附近时，把规则放到共同父层就能做到。这个案例将规则交给 Redux，让相距较远的组件直接订阅自己需要的值，也能追踪勾选和请求的先后。代价是多了 store、更新约定和订阅。预览只保留当前选择的一份结果，因此用一个预览槽。
 
 store 默认只在本次运行期间保存勾选；本例没有把勾选写进 URL，也没有持久化，刷新后就清空。
 
 ## action 怎样经过 store 变成新状态
 
-勾选框派发的是一个事实：“某一行被勾选或取消勾选”。Redux 的 action (动作)就是描述这个事实的普通对象，`payload` (载荷)携带所需的值；reducer (归约函数)根据当前 state 和 action 同步算出下一份 state；store 保存结果并通知订阅者。
+勾选框通过 `dispatch` 把这次操作交给 store。action (动作) 是描述操作的普通对象，`payload` (载荷) 携带变动的行 ID。reducer (归约函数) 用旧状态和这份 action 同步算出新状态，store 保存结果并通知订阅者。
 
-设开始时 `selectedIds=[]`。点 April 行派发：
+从 `selectedIds=[]` 开始，勾选 May 时派发这条 action。
 
 ~~~js
-{ type: "rowSelection/rowToggled", payload: "r-103" }
+{ type: "rowSelection/rowToggled", payload: "r-104" }
 ~~~
 
-reducer 算出 `selectedIds=["r-103"]`，并在同一次计算里把旧预览清空；store 通知订阅者，各组件的 selector (选择器)重新检查：April 行的 selector 得到 `true`，工具栏读到新的数组引用。行 ID 不随排序改变，所以不要用数组下标代替它。
+reducer 算出 `selectedIds=["r-104"]`，同时把预览清空。store 通知组件后，selector (选择器) 从新状态取各自需要的值：May 行读到 `true`，工具栏读到新数组。表格若换序，两处仍按同一个业务 ID 识别 May。
 
-手写 reducer 时，可以复制 `selectedIds`、建立新预览对象，再返回新 state。少数平坦的更新这样很清楚。结构变深时，每层都得正确复制，漏一层就会改到订阅者正在读的旧对象。`createSlice` 保留不可变更新的约定，把复制交给 Immer，并把初始状态、reducers 和自动生成的 action creator 放在一起。`push`、`splice` 写在 Immer 提供的 draft (草稿副本)上才具有这个效果。reducer 仍只同步计算状态。
+手写 reducer 时，可以复制 `selectedIds`、建立新预览对象，再返回新 state。结构变深后，漏拷贝一层就会改到订阅者正在读的旧对象。`createSlice` 把初始状态和更新规则放在一处，并生成构造 action 的函数，例如 `rowToggled("r-104")`。它借助 Immer 让 reducer 可以在 draft (草稿副本) 上写 `push` 和 `splice`，再返回更新后的状态。reducer 仍只同步计算。
 
 ## 异步工作插在 dispatch 的路径上
 
-reducer 不能发请求，异步工作就要放在 `dispatch` 之前。普通 action 先经过已配置的 middleware (中间件)，再交给核心 `dispatch`，然后根 reducer 同步计算新状态。中间件包裹 `dispatch`，可以观察 action、扩展 `dispatch` 能接受的输入，或在 action 到达 reducer 前后执行副作用。
+reducer 只负责同步计算。预览要发送网络请求，可以把这段工作放在事件处理器里，手工派发开始和结束。若想让多个入口共用同一段异步逻辑，就让 middleware (中间件) 扩展 `dispatch` 的输入。执行 `dispatch(…)` 时，输入先经过这条中间件链，普通 action 最终才由根 reducer 处理。
 
-thunk middleware 让 `dispatch` 能接受一个函数。这个函数（thunk）在 reducer 之外运行，可以读 `getState`、派发普通 action、等待异步操作；store 本身仍然只根据普通 action 同步更新。`configureStore` 默认加入 thunk、开发期检查和 Redux DevTools 集成；添加自定义中间件时用 `getDefaultMiddleware().concat(...)` 保留默认项。
+thunk middleware 遇到函数时，就在 reducer 之外调用它。这个函数叫 thunk，可以用 `getState` 读状态，等待请求，再通过 `dispatch` 送回普通 action。每条普通 action 仍由 reducer 同步处理。`configureStore` 默认配置了 thunk、开发期检查和 Redux DevTools，追加中间件时可用 `getDefaultMiddleware().concat(...)` 保留默认项。
 
 DevTools 能看到所有派发过的 action 和 state，所以不要把凭证放进去，也不要把 `AbortController`、Promise 这类运行时对象存进 Redux state。
 
@@ -50,9 +50,9 @@ DevTools 能看到所有派发过的 action 和 state，所以不要把凭证放
 
 ## 用 requestId 守住唯一的预览槽
 
-预览请求携带发起那一刻的 ID 快照。用户先勾 May、点预览，第一份请求体是 `["r-104"]`；接着又勾 April，reducer 立即清空旧预览；再点预览，第二份请求体是 `["r-104","r-103"]`。两份响应的返回顺序不确定，第一份可能更晚到。reducer 不能只看“收到了成功”，还要确认这份结果仍属于当前请求。
+用户先勾 May、点预览。把这次请求叫 `req-1`，发起时的 `rowIds` 是 `["r-104"]`。接着勾 April，reducer 清除旧预览。再点预览发 `req-2`，带 `["r-104","r-103"]`。两个请求分别保留自己发起时的 ID，可能先收到双行结果，再收到单行结果。
 
-这是“按身份归属”的单槽版本。身份是 `createAsyncThunk` 为每次调用在客户端生成的 `requestId`，随生命周期 action 的 `meta` 传给 reducer；它不进 HTTP 请求，也不需要服务器回传。
+预览只留一份结果，所以 Redux 只需记住这个槽在等哪一次。`createAsyncThunk` 为每次调用生成 `requestId`，通过开始、成功和失败 action 的 `meta`（元数据）交给 reducer。HTTP 请求只带要计算的行 ID。
 
 ~~~mermaid
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
@@ -66,7 +66,7 @@ flowchart TD
     CHECK -->|否| IGNORE["忽略过期结果"]
 ~~~
 
-`pending` 把新 ID 写进 `currentRequestId`；勾选变化把它清成 `null`；结果到达时只有 ID 相等才生效。所以过期请求即使没被取消、晚些才成功或失败，也覆盖不了当前预览。
+`pending` 把新 ID 写进 `currentRequestId`。图中没画中途改勾选：那个 action 会把预览连同 `currentRequestId` 一起清为 `null`。因此 `req-1` 无论在 `req-2` 发起前、等待中或完成后返回，都无法再写进这个槽。
 
 > [!example] 两份预览按请求身份接收，不按返回先后接收
 > `req-1`、`req-2` 是便于跟踪的标签，实际 ID 由 thunk 生成；`4096`、`1024` 字节是合成值。
@@ -117,7 +117,7 @@ export const useAppDispatch = useDispatch.withTypes<AppDispatch>();
 export const useAppSelector = useSelector.withTypes<RootState>();
 ~~~
 
-store 通知订阅者后，`useSelector` 先看根 state 快照：`Object.is` 判断快照没变，就复用上次的 selector 结果，不重新运行；快照变了才重新计算，并默认用 `===` 比较新旧结果，不相等才让组件重新渲染。行组件的 selector 返回布尔值 `selectedIds.includes(row.id)`：与这一行无关的 action 不会改变它，该行就不会因 store 通知而重新渲染。
+组件接上同一个 store 后，还要选择订阅的粒度。若每一行都订阅整个 `selectedIds` 数组，勾 May 时 April 也会收到不同的数组引用。改为在 selector 里计算 `selectedIds.includes(row.id)`，April 得到的仍是 `false`。`useSelector` 在根 state 快照变化后重新检查结果，默认用 `===` 比较。April 这一行便可跳过这次由 store 触发的重渲染。
 
 不要在 selector 里每次临时拼一个对象，例如 `state => ({ selected: …, status: … })`。字段值即使没变，新对象的引用每次都不同，任何一次 Redux 更新都会被判为“结果变了”。要合并多个值，可以分别调用 Hook、用记忆化 selector，或确认浅比较合适后传入 `shallowEqual`。selector 应是纯函数。以上只描述 store 通知引发的检查：组件仍可能因父组件更新而渲染，selector 也可能在渲染时或开发期检查中运行。是否值得继续优化，用测量决定，见 [React 渲染优化](../delivery/react-rendering-optimization.md)。
 
@@ -265,9 +265,9 @@ store 通知订阅者后，`useSelector` 先看根 state 快照：`Object.is` �
 > }
 > ~~~
 
-## 本章交出了什么
+## 从报表内选行到报表列表选记录
 
-Redux 管的是跨组件共享的纯客户端状态：action 描述事实，reducer 同步算出新状态，异步工作由 thunk 放在 dispatch 之前；`createAsyncThunk` 的 `meta.requestId` 让唯一的预览槽只接收当前请求的结果，取消和错误各自转成明确的状态，服务器数据留给查询缓存。同一个勾选集合在[编辑会话与条件写入](editing-sessions-and-conditional-writes.md)里继续使用：那里要回答，选择跨页、跨筛选时何时作废，以及基于选择打开的编辑抽屉怎样安全保存。
+这里选择的是报表 42 内的明细行 `r-104`、`r-103`。下一章把同一套“按 ID 保存选择”的机制用到报表列表，勾选的是整个报表 `42`。翻到下一页后，工具栏仍能按这个 ID 打开抽屉。届时要先确认哪些已选 ID 仍可操作，再为这次打开建立新的编辑会话。[编辑表单怎样在别人同时修改时安全保存？](editing-sessions-and-conditional-writes.md)
 
 > [!info]- 来源
 > 版本按 npm 包登记与官方文档核对，2026-11-12。
@@ -275,5 +275,6 @@ Redux 管的是跨组件共享的纯客户端状态：action 描述事实，redu
 > - slice 与 Immer 不可变更新（“action 怎样经过 store 变成新状态”）：[`createSlice`](https://redux-toolkit.js.org/api/createSlice)、[Writing Reducers with Immer](https://redux-toolkit.js.org/usage/immer-reducers)。
 > - 生命周期 action、`requestId`、`signal`、`.abort()`、`meta.aborted`、`rejectWithValue`、`.unwrap()`（“用 requestId 守住唯一的预览槽”“取消与错误”）：[`createAsyncThunk`](https://redux-toolkit.js.org/api/createAsyncThunk)。“只接收仍匹配当前请求 ID 的结果”是应用层的归属选择。
 > - thunk、RTK Query、listener middleware 的选用（“哪些状态进 Redux”“异步工作插在 dispatch 的路径上”）：[Asynchronous Logic and Data Fetching](https://redux-toolkit.js.org/usage/usage-guide#asynchronous-logic-and-data-fetching)。
+> - 中间件处在调用 `dispatch` 和 action 到达 reducer 之间：[Redux Middleware](https://redux.js.org/understanding/history-and-design/middleware)。
 > - 类型化 Hook（“接进 React”）：[Usage with TypeScript](https://redux-toolkit.js.org/usage/usage-with-typescript#getting-the-dispatch-type)、[React-Redux TypeScript 使用说明](https://react-redux.js.org/using-react-redux/usage-with-typescript)；[npm React-Redux 版本列表](https://www.npmjs.com/package/react-redux?activeTab=versions) 将 9.3.1 标为 latest。
 > - selector 默认 `===` 比较、新对象触发更新及三种处理方式：[React-Redux Hooks — Equality Comparisons and Updates](https://react-redux.js.org/api/hooks#equality-comparisons-and-updates)；同快照复用的 `Object.is` 检查：[React 19.3.1 `useSyncExternalStoreWithSelector`](https://github.com/react/react/blob/v19.3.1/packages/use-sync-external-store/src/useSyncExternalStoreWithSelector.js)、[React-Redux 9.3.1 `useSelector`](https://github.com/reduxjs/react-redux/blob/v9.3.1/src/hooks/useSelector.ts)。

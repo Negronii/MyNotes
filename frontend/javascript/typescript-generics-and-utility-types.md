@@ -1,6 +1,6 @@
 # 泛型和工具类型怎样从已有类型推出新类型？
 
-为每种数据各写一份函数，维护成本高；一律写成 `any` (任意类型)，调用处又丢掉了字段信息。generic (泛型)让同一段逻辑在每次调用时保留具体类型；utility type (工具类型)则从已有类型推出新的形状，例如列表预览和局部更新。本章依次讲类型参数、`keyof` 与索引访问、泛型容器、常用工具类型、分配式条件类型，以及怎样给方法里的 `this` 提供类型。
+上一章校验后的 `ReportRow` 可以交给列表和编辑界面。取 `amount` 时希望得到 `number`，选预览字段时希望跟随原字段的类型改动。为每个字段单写一份函数要重复代码，改用 `any` (任意类型)又丢掉了输入和输出的关系。generic (泛型)保留这份关系，utility type (工具类型)则用已有类型推导预览、补丁等形状。
 
 本章是[TypeScript 能保证什么，外部数据又该怎样验证？](./typescript-guarantees-and-runtime-validation.md)的支线，沿用那里报表页的行类型 `ReportRow` 和行数据 r-104。这里讲的一切都只作用于编译期：不会在运行时筛选字段、验证数据，也不会替方法绑定 `this`。
 
@@ -28,9 +28,9 @@ const row: ReportRow = {
 
 ## 取一个字段时，怎样保留它的类型？
 
-type parameter (类型参数)相当于类型层面的变量：编译器可以从调用参数推断它，调用者也可以显式指定。
+取 `row.amount` 能直接得到 `number`。如果抽成 `(row: T, key: keyof T): T[keyof T]`，`key` 可以传任一字段，返回类型也只能写成所有字段值的联合。对 `ReportRow` 来说，即使传 `"amount"`，调用方仍得处理 `string | number`。我们要把这次传进去的具体键保留下来。
 
-下面的 `getProperty` 用 `T` 代表整行的类型。`keyof T` 是 `T` 所有键名组成的联合类型；`K extends keyof T` 里的 `extends` 表示 constraint (约束)，要求传入的键属于这一行已有的键；indexed access type (索引访问类型)`T[K]` 再取出所选键对应的值类型。
+type parameter (类型参数)相当于类型层面的变量。`getProperty` 用 `T` 记住整行类型，另用 `K` 记住具体的键。`keyof T` 列出允许的键，`K extends keyof T` 给 `K` 加上 constraint (约束)，只允许它取这些键。indexed access type (索引访问类型) `T[K]` 再读出对应字段的类型。
 
 ```typescript
 function getProperty<T, K extends keyof T>(row: T, key: K): T[K] {
@@ -55,18 +55,17 @@ const statusOrAmount = getProperty(row, statusOrAmountKey); // ReportStatus | nu
 | `getProperty(row, "amount")` | `T = ReportRow`，`K = "amount"` | `ReportRow["amount"]`，即 `number` |
 | `getProperty(row, statusOrAmountKey)` | `T = ReportRow`，`K = "status" \| "amount"` | `ReportStatus \| number` |
 
-为键单独设类型参数 `K` 是关键。如果签名写成 `(row: T, key: keyof T): T[keyof T]`，即使传入字面量 `"id"`，返回类型也是所有字段值类型的联合，本例为 `string | number`。保留 `K` 之后，`T[K]` 只合并实际传入的那几个键对应的类型。
+例如最后一行还没确定传 `"status"` 还是 `"amount"`，返回类型就要保留这两种值的可能性。其他字段同样属于 `keyof T`，但没参与这次调用的 `K`，所以不进入结果类型。
 
 约束只保证编译器看到的键有效。运行时并不校验键，也不校验行数据本身。
 
 ## 怎样让分页和仓储接口复用于不同数据？
 
-泛型也可以把类型关系保留在数据结构和一组操作里。报表页拿到 `ReportPage<ReportRow>`，下游仍知道 `rows` 里每一项都是报表行；同一个容器也能装别的数据，而不必退化成 `unknown[]` 或 `any[]`。
+回到游标分页，页里有 `items` 和 `nextCursor`。如果每个接口都给相同的分页结构、不同的条目，页的类型只需保留一个参数 `T` 表示条目类型。仓储接口的例子接着用一个 `T` 约定同一组读取和保存操作。
 
 ```typescript
 type ReportPage<T> = {
-  rows: T[];
-  total: number;
+  items: T[];
   nextCursor: string | null;
 };
 
@@ -77,11 +76,11 @@ interface Repository<T> {
 }
 
 function firstRow<T>(page: ReportPage<T>): T | undefined {
-  return page.rows[0];
+  return page.items[0];
 }
 
-const reports: ReportPage<ReportRow> = { rows: [row], total: 1, nextCursor: null };
-const emptyPage: ReportPage<ReportRow> = { rows: [], total: 0, nextCursor: null };
+const reports: ReportPage<ReportRow> = { items: [row], nextCursor: null };
+const emptyPage: ReportPage<ReportRow> = { items: [], nextCursor: null };
 
 const first = firstRow(reports);
 if (first) first.amount.toFixed(2); // first.amount 仍是 number
@@ -94,7 +93,7 @@ console.log(firstRow(emptyPage));  // undefined：空页没有第一行
 
 ## Pick、Partial、Record 改变了什么？
 
-如果预览与完整记录会独立演进，可以分别写类型。若预览只选现有字段，手抄 `amount: number` 会让来源改类型时还得记得更新这一处。工具类型从同一个行类型选键、调整可选性，也能让状态标签随联合的新成员一起检查。字段列表仍由应用明确维护：
+列表预览只读 `id`、`title`、`month` 和 `amount`，用 `Pick` 选出这四个字段就能沿用原类型。编辑补丁只允许改标题和月份，而且可以只传其中一项，所以在 `Pick` 之后用 `Partial`。状态标签需要为每个状态提供文案，交给 `Record` 检查键是否齐全。
 
 ```typescript
 type ReportPreview = Pick<ReportRow, "id" | "title" | "month" | "amount">;
@@ -120,9 +119,9 @@ const patch: ReportPatch = input;
 console.log(Object.keys(patch)); // ["month", "ownerEmail"]：仍是同一个运行时对象
 ```
 
-`input` 与 `ReportPatch` 有共同的键 `month`，所以可以赋值；多出的 `ownerEmail` 没有被删掉。有两种情况会被编译器拦下：
+把已有的 `input` 变量赋给 `patch` 时，编译器能确认 `month` 的类型符合要求，运行时只是把同一个对象交给新变量。另两种写法会在赋值时就被拦下。
 
-- 变量里只有 `ownerEmail`，和目标类型没有任何共同属性。目标类型的属性全部可选，TypeScript 称这种类型为 weak type，此时赋值报错。
+- 变量里只有 `ownerEmail`，和全由可选属性组成的目标类型没有共同属性。TypeScript 把这种目标称为 weak type (弱类型)，这里的赋值会报错。
 - 直接把含 `ownerEmail` 的**新对象字面量**赋给 `ReportPatch`，会触发多余属性检查。
 
 可见 `Pick` 只在类型上筛字段。列表展示如果真的只想带这几个字段，要在运行时构造新对象。
@@ -137,7 +136,7 @@ console.log(Object.keys(patch)); // ["month", "ownerEmail"]：仍是同一个运
 
 无论这个开关怎样设置，读取 `patch.title` 都可能得到 `undefined`，因为属性本身可以不存在。
 
-更新数据来自网络或存储时，运行时仍要按接口白名单检查字段，并区分省略、`null` 和具体值；本地按 `ReportPatch` 构造的对象则由编译器检查。
+这是 JavaScript 对象里可能出现的三种写法。补丁经 JSON 发送时，值为 `undefined` 的对象属性会被省略，所以接口只能按收到的字段区分省略、`null` 和具体值。网络输入仍须做运行时检查。序列化时的字段选择见[JSON 往返](./copying-and-object-graphs.md#JSON%20往返：只保留%20JSON%20能表示的部分)。
 
 ## 常用工具类型速查
 
@@ -153,13 +152,13 @@ console.log(Object.keys(patch)); // ["month", "ownerEmail"]：仍是同一个运
 | 读取构造签名 | `ConstructorParameters<C>` / `InstanceType<C>` | 构造参数元组或实例类型 |
 | 解开 Promise | `Awaited<T>` | 递归解包 Promise 及符合其 `then` 约定的类型；不等待运行时值 |
 
-这些工具大多由 mapped type (映射类型)、conditional type (条件类型)和索引访问类型组合而成。其中 `Exclude`、`Extract` 依赖条件类型的一条特殊规则，下一节单独说明。
+例如 `Partial` 用 mapped type (映射类型)逐个处理键，把各字段改成可选。`Awaited` 则只计算 `await` 后的类型，可以用来表示[超时包装器的结果](./cancellation-timeouts-and-concurrency.md#超时包装只停止等待)。`Exclude`、`Extract` 用 conditional type (条件类型)筛选联合成员，下一节沿每个成员计算一次。
 
 ## 条件类型遇到联合，为什么会逐项筛选？
 
 界面只显示 `"open"` 和 `"published"` 时，直接写字面量白名单就够了。若规则其实是“显示所有未归档状态”，手写联合容易漏掉以后新增的 `"scheduled"`。用条件类型从完整联合逐个筛选，新增状态会按同一规则处理。如果规则是判断整个联合，则要显式保留整体关系。
 
-条件类型写作 `T extends X ? A : B`。如果 `extends` 左边是一个“裸”类型参数（没有包进数组、元组等结构），传入联合类型时，编译器把联合成员逐个代入，再把结果合成联合。这叫 distributive conditional type (分配式条件类型)。
+条件类型 `T extends X ? A : B` 根据 `T` 能否赋给 `X` 选择结果。要得到 `"open" | "published"`，可以逐项判断 `T` 是否为 `"archived"`，是就交出表示空集合的 `never`，否则保留 `T`。这里 `extends` 左边直接写类型参数，传入联合值时会逐个代入成员再合并结果，这叫 distributive conditional type (分配式条件类型)。
 
 ```typescript
 type WithoutArchived<T> = T extends "archived" ? never : T;
@@ -187,7 +186,7 @@ type WholeStatusCheck = IsWholeUnionArchived<ReportStatus>;
 
 数据和方法直接写在一个对象里时，TypeScript 可以从那个对象推断方法里的 `this`。若把两者分别放进 `data` 和 `methods`，等工厂合并后再调用，`methods` 里的方法就需要知道合并出来的形状。只处理一种形状时，可以给方法显式写接收者类型。通用工厂需要随输入推导，就用上下文类型同时提供两份成员。运行时的接收者仍由[调用形式](./scope-closures-and-this.md#普通函数的%20this%20由调用形式提供)决定。
 
-**`ThisType<T>`。** 它是一个标记接口。作为对象字面量的上下文类型时，其中的方法把 `this` 当作 `T`。它不添加属性，不改变对象，只在开启 `noImplicitThis`（`strict` 已包含）时生效。
+**`ThisType<T>`。** `makeObject` 最终会把 `data` 和 `methods` 的成员放进同一个对象，方法体就应该能读到两边的属性。`Data & Methods` 是 intersection type (交叉类型)，要求同时有两边的成员。`ThisType<Data & Methods>` 用这个形状为对象字面量里的方法提供 `this` 类型，需要开启 `noImplicitThis`（`strict` 已包含）。
 
 ```typescript
 type ObjectDescriptor<Data, Methods> = {
@@ -243,9 +242,7 @@ console.log(viewer.describe()); // 报表查看者：Ada
 
 ## 推出来的类型交回哪里
 
-本支线给出了从已有类型推导新类型的工具：类型参数在调用之间保留关系，`keyof` 与 `T[K]` 让取字段保留字段类型，工具类型推出预览、补丁和标签映射，分配式条件类型逐项筛选联合，`ThisType` 和 `this` 参数在编译期描述接收者。
-
-它们都只描述编译期关系。`ReportPatch` 这类数据来自网络或存储时，要回到[TypeScript 能保证什么，外部数据又该怎样验证？](./typescript-guarantees-and-runtime-validation.md)的三步，在输入边界挑选并验证字段。装饰器怎样用这里的泛型参数保留被包装方法的签名，见[TypeScript 的两种装饰器模式有什么不同？](./typescript-decorators.md)。
+`getProperty` 用一次调用里推断出的两个类型参数保住字段类型，下一支线用同样的思路保存一个方法的接收者、参数元组和返回值。这样装饰器加上日志以后，调用方仍可按原来的签名使用方法。见[TypeScript 的两种装饰器模式](./typescript-decorators.md)。
 
 > [!info]- 来源
 > - **类型参数、推断与约束**（“取一个字段时，怎样保留它的类型”“怎样让分页和仓储接口复用于不同数据”）：TypeScript Handbook [Generics](https://www.typescriptlang.org/docs/handbook/2/generics.html)；[Keyof Type Operator](https://www.typescriptlang.org/docs/handbook/2/keyof-types.html)；[Indexed Access Types](https://www.typescriptlang.org/docs/handbook/2/indexed-access-types.html)。

@@ -1,12 +1,12 @@
 # 同步事件总线在分发途中增删监听器会怎样？
 
-报表 42 更新后，若只需刷新摘要，可以直接调摘要模块。旧版界面和恢复模块也各自在挂载时决定是否订阅时，让报表更新代码维护订阅清单，会把这些界面的生命周期带进写入流程。例子改为同步发布 `report:updated`，模块各自注册和清理，更新方只需知道事件名和载荷。同步调用仍会发生 reentrancy (重入)：监听器还没返回就可能再发布一次。本章追踪这样的嵌套分发里，增删订阅对谁生效。
+报表 42 更新后，若只需刷新摘要，可以直接调摘要模块。当旧版界面和恢复模块也会随各自的挂载状态加入或退出，更新方就得替它们维护订阅清单。例子改为同步发布 `report:updated`，模块各自订阅，发布方只传事件名和更新信息。调用监听器时，监听器可能尚未返回便再次发布，这叫 reentrancy (重入)。本章追踪嵌套分发时，哪一次发布会看到改过的名单。
 
 这里的 event bus (事件总线)是应用层的 publish–subscribe (发布订阅)实现，与浏览器 DOM 的事件分发无关；DOM 事件的传播与取消见[一次点击怎样传播到处理器，处理器该怎样注册和清理？](../browser/dom-events.md)。
 
 ## 一个用 Map 和 Set 实现的总线
 
-总线用 Map (映射)按事件名找到一个 Set (集合)。同一个函数对同一事件重复 `on` 只占一个位置，Set 按插入顺序迭代。若直接遍历 Set，摘要回调在 `legacy` 之前删掉它后，本轮会跳过 `legacy`，随后新加的 `recovery` 却可能参加此前就开始的分发。若希望注销立即生效，可以定义为实时集合语义。本例希望本轮听众在开始时确定，所以先复制成数组再同步调用。每轮多复制一次监听器，增删只改变之后取得的快照。Map、Set 的迭代见[数组、Map、Set 和普通对象怎样选，空位和去重有哪些坑？](./arrays-maps-and-sets.md)。
+总线用 Map (映射)按事件名找到一个 Set (集合)，按加入顺序登记各函数。同一个函数对同一个事件重复 `on` 只占一个位置。假设先登记刷新摘要的 `summary`，再登记更新旧版界面的 `legacy`。若直接遍历 Set，`summary` 删掉尚未轮到的 `legacy` 后，本轮会跳过它；这时新加入的 `recovery` 则可能跟进本轮。这适合希望订阅变更当场生效的约定。本例要让一轮发布从固定名单开始，便在 `emit` 开头复制出一个数组，再逐个调用其中的监听器。集合规则见 [Map 和 Set 的迭代](./arrays-maps-and-sets.md)。
 
 一次性监听器若在用户回调运行之后才注销，回调内的同步 `emit` 可能再次进入它。本例在调用前就标记并注销，用标记挡住仍含该监听器的旧快照。
 
@@ -53,11 +53,11 @@ class EventBus {
 
 `emit` 开始时，`[...(this.events.get(type) ?? [])]` 立即复制出数组快照，本次循环只沿这个数组走：
 
-- 监听器从 Set 删除后，只要它已在本次快照里且还没轮到，本次分发**仍会调用它**。
+- 从 Set 删除监听器，数组里仍保留原来排好的位置。只要分发走到该位置，就会调用这里保存的函数。
 - 新加的监听器不进入已建立的快照；下一次 `emit`（包括同步嵌套的 `emit`）从更新后的 Set 复制新快照。
 - 删的若是最后一个监听器，`off` 还会从 Map 删掉这个事件名；已有的数组快照不受影响。
 
-所以“注销成功”只表示以后的快照不再包含这个监听器，不会改写已经建立的快照。
+`once` 特别需要区分这两个容器。注销从 Set 去掉包装器，仍握着旧快照的分发则要调用包装器，由它判断用户函数是否已经执行过。
 
 ## 跟踪一次三层嵌套分发
 
@@ -68,7 +68,6 @@ class EventBus {
 ~~~javascript
 const bus = new EventBus();
 const trace = [];
-let onceReentered = false;
 const legacy = e => trace.push(`legacy v${e.version}`);
 const recovery = e => trace.push(`recovery v${e.version}`);
 
@@ -82,10 +81,7 @@ bus.on("report:updated", e => {
 });
 bus.once("report:updated", e => {
   trace.push(`once v${e.version}`);
-  if (!onceReentered) {
-    onceReentered = true;
-    bus.emit("report:updated", { reportId: 42, version: 12 });
-  }
+  bus.emit("report:updated", { reportId: 42, version: 12 });
 });
 bus.on("report:updated", legacy);
 bus.emit("report:updated", { reportId: 42, version: 10 });
@@ -93,7 +89,7 @@ trace.join(" → ");
 // "summary v10 → summary v11 → once v11 → summary v12 → recovery v12 → recovery v11 → legacy v10"
 ~~~
 
-下图把这次运行按时间展开：左列是总线此刻保存的 Set，右边三列是三层 `emit`，每层开始时复制的快照写在该层顶部，激活条的嵌套就是调用栈深度。
+读图时，把左列当作此刻的订阅名单，右边三列各看自己开始时复制的快照。`v10` 在 `summary` 里进入 `v11` 后暂停原来的循环，等 `v11` 返回才从它自己的下一个位置继续。
 
 ~~~mermaid
 sequenceDiagram
@@ -151,7 +147,7 @@ sequenceDiagram
 
 ## 这份实现的行为边界
 
-快照的复制时机、同步重入和 `once` 的注销顺序，都是这份实现自己的选择；只有 Set 的插入顺序由 ECMAScript 保证。换成别的库时，逐项核对：
+Set 的插入顺序由 ECMAScript 定义。总线何时复制名单、怎么通知和怎么传递异常，则由 API 自己定。上面的实现有以下行为。
 
 - **分发是同步的。** 嵌套 `emit` 先完成，再回到外层监听器。
 - **同步异常向外传播。** 某个监听器抛错，异常沿调用栈传给 `emit` 的调用者，本次快照里排在后面的监听器不再执行。
@@ -168,13 +164,13 @@ sequenceDiagram
 | 模块间引用 | 订阅者要拿到被观察对象 | 只共享总线和事件名 |
 | 主要代价 | 耦合到具体对象 | 依赖清楚的事件名、载荷约定和调试追踪 |
 
-两者都只是同一浏览上下文（例如一个标签页）内的内存实现，快照与重入的问题同样存在。观察者与发布订阅在系统设计里各解决什么协作问题、通知语义怎样约定，见[工厂、策略、观察者和单例各解决什么协作问题，何时多余？](../../engineering-foundations/practice/design-patterns-in-practice.md#观察者、发布订阅、回调还是%20EventTarget？)。
+在同一标签页的内存实现里，两种做法都要决定何时取订阅名单以及怎样处理重入。订阅关系应离状态多近、发布者应知道多少消费者，见[观察者与发布订阅的协作场景](../../engineering-foundations/practice/design-patterns-in-practice.md#观察者、发布订阅、回调还是%20EventTarget？)。
 
 ## 跨出一个标签页之后
 
-本章的结论：同步总线的每次分发只遍历开始时复制的快照，增删订阅只影响之后的分发；嵌套 `emit` 像普通函数调用一样先完成再返回；`once` 需要“先注销 + 标记”两道保护。这些顺序是实现选择，不是通用保证。
+跨标签页通知需要浏览器通道传递消息，接收者再回到数据来源核实状态。见[标签页和窗口之间怎样互相通知](../ui-state/browser-storage-and-cross-context-messaging.md)。
 
-当通知要跨标签页或窗口传递时，内存里的总线就不够了：消息要经过浏览器提供的通道，而且收到通知后还要回到权威来源核实数据。见[浏览器能把状态存在哪里，标签页和窗口之间怎样互相通知？](../ui-state/browser-storage-and-cross-context-messaging.md)。
+回到主线，如果监听器返回了 Promise，这份同步总线调用完就会继续走自己的快照。监听器启动的异步工作要由它自己处理失败，或交给另一个约定会观察返回值的调用方。下一章从[怎样接住异步的值和失败](./promises-and-async-functions.md)开始。
 
 > [!info]- 来源
 > - Set 对每个值至多保存一次、`add` 不重复加入、按插入顺序遍历，支持快照的初始顺序（“一个用 Map 和 Set 实现的总线”“这份实现的行为边界”）：[ECMAScript 2026 Set Objects](https://tc39.es/ecma262/2026/multipage/keyed-collections.html#sec-set-objects)（§24.2、§24.2.4.1、§24.2.4.7、§24.2.4.17），核验于 2026-11-12。快照复制、`once` 包装器与异常传播是本章代码的可观察结果，不是规范规定的事件总线语义；三层嵌套日志在 Node.js 26.13.1 上复跑核对。

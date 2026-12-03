@@ -1,6 +1,6 @@
 # 取消、超时和并发上限各自停得住什么？
 
-本章区分三种常被混为一谈的“停”：超时停止等待、`AbortSignal` 请求取消、并发上限推迟启动，并说明每一种停不住什么。读者手上有[上一章的 `loadReport`](./promises-and-async-functions.md#三项请求一起等：loadReport)：它同时发出三个 Fetch，把页面的 `signal` 传给每一个，并且知道 Promise 组合器不会取消没被等到的工作。本章沿用主线一的报表页，新增五页已知页码的明细行，用它演示有界并发；最后用一个独立的 LazyMan 小例子看串行任务队列。
+上一章的 [`loadReport`](./promises-and-async-functions.md#三项请求一起等：loadReport) 同时发出三项请求。即使调用方已经收到失败，其他请求可能仍在传输。报表页还要在有权限时读取五页明细，没必要一次发出全部页的请求。两个场景可以用三种动作处理：结束等待、请已启动的工作停止，以及让还没启动的工作继续排队。
 
 ## 三种“停”分别停住什么
 
@@ -12,17 +12,19 @@ Promise 没有通用的取消操作。拿到一个 Promise，只能决定还等�
 | `AbortSignal` (中止信号) | 接受并监听这个 signal 的 API 按自己的规则停止，例如 Fetch 中止请求和正文读取 | 忽略 signal 的代码、普通 Promise、同步函数；服务端已经收到并执行的写入 |
 | 并发上限（任务池的 `limit`） | 还没启动的任务暂时不启动 | 已经启动的任务；任务内部另外发起、却没纳入返回值的工作 |
 
-`AbortSignal` 是 cooperative cancellation (协作式取消)：发出信号的一方只是请求停止，接收方要自己检查 `signal.aborted`、监听 `abort` 事件，或把 signal 继续传给支持它的 API。它也只作用在本地：请求已经到达服务器、写入已经执行，客户端中止只是不再等结果。结果不明的写入怎样查清、何时能安全重试，见[写请求超时后，怎样查清结果并安全重试？](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md)；服务端进程、线程和异步 I/O 里的取消能证明什么，见[一份工作该交给进程、线程还是异步 I/O？](../../engineering-foundations/runtime/processes-threads-and-async-io.md#取消能证明什么？)。
+`AbortSignal` 是 cooperative cancellation (协作式取消)。接收方要检查 `signal.aborted`、监听 `abort`，或把信号传给实际做事的 API。对同一次请求，计时器只用来结束等待时，浏览器可能仍在接收正文；如果计时器触发的是 Fetch 收到的中止信号，浏览器还能停止仍在进行的读取。服务端是否完成了写入，则要[另行查明结果再决定能否重试](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md)。服务端工作自身可以响应的取消边界见[进程、线程和异步 I/O 的取消](../../engineering-foundations/runtime/processes-threads-and-async-io.md#取消能证明什么？)。
 
 ## AbortSignal 怎样传到工作里
 
 `AbortController` (中止控制器)由拥有这项工作生命周期的一方持有，例如页面；它的 `controller.signal` 交给工作方。调用 `controller.abort(reason)` 后，`signal.aborted` 变为 `true`，`signal.reason` 记下原因（不传时是名为 `AbortError` 的 `DOMException`），并派发一次 `abort` 事件。
 
-Fetch 收到中止后落在哪一步，取决于它进行到哪里：`Response` 交出之前中止，Fetch Promise 以 `signal.reason` 拒绝；正文还在读取时中止，`json()` 拒绝；`json()` 已经履行后中止，不会撤回结果。完整的步骤表在[上一章“fetch 履行不等于请求成功”](./promises-and-async-functions.md#fetch%20履行不等于请求成功)。
+把同一个 `controller.signal` 传给 `loadReport` 的三个 Fetch 后，AbortController 发出一次中止，三项请求各自按当时所处的阶段响应。比如一项还在等响应头、另一项正在读正文，拒绝会分别落在 `fetch()` 和 `json()`。具体时点见[Fetch 的交付步骤](./promises-and-async-functions.md#fetch%20履行不等于请求成功)。
 
 应用自己写的异步代码要在边界处主动检查信号：开始一步之前看 `signal.aborted`，一步做完、准备要下一项之前再看一次。[游标分页的消费循环](./iterators-and-generators.md#游标分页的异步生成器)就在每行追加前后各查一次。
 
 ## 用计时器等待：sleep
+
+要给等待设预算，先要有一个独立的计时结果。`sleep` 把计时回调变成一个可以 `await` 的 Promise，等待期间当前线程仍能处理别的工作。
 
 ~~~javascript
 function sleep(millis) {
@@ -30,7 +32,7 @@ function sleep(millis) {
 }
 
 const start = Date.now();
-sleep(100).then(() => console.log(Date.now() - start)); // 约 100 ms 或更久
+sleep(100).then(() => console.log(Date.now() - start)); // 以 100 ms 为延迟参数，打印实际间隔
 ~~~
 
 `sleep` 只等一个宿主计时器，不阻塞当前线程。计时器的延迟到期，只表示回调从此可以被调度：它不会打断正在运行的 JavaScript，负载重时回调还会更晚运行。计时器怎样排进事件循环，见[事件循环怎样安排任务、微任务和渲染？](../browser/event-loop-tasks-and-rendering.md)。浏览器的 `setTimeout` / `setInterval` 返回数值 ID，Node.js 返回 `Timeout` 对象；TypeScript 里对应哪种类型，取决于项目选择的宿主类型声明。
@@ -41,7 +43,7 @@ sleep(100).then(() => console.log(Date.now() - start)); // 约 100 ms 或更久
 
 ~~~javascript
 function timeLimit(fn, millis) {
-  // 在 ES module 或严格模式中定义，调用时的 this 才原样传递。
+  "use strict";
   return function (...args) {
     let timerId;
     const timeout = new Promise((_, reject) => {
@@ -53,7 +55,7 @@ function timeLimit(fn, millis) {
 
     let work;
     try {
-      work = Promise.resolve(fn.apply(this, args));
+      work = Promise.resolve(Reflect.apply(fn, this, args));
     } catch (error) {
       work = Promise.reject(error);
     }
@@ -64,27 +66,27 @@ function timeLimit(fn, millis) {
 }
 ~~~
 
-包装器返回普通函数而不是箭头函数，以便用 `fn.apply(this, args)` 转发调用时的 `this`；转发参数和 `this` 的通则见[怎样包装一个函数而不弄丢参数、this 和结果？](./wrapping-functions.md)。`try/catch` 把 `fn` 的同步抛错转成拒绝，工作先结束时 `finally` 清掉还没触发的计时器。只有超时回调真正运行了，结果才是超时拒绝；即便如此，`fn` 的工作仍会继续。
+阅读代码时先找 `race` 的两个输入。`timeout` 由计时回调拒绝，`work` 由原函数的返回值或同步抛错决定。严格模式下的普通包装函数能[转发原来的接收者和参数](./wrapping-functions.md#包装通则：用%20apply%20转发，用%20finally%20收尾)。竞速结算后，`finally` 清理计时器。如果计时回调先决定结果，调用方收到拒绝，原工作仍会继续。
 
 > [!example] 50 ms 的等待上限不是 50 ms 后强行中断
 > - 请求要 100 ms 才完成，`timeLimit(request, 50)` 在超时回调得到调度后拒绝调用方，底层请求还在继续。
 > - 函数等待 120 ms 后返回两参数之和，`timeLimit(fn, 150)(5, 10)` 在正常调度下得到 `15`。
-> - 函数同步抛错时，拒绝立刻传播，计时器被清除，不必等满预算。
+> - 函数同步抛错时，立即构造一个拒绝的 `work`，竞速通过 Promise 处理器传播它并清掉计时器。
 > - 函数同步占用 80 ms，再返回一个已履行的 Promise。80 ms 里计时器无法抢占 JavaScript；同步代码让出后，`work` 的处理器是微任务，先于已到期的计时器任务运行，所以这次调用成功。50 ms 不是硬实时截止线。
 
 如果超时后还要停止 Fetch，可以设一个计时器，到期调用 `controller.abort()`，请求先结束则清理计时器。只需要超时信号时，可直接把 `AbortSignal.timeout(50)` 传给 Fetch，超时原因是名为 `TimeoutError` 的 `DOMException`。这里的 50 ms 按活动时间计，例如文档进入往返缓存时会暂停计时。需要主动中止或指定中止原因时，仍应保留自己的控制器。
 
 > [!info] TypeScript 的 this 参数不改变运行时调用
-> 可以用显式 this 参数写出包装函数的调用类型；它在编译时擦除，不是实际传入的第一个参数。运行时仍要用普通 function 接住调用上下文，再用 `fn.apply(this, args)` 调用原函数。
+> 显式 `this` 参数描述接收者，传参列表仍由 `Args` 表示。如果 `Result` 是原函数的返回类型，包装后得到 `Promise<Awaited<Result>>`：普通值变成履行值，原函数返回 Promise 时则采用它的结果。`Awaited` 的类型含义见[工具类型一章](./typescript-generics-and-utility-types.md#常用工具类型速查)。
 >
 > ~~~typescript
 > type TimedFunction<This, Args extends unknown[], Result> =
->   (this: This, ...args: Args) => Promise<Result>;
+>   (this: This, ...args: Args) => Promise<Awaited<Result>>;
 > ~~~
 
 ## 取消计时器：哪些调用还会发生
 
-一次性计时器可以把 ID 封进取消函数。下面的输入来自常见的计时器练习：给定 `fn`、参数 `args` 和延迟 `t`（毫秒，即代码里的 `millis`），在 `cancelT` 毫秒时调用返回的取消函数：
+一次性计时器可以把 ID 封进取消函数。下面用合成时钟对照取消先发生和回调先发生，`t` 是传给计时器的毫秒数，也就是代码里的 `millis`，`cancelT` 是调用取消函数的时刻。
 
 ~~~javascript
 function cancellable(fn, args, millis) {
@@ -138,15 +140,17 @@ function createPageTasks(reportId, sort) {
 }
 ~~~
 
-任务池只能看到工厂返回的 Promise，并在它结算后释放槽位。工厂启动了别的工作却提前返回，池会释放槽位，那项工作仍在继续；工厂内部再并发发起多项工作，池也无法分别限流。
+任务池把一次工厂调用算作一个槽位，要等它返回的 Promise 结算才补位。上例用 `json()` 的结果演示调度，调用方随后只打印结果。真实页面要在显示行前按[数据边界的做法](./typescript-guarantees-and-runtime-validation.md#外部数据进入应用的三步)校验明细。
 
-本例的工厂就有这种情况。状态不是 2xx 时，工厂检查 `response.ok` 后立即抛错，但没有读取或取消这条响应的正文流：工厂的 Promise 已经结算、槽位已经释放，正文流却可能还开着。状态成功时，工厂要等 `response.json()` 读完并解析才结算。所以 `limit` 限制的是池正在等待的任务数，不是 HTTP 请求、连接或响应体流的数量。
+这种上限只能管住工厂承诺等待的工作。状态成功时，`return response.json()` 让槽位一直占到读完正文并解析。非 2xx 时，工厂会先抛错，池随即有空槽，旧响应的正文流却可能还开着。工厂内部若额外并发执行几项工作，它们也都算在这个槽位里。
 
 ## 有界并发池：五页明细，同时最多两页
 
-本例要求同时等待的任务不超过两个。可以每两项一批，等本批都结算再开下一批。按下文的合成时钟，若失败后仍要读后续页，第 2 页在 10 ms 就空出槽位，但分批要等第 1 页到 30 ms 才能启动耗时 20 ms 的第 3 页，最后到 50 ms。空槽即补位则在 10 ms 启动第 3 页，到 30 ms 等齐。若业务本就要等整批结果再决定下一批，分批更直接。
+本例要求同时等待的任务不超过两个。可以每两项一批，等本批都结束再开下一批。为比较分批和逐个补位，以下时间线只取五页主例的前三页并使用合成延迟。页 1 在 `0 ms` 启动，`30 ms` 得到 `"A"`；页 2 同时启动，在 `10 ms` 以 `Error("B failed")` 拒绝；页 3 启动后要 `20 ms` 才得到 `"C"`。
 
-任务池 `runBounded(tasks, limit, options)` 接收一个同步 iterable，其中每项都是任务工厂。它保留上限，改为逐个补位，因此要跟踪活动槽位、输入位置与停止条件。下文设 `limit = 2`，各工厂调用收到 `{ signal, index }`。
+如果失败后仍要读页 3，分批必须等页 1 完成，三页在 `30 + 20 = 50 ms` 等齐。逐个补位在页 2 失败后立即启动页 3，页 1 和页 3 都在 `30 ms` 结束。若业务要拿本批的结果才能确定下一批输入，分批更直接。
+
+任务池 `runBounded(tasks, limit, options)` 按需从同步 iterable (可迭代对象)取任务工厂。工厂会收到 `{ signal, index }`。`index` 从 `0` 开始，决定结果放在哪个位置，所以页 `2` 对应 `results[1]`。
 
 调度过程如下：
 
@@ -155,11 +159,11 @@ function createPageTasks(reportId, sort) {
 3. 槽位填满后，用 `Promise.race` 等“某个任务结算”与“池收到停止通知”中先发生的一个。
 4. 任务结算腾出槽位，回到第 2 步。每项结果写入 `results[index]`，完成先后不改变结果位置。
 
-关键问题是某个任务失败后怎么办。池支持两种 failure policy (失败策略)：`stop` 遇到失败就停止，`collect` 收集每项结果后继续。为看清过程，下图把五页缩成三页合成输入：页 1 用 30 ms 得到 `"A"`；页 2 用 10 ms 以 `new Error("B failed")` 拒绝；页 3 启动后用 20 ms 得到 `"C"`。这些延迟是合成值，只表达完成先后。
+逐个补位还要回答：失败腾出来的槽要不要再用？池有两种 failure policy (失败策略)。`stop` 从此停止取项，`collect` 则记下失败并继续。第一张图带着同一组三页输入走到 `10 ms`，这时只完成了页 2，页 1 仍活动，页 3 尚未启动。
 
 ![三项合成分页任务输入任务池：页 1 与页 2 在 t=0ms 占满两个活动槽；页 2 在 t=10ms 以 new Error("B failed") 拒绝，页 1 仍在运行，页 3 尚未启动](resources/bounded-pool-input-failure.svg)
 
-页码从 1 开始，工厂的 `index` 从 0 开始，所以页 2 对应 `results[1]`。同一个错误在两种策略下的结局：
+第二张图从这里分叉。左边留空槽并等页 1 收尾，右边把页 2 的失败写到 `results[1]`，用这个槽位启动页 3。
 
 ![页 2 的 new Error("B failed") 分成 stop 与 collect 两条路径：stop 停止取项、尝试 return 一次、排空页 1 后拒绝；collect 把拒绝写入索引 1，启动页 3，并按输入位置返回 A、错误记录和 C](resources/bounded-pool-outcomes.svg)
 
@@ -175,7 +179,7 @@ function createPageTasks(reportId, sort) {
 
 ## 页面离开时：abort 停止调度，不终止任务
 
-用户离开页面时，页面调用 `controller.abort()`；池把这个 `pageSignal` 同时用作自己的停止信号，并传给每个工厂。收到 `abort` 后，池停止取项，尝试一次 `return()`，并立即唤醒等待中的调度器。Fetch 按自己的规则中止；如果某个任务忽略信号或永远不结算，池就一直等下去。
+另跑一次三页示例，这次用户在 `5 ms` 离开页面，早于页 2 原定失败的时刻。池和运行中的工厂都已经收到了页面的 `signal`。`controller.abort()` 让池停止取项、请求关闭输入，Fetch 则按自己的规则停止。忽略信号的任务仍要等到它自行结算。
 
 | 时刻 | 池和输入 | 已启动的任务 |
 | --- | --- | --- |
@@ -209,7 +213,9 @@ for (const [index, result] of results.entries()) {
 
 ## 教学实现：runBounded
 
-这份实现的契约：
+长代码先按三个阶段读。填槽时看 `active.size` 和 `nextIndex`，结算时看 `runTask` 怎样按位置写 `results`，停止时看 `stop` 怎样保留原因、唤醒 `race`、最后等待活动任务结束。
+
+这份实现的契约如下。
 
 - `limit` 必须是大于 0 的安全整数；`failure` 只能是 `"stop"` 或 `"collect"`。
 - 输入是同步可迭代对象，逐项产出的值必须是函数；池只在有空槽时以 `{ signal, index }` 调用它。输入中尚未取到的项不检查。
@@ -218,7 +224,7 @@ for (const [index, result] of results.entries()) {
 - 停止或 abort 后不再取项，并尝试对未耗尽的迭代器调用一次可选的 `return()`；清理异常不覆盖首个停止原因。池会等已启动任务的返回值结算。
 - 不提供重试、异步迭代输入、持久配额或持久化。
 
-还有一种重入边界：池调用 `iterator.next()` 时会运行输入方的代码，这段代码可能同步触发 abort。本实现只处理 `next()` 函数体内同步触发 abort、且返回普通数据属性结果的情况：返回 `{ done: true }` 时，池记下输入已取完，不再调用 `return()`；返回 `{ done: false, value: task }` 时，池调用一次 `return()`，不启动刚取到的任务。结果对象的 `done` 或 `value` 若是自定义取值器，读取时还会运行别的代码，这种情况不在本实现范围内。
+如果输入方在 `iterator.next()` 里同步触发 abort，池正处于取项中。它先用 `returnAfterNext` 记下关闭请求，等 `next()` 返回再决定如何处理。返回 `{ done: true }` 就记为输入已取完。返回 `{ done: false, value: task }` 时，请求关闭并放下刚取到、还没开始的任务。示例约定 `done` 和 `value` 是普通数据属性，读它们时无需再执行输入方的代码。
 
 > [!example]- 完整代码：runBounded
 >
@@ -386,11 +392,7 @@ for (const [index, result] of results.entries()) {
 
 已经知道要先吃水果、等 10 ms 再吃面包，直接顺序调用，中间写 `await sleep(10)` 即可。下面换一个教学场景：调用者想在同一条表达式里登记三条命令，登记完再执行。LazyMan 因此改用串行队列，保留执行顺序，但每项必须在自己完成时通知队列继续。
 
-~~~javascript
-new LazyMan("Ada").eat("fruit").sleep(10).eat("bread");
-~~~
-
-整条链在当前同步代码里执行完，三项任务只是被放进实例自己的 `tasks` 数组；这个数组是应用维护的函数队列，不是宿主事件循环的任务队列。`"Ada"` 只是实例名，输出为突出顺序不打印名字。
+下面先定义类，再运行一条链。整条链先在当前同步代码里登记三项函数到 `tasks`，也就是这个实例维护的队列。构造器只通过一个宿主计时器安排稍后启动。`"Ada"` 是实例名，日志展示的是任务的顺序。
 
 ~~~javascript
 class LazyMan {
@@ -423,6 +425,8 @@ class LazyMan {
     if (task) task();
   }
 }
+
+new LazyMan("Ada").eat("fruit").sleep(10).eat("bread");
 ~~~
 
 三处设计各管一件事：
@@ -432,14 +436,6 @@ class LazyMan {
 - **`next()` 是类自己的普通方法**，不是任何宿主或 Promise 接口。第一次由构造函数的计时器回调调用，之后由每项任务在自己的工作完成时调用一次：`eat` 打印后立刻推进；`sleep` 轮到自己时才安排计时器并返回，等回调打印醒来消息后再推进。
 
 ![构造函数先安排 setTimeout 箭头回调 this.next()，链式方法随后同步登记三项。初始 next 取出 eat fruit；已登记的 sleep 闭包设置 10 ms 定时器后返回；等待回调再推进至 eat bread，最终 next 发现队列为空并返回](resources/lazyman-queue-timing.svg)
-
-| 阶段 | 队列剩余（左边先执行） | 正在执行的工作 | 谁触发下一步 |
-| --- | --- | --- | --- |
-| 链式调用结束 | `eat fruit → sleep 10 → eat bread` | 尚未启动 | 构造函数安排的计时器回调，等同步代码结束后运行 |
-| 初始 `next()` | `sleep 10 → eat bread` | 打印 `eat fruit`，同步调用 `next()` | 当前调用 |
-| 取出等待闭包 | `eat bread` | 安排延迟参数为 10 ms 的计时器后返回，队列暂停 | 稍后运行的计时器回调 |
-| 等待回调运行 | `eat bread` | 打印醒来消息，调用 `next()` | 当前回调 |
-| 最后一项 | 空 | 打印 `eat bread`，调用 `next()`；`shift()` 得到 `undefined`，结束 | 无 |
 
 > [!example] Ada 的三条命令
 > `sleep` 任务入队时并不等待；轮到它时才启动 10 ms 计时器，回调运行后队列才推进到面包任务。输出：
@@ -466,13 +462,14 @@ class LazyMan {
 
 ## 停下来之后：失败交给谁处理？
 
-本章交出三条结论：超时竞速只停止等待；`AbortSignal` 只让接受它的 API 停下，且不撤销服务端副作用；并发上限只推迟未启动的任务工厂，`stop` / `collect` 决定失败后还启不启动新任务。无论用哪种手段，调用方最终收到的仍是一个履行或拒绝的 Promise。下一章[一次失败该由哪一层处理？](./error-handling-across-layers.md)接手这个拒绝：它在哪一层恢复，哪一层只记录，取消原因又怎样与真正的错误分开。
+这次池可以预先登记五个页码。紧接着的[迭代器与生成器支线](./iterators-and-generators.md)沿用报表 42，改用必须等上一页才知道下一页地址的接口，追踪早停时该关闭谁。主线随后回到页面：任务仍可能履行或拒绝，取消与其他失败分别[由哪一层接手](./error-handling-across-layers.md)？
 
 > [!info]- 来源
 > - **“三种停”与“AbortSignal 怎样传到工作里”：协作式取消、`reason`、`abort` 事件、`AbortSignal.timeout()`。** [WHATWG DOM §3 Aborting ongoing activities](https://dom.spec.whatwg.org/#aborting-ongoing-activities)，Living Standard 更新时间 2026-11-11。Promise 本身没有内建中止；API 可以选择接受、响应或忽略 `AbortSignal`。
 > - **Fetch 中止的时点与响应体。** [WHATWG Fetch §5.5 Abort a fetch](https://fetch.spec.whatwg.org/#abort-fetch)、[§2.2.3 Statuses、§5.3 Body mixin](https://fetch.spec.whatwg.org/)，Living Standard 更新时间 2026-10-19。Fetch 可响应 signal 中止请求和正文处理，不能撤销远端已发生的副作用；`ok` 对应 200–299，HTTP 非成功状态仍产生 Response。
 > - **“用计时器等待”与“取消计时器”：计时器调度与不精确延迟。** [WHATWG HTML §8.7 Timers](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timers)、[§8.1.7 Event loops](https://html.spec.whatwg.org/multipage/webappapis.html#event-loops)，Living Standard 更新时间 2026-11-11。Node.js 计时器返回 `Timeout` 对象，不保证精确时刻和回调顺序，小于 1 ms 的延迟按 1 ms 处理：[Node.js v26.13.0 Timers](https://nodejs.org/download/release/v26.13.0/docs/api/timers.html)。
 > - **“超时包装只停止等待”：`Promise.race` 与 `finally`。** [ECMAScript 2027 草案（2026-11-08）§27.5 `Promise.race`](https://tc39.es/ecma262/#sec-promise.race)、[`Promise.prototype.finally`](https://tc39.es/ecma262/#sec-promise.prototype.finally)，核对日期 2026-11-12。显式 this 参数在编译时擦除：[TypeScript Handbook：Declaring this in a Function](https://www.typescriptlang.org/docs/handbook/2/functions.html#declaring-this-in-a-function)。
+> - **超时包装的接收者、返回类型与活动时间。** [ECMAScript 2026 `Reflect.apply`](https://tc39.es/ecma262/2026/multipage/reflection.html#sec-reflect.apply)、[TypeScript `Awaited`](https://www.typescriptlang.org/docs/handbook/utility-types.html#awaitedtype)、[MDN `AbortSignal.timeout()`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout_static)。
 > - **“有界并发池”与“教学实现”：同步迭代步骤与关闭。** [ECMAScript 2027 草案 §7.4.4、§7.4.10–7.4.11、§27.8.1.3](https://tc39.es/ecma262/#sec-iteratorclose)，核对日期 2026-11-12。`GetIterator`、`IteratorStepValue`、`IteratorClose` 和生成器 `return()` 支持同步输入与关闭语义；一次生成器 `return()` 可以返回 `done: false`，所以池的单次尝试不保证生成器清理完毕。
 > - **LazyMan 中的闭包与箭头函数 this。** [ECMAScript 2027 草案 §10.2 ECMAScript Function Objects、§15.3 Arrow Function Definitions](https://tc39.es/ecma262/)，核对日期 2026-11-12。
 > - **运行核对。** 原稿在 Node.js v26.13.0 / V8 14.6.202.34-node.40 实测 `stop` / `collect`、abort、iterator `return()` 与本地 loopback 响应体场景。本次在 Node.js v26.13.1 重跑 `runBounded` 的三项合成输入（stop 约 30 ms 以 `B failed` 拒绝；collect 履行 A、错误、C，`peakActive = 2`；5 ms abort 后等忽略信号的任务到约 30 ms 才拒绝；生成器输入在 stop 与 abort 时都进入 `finally`）以及 `timeLimit` 的 150 ms / 50 ms / 同步 80 ms 三例，结果与正文一致。图表中的 10/20/30 ms 是合成延迟。

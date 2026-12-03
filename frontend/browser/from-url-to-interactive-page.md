@@ -1,6 +1,6 @@
 # 打开一个 URL 后，页面怎样变得可见又可交互？
 
-本章从地址栏里的一个 URL 出发，走到页面第一次显示、再走到按钮第一次能响应点击。读者手上只有这个 URL 和服务器返回的一份 HTML；读完应能说清：HTML 从哪里来，解析时哪些资源会挡住首帧、哪些会挡住脚本，脚本按什么顺序执行，`DOMContentLoaded` 和 `load` 各保证了什么。
+同一张报表可以已经看得见，排序按钮却还用不了。服务器能把报表内容直接写进 HTML，按钮的行为则要等客户端脚本装好。我们从地址栏出发，跟到第一帧和第一次有效点击，看看浏览器分别在等什么，以及 `DOMContentLoaded` 和 `load` 能告诉我们什么。
 
 ## 案例：一张能排序的报表页
 
@@ -40,8 +40,8 @@ https://reports.example/reports/42?sort=recent#summary
     </button>
   </div>
   <ol id="reports">
-    <li data-id="r-104">May report</li>
-    <li data-id="r-103">April report</li>
+    <li data-id="r-104" data-date="2026-05-01">May report</li>
+    <li data-id="r-103" data-date="2026-04-01">April report</li>
   </ol>
 </main>
 </body>
@@ -62,77 +62,65 @@ https://reports.example/reports/42?sort=recent#summary
 
 服务器已经把标题和两行数据写进 HTML，所以客户端代码运行前，页面就能显示内容。两个按钮先带着 `disabled` 输出，原因在[报表页怎样从看得见走到点得动](#报表页怎样从看得见走到点得动)一节说明。
 
-这次打开要满足两条互相独立的就绪条件：
+浏览器解析 HTML 时会建起节点树，也就是 Document Object Model (DOM，文档对象模型)。图从同一次解析分出两条线。沿左边找首帧在等什么，沿右边找按钮在等什么。模块除了入口文件还可能导入其他文件，浏览器要先准备好这些依赖，再执行模块代码。
 
 ```mermaid
 flowchart TD
     A[输入报表 URL] --> B[取得 HTML 响应]
     B --> C[边下载边解析<br/>HTML，建立 DOM<br/>并发现资源]
     C --> D[可显示线<br/>有可显示内容<br/>渲染阻塞的<br/>CSS 已就绪]
-    C --> E[可交互线<br/>解析结束<br/>模块图就绪<br/>样式不再阻塞脚本]
+    C --> E[可交互线<br/>解析结束<br/>模块及导入的文件就绪<br/>样式不再阻塞脚本]
     D --> F[渲染机会<br/>样式与布局<br/>绘制与合成<br/>显示首帧]
-    E --> G["/reports.js 求值<br/>注册点击处理器<br/>启用按钮"]
+    E --> G["执行 /reports.js<br/>注册点击处理器<br/>启用按钮"]
     F --> H[画面可见<br/>按钮可用]
     G --> H
-    H --> I[点击“最早优先”<br/>更新 URL、选中态<br/>与行顺序]
+    H --> I[点击“最早优先”<br/>更新按钮选中态和行顺序]
 ```
 
-**可显示线**决定画面何时出现：浏览器拿到足够的 HTML，以及当前内容所需的、会阻塞渲染的 CSS 后，就可以给出一帧。**可交互线**决定点击何时有效：模块及其依赖下载完、HTML 解析结束、没有样式表阻塞脚本，模块才会执行并注册处理器。两条线交叠推进，谁先完成取决于网络和资源顺序。首帧已经出现、处理器还没注册时，页面看得见却点不动；模块获取失败或初始化报错，页面会一直停在这个状态。
-
-这张图只描述本例的依赖关系，不代表浏览器内部有一条固定的线程流水线。
+两条线可以交叠推进。样式表先到而模块仍在下载时，浏览器有机会先画出标题和列表，按钮仍为禁用。反过来，初始化也可能在第一次实际绘制前完成。模块获取失败或初始化未能完成时，已经显示的内容仍然可读，按钮会保持禁用。
 
 ## 浏览器先从 URL 里读出什么
 
-浏览器先判断地址栏里的文本是搜索词还是 URL。这里是完整 URL，于是开始一次跨文档导航，也就是加载一个新的 `Document`。
-
-```text
-https://reports.example/reports/42?sort=recent#summary
-└─┬─┘   └──────┬──────┘└────┬────┘└─────┬────┘└───┬──┘
-scheme       host         path        query   fragment
-└──────────┬──────────┘
-   origin（scheme + host + 默认端口 443）
-```
-
-对这次加载来说，path 和 query 会随请求发给服务器，服务器据此返回报表 42、按最近优先排好的行；fragment `#summary` 不发给服务器，留在浏览器里，用来在文档加载后滚动到 `id="summary"` 的元素。各分量的完整定义、path/query/fragment 怎样分工、什么界面状态该写进 URL，统一在[地址变了，浏览器什么时候加载新文档？](navigation-history-and-url-state.md)里讲。
+地址栏里是完整 URL，浏览器开始加载一份新的 `Document` (文档)。这次向 `reports.example` 要的是 `/reports/42?sort=recent`，服务器据此返回报表 42 和按最近优先排好的行。片段 `#summary` 留在浏览器里，用于在文档中定位 `id="summary"` 的标题。各分量的完整分工见[地址变了，浏览器什么时候加载新文档？](navigation-history-and-url-state.md)。
 
 ## HTML 从哪里来
 
-确定目标后，浏览器要拿到 `/reports/42?sort=recent` 的响应。它依次经过几个可能的来源，越靠前越可能省掉网络往返：
+浏览器要为 `/reports/42?sort=recent` 拿到一份响应。先看应用或浏览器手上能否直接给出响应，需要联网时才有连接成本。
 
-1. **Service Worker (服务工作线程)。** 只需按新鲜期复用 HTML 时，用第 2 步的 HTTP 缓存即可。若用户离线且缓存里没有可用的报表响应，浏览器不会自行换成一张报表离线说明。导航被 Service Worker 接管时，它可以在 `fetch` 处理器里提供预存的离线页，联网时仍走原来的请求流程。离线页由应用负责更新。
-2. **HTTP 缓存。** 缓存里若有新鲜且匹配的响应，直接复用；若响应需要验证，浏览器发条件请求，问服务器它是否仍然有效。新鲜度和验证的规则见[一份 HTTP 响应什么时候可以直接复用，什么时候必须回源确认？](../../engineering-foundations/services/http-caching-and-conditional-requests.md)；前端静态资源怎样借用它，见[发布新版本时，怎样让缓存和还开着的旧页面都不出错？](../delivery/hashed-release-and-caching.md)。
-3. **复用已有连接。** 需要走网络时，浏览器可以复用一条适用于这次请求的活动连接，例如同一源上已经建立的 HTTP/2 连接。
-4. **DNS 与 TLS。** 只有需要新建连接、而且主机地址也没有缓存时，才查询 Domain Name System (DNS，域名系统)。HTTPS 新连接还要完成 Transport Layer Security (TLS，传输层安全协议)握手：验证服务器证书，建立加密通道，然后才发送请求。
-5. **重定向。** 若响应是重定向，浏览器按 `Location` 头继续导航；目标换了主机或协议时，连接也要按新目标重新确定。最终请求的地址和拿到的资源由整条重定向链决定。
+1. 导航若由 Service Worker (服务工作线程)接管，应用可以在 `fetch` 处理器中直接给出响应。比如离线且取不到报表时，返回应用预存的离线说明。只需在有效期内复用同一份 HTML 时，下一层的 HTTP 缓存就够了。
+2. 走常规获取流程时，新鲜且匹配的 HTTP 缓存响应可以直接复用。缓存需要验证时，浏览器发条件请求，问服务器旧响应是否还能用。详见[一份 HTTP 响应什么时候可以直接复用，什么时候必须回源确认？](../../engineering-foundations/services/http-caching-and-conditional-requests.md)。
+3. 需要联网时，优先复用适用的活动连接，例如同一源上已有的 HTTP/2 连接。以首次访问且没有可复用地址或连接为例，先用 Domain Name System (DNS，域名系统)查主机地址，再建立连接。HTTPS 使用 Transport Layer Security (TLS，传输层安全协议)验证服务器并建立加密通道。
+
+如果拿到的是要求跟随的重定向响应，浏览器按 `Location` 给出的地址再走一次获取流程。最终拿到一份可作为页面解析的 HTML 响应，才进入下一步。
 
 逐个协议的细节见[一次 HTTP 请求怎样从浏览器到达服务，又带回什么？](../../engineering-foundations/services/http-semantics-and-transport.md)。
 
-并非每次 URL 变化都要走这条路：`#summary` 这样的片段导航只在当前文档内定位；脚本用 History API 改地址时也不取新文档；用户后退时，浏览器还可能从 back/forward cache (前进/后退缓存)直接恢复整个旧页面，这和复用 HTTP 缓存里的响应是两回事。这些情况都在[地址变了，浏览器什么时候加载新文档？](navigation-history-and-url-state.md)里展开。
+这里走的是首次加载文档的路径。后退有时可以恢复整份已经打开过的页面，片段导航也可以直接沿用当前文档。详见[地址变了，浏览器什么时候加载新文档？](navigation-history-and-url-state.md)。
 
 ## 边下载边解析：DOM 和资源发现
 
-浏览器不必等整个响应体下载完才开始工作。HTML 字节持续交给 HTML parser (HTML 解析器)，解析器按到达的内容逐步建出新文档的 Document Object Model (DOM，文档对象模型)，同时发现外部样式表、模块脚本和图片，让它们与解析并行下载。
+浏览器收到部分响应体就可以开始工作。HTML 字节持续交给 HTML parser (HTML 解析器)，解析器逐步建出 DOM，同时发现外部样式表、模块脚本和图片，让它们与解析并行下载。
 
-解析器有时要停下来等脚本（下文说明原因）。停着的时候，浏览器还可以用预扫描器（preload scanner）往后读标记，提前发现并请求后面的资源。规范把这叫作推测式解析，是否做、怎样做由实现决定。
+解析器有时要停下来等脚本。浏览器还可以让 preload scanner (预扫描器)往后找资源，提前发起请求，缩短恢复解析后的等待。规范把这叫作推测式解析，做法由实现决定。
 
-**本例 `<main>` 解析出的 DOM 子树**
+沿图从 `main` 找到 `ol#reports`，再到两条 `li`，就能看见解析把报表的标记变成了哪些节点，以及 May 行为什么在 April 行前面。
 
 ![报表示例中的 DOM 父子节点；main 的四个直接子元素各自连接到自己的后代，两个列表项分别是 r-104 和 r-103](resources/report-page-dom-tree.svg)
 
-DOM 只记录节点怎样嵌套。浏览器还要把 CSS 规则匹配到这些节点上，算出样式，生成盒子并布局，再绘制、合成，才能显示像素。这条从 DOM 到像素的流程见[DOM 改动后浏览器重做了什么？](rendering-pipeline-and-forced-layout.md)；本章只关心哪些资源会推迟它的第一次运行。
+DOM 保留了节点、属性和顺序。要知道两行画在哪里，还要为节点应用 CSS、算布局并绘制。这里先看哪些资源会推迟首帧，从 DOM 到像素的步骤见[DOM 改动后浏览器重做了什么？](rendering-pipeline-and-forced-layout.md)。
 
 > [!info] 实例：三家浏览器的引擎组合
 > 页面里有两类引擎协作：JavaScript 引擎执行 `/reports.js`，渲染引擎把 DOM 和 CSS 变成可显示的内容。Chromium 用 V8 与 Blink，Firefox 用 SpiderMonkey 与 Gecko，Safari 用 JavaScriptCore 与 WebKit。这些名字说明组件职责，不规定它们必须运行在哪个进程或线程。
 
 ## 哪些 CSS 会挡住首帧，为什么 CSS 还会挡住脚本
 
-样式表能挡住两件不同的事：渲染和脚本执行。两者各有判定条件。
+解析器已经能建出列表，为什么 CSS 还会让页面等？浏览器有两个需要样式的时刻，一个是画出带样式的首帧，另一个是执行可能读样式的脚本。
 
-**挡住渲染。** 本例的 `<link rel="stylesheet">` 由解析器在 `<head>` 里创建、处于启用状态、`media` 条件匹配当前环境，所以它是渲染阻塞的：它加载完之前，浏览器可能推迟首帧，以免先画出没有样式的内容再跳变。这不等于“所有 CSS 下载完才能绘制”：`media` 不匹配的样式表（例如 `media="print"`）不阻塞渲染；按规范，`<body>` 出现之后才加入的元素也不再成为渲染阻塞元素。
+**挡住渲染。** 本例的 `<link rel="stylesheet">` 由解析器在 `<head>` 里创建、处于启用状态，且 `media` (媒体条件)匹配当前环境。浏览器能等它加载完再画首帧，避免先画出无样式的页面再跳变。比如屏幕上浏览报表时，`media="print"` 的样式表不挡首帧。按规范，文档已有 `<body>` 时，新增元素也不会进入渲染阻塞集合。
 
-**挡住脚本。** 脚本可能读取样式，例如调用 `getComputedStyle()`。浏览器不会先分析脚本里是否真的读了样式，而是按统一规则处理：HTML 规范维护一个“阻塞脚本的样式表”集合，解析器创建、处于启用状态、`media` 匹配且仍在加载的 `<style>` 或 stylesheet `<link>` 都在其中。只要这个集合非空，接下来要执行的同步脚本、延后脚本和模块都要等。所以 `/reports.js` 即使只是给按钮注册事件，也可能要先等 `/reports.css` 加载完。`async` 脚本不受这条限制。
+**挡住脚本。** 脚本可能调用 `getComputedStyle()` 读当前样式。浏览器按脚本的调度方式统一决定要不要等。比如解析器先遇到一份仍在加载、又匹配当前环境的样式表时，随后要执行的同步脚本、延后脚本和普通模块会等它。即便本例的 `/reports.js` 只想注册按钮，它也要等 `/reports.css`。稍后会看到，`async` 脚本走的是就绪后单独调度的路径。
 
-**解析器为什么会为脚本停下。** 解析器按顺序读取标记、逐个建立节点；经典脚本却能在文档还没解析完时查询和修改它，甚至用 `document.write()` 往解析器里插入新的标记，改变后面的解析结果。浏览器无法事先断定某个脚本不会这样做，只好先执行它，再继续解析。所以脚本的**下载**可以和其他资源并行，脚本的**执行**却可能成为解析必须等待的点。
+还有一层等待是解析器等脚本。例如普通经典脚本可以用 `document.write()` 向解析器插入标记，改变接下来读到的内容。解析器要先让这类脚本执行，再继续建剩下的节点。如果此时脚本又在等 CSS，解析也会跟着等。下一节区分哪些脚本会让解析器停下，哪些能把执行推迟到解析结束。
 
 ## 脚本的六种调度方式
 
@@ -140,30 +128,30 @@ DOM 只记录节点怎样嵌套。浏览器还要把 CSS 规则匹配到这些�
 
 这里只讨论 HTML 解析器在解析过程中遇到的 `<script>` 元素。用 JavaScript 创建并插入的脚本是另一套规则：外部经典脚本默认按 `async` 方式就绪即执行，把 `script.async` 设为 `false` 才按插入顺序执行。
 
-下图回答每种写法的下载会不会让解析停下、执行落在解析结束和 `DOMContentLoaded` 的哪一侧；最下方一行换成本例的 `/reports.css` 与 `/reports.js`，并假设样式表在解析结束后才到；两种到达顺序的完整对照见下文[两种资源到达顺序下的时间线](#两种资源到达顺序下的时间线)。
+先沿图中的“解析”一条线看哪里会暂停，再看橙色执行块要等哪些条件。红线标出 `DOMContentLoaded` (文档解析完成事件) 在该次示意中的位置。`async` 两行只画了脚本较早就绪的情形，晚到的 `async` 脚本也可能在红线之后执行。最下方把样式表和模块换回本例的文件，示范 CSS 晚到时会多出哪段等待。
 
 ![六种 script 写法在同一条示意时间线上的下载、执行、解析暂停与 DOMContentLoaded 位置，以及本例中晚到的 /reports.css 推迟模块执行和 DOMContentLoaded](resources/script-scheduling-timeline.svg)
 
-图里没有画出的条件：外部经典脚本可能被预扫描器提前请求，但执行仍在解析器到达它之后；多个经典脚本、`defer` 脚本或普通模块之间都按文档顺序执行，只有 `async` 两种不保证顺序。
+预扫描器可以提前请求外部经典脚本，执行仍要等解析器到达脚本位置。同步经典脚本在解析途中依次执行，`defer` 外部经典脚本和普通模块则一起排在解析之后，按文档顺序开始执行。所以源代码里即使先写 `defer` 再写普通同步脚本，也是同步脚本先执行。`async` 脚本则各自在就绪后调度。
 
 据此选择：需要完整 DOM、几个脚本之间又要保持顺序的代码，用 `defer` 或模块脚本；不依赖 DOM 解析结果、也不依赖其他脚本的独立工作（例如统计脚本），用 `async`。本例的 `/reports.js` 是图中“模块脚本”一行，所以“模块下载完”和“处理器注册完”是两个不同的时点。模块怎样解析地址、链接依赖，见[import 写下后，谁负责找到、链接和执行文件？](../javascript/modules-and-host-boundaries.md)。
 
 ## readyState、DOMContentLoaded 和 load 各保证什么
 
-文档加载有三个检查点，都可以从 `document.readyState` 读到：
+先分清两种读法。`document.readyState` 可以随时查询，有 `loading`、`interactive` 和 `complete` 三种值。事件是在特定时刻派发的一次通知，例如解析已经停下、延后脚本同步部分也运行完时发出 `DOMContentLoaded`。
 
 | `readyState` 与事件 | 何时发生 | 此时可以依赖什么 | 不能依赖什么 |
 |---|---|---|---|
 | `loading` | 解析器仍在解析 | 已解析出的那部分 DOM | 后面的节点还不存在 |
 | `interactive`，`Document` 上派发 `readystatechange` | 解析器停止 | HTML 已全部解析成 DOM | 延后脚本和模块可能还在等文件、依赖或样式表 |
-| `DOMContentLoaded`（仍是 `interactive`），派发到 `Document` | 延后脚本和普通模块的同步部分执行完之后 | 解析器遇到的 `defer` 和模块脚本都已执行 | 图片、`async` 脚本、模块的异步延续、应用自己的请求 |
-| `complete`，`Window` 上的 `load` | 所有会延迟 load 的资源都已完成 | 普通图片、样式表、脚本、iframe 通常都已加载 | 懒加载资源一般不在其中；应用的 API 请求、hydration 或其他 Promise 可能还没完成 |
+| `DOMContentLoaded`（仍是 `interactive`），派发到 `Document` | 延后脚本和普通模块的同步执行步骤结束后 | DOM 可查，延后脚本已走过同步执行步骤 | 图片是否到齐、`async` 脚本是否执行、模块的异步延续和应用请求是否完成 |
+| `complete`，随后在 `Window` 派发 `load` | 会延迟 `load` 的资源和子文档都结束了等待 | 普通图片、样式表、脚本等已经完成加载或失败 | 懒加载资源、应用自己的 API 请求等是否已完成 |
 
 几点细节：
 
 - **“执行完”只指同步部分。** 模块及其依赖都同步求值时，模块代码会在 `DOMContentLoaded` 前跑完。模块里若有顶层 `await`，`await` 之后的代码可能在事件之后才继续；依赖了这种模块的代码也可能被推迟。初始化如果把工作放进 Promise 回调或网络请求，同样可能晚于事件。所以 `DOMContentLoaded` 不代表应用初始化完成。
 - **样式表能间接推迟 `DOMContentLoaded`。** 延后脚本要等阻塞脚本的样式表，事件又要等延后脚本。
-- **`load` 的 target 是文档。** 监听器挂在 `window` 上，但出于历史兼容，`event.currentTarget` 是 `window`，`event.target` 却是 `document`。
+- **监听页面的 `load` 用 `window`。** 为了兼容历史行为，回调里 `event.currentTarget` 是监听器所在的 `window`，`event.target` 是 `document`。这两个字段平时怎样使用，见[一次点击怎样传播到处理器？](dom-events.md)。
 - **这些事件都不报告首帧。** 首帧可以早于 `load`，也可以早于 `DOMContentLoaded`。
 
 判断主要内容何时出现要看绘制，判断按钮能否使用要看初始化状态，两者不能用同一个事件代替。用户侧怎样测这两件事，见[用户觉得慢时，怎样从指标走到证据？](../delivery/performance-metrics-and-diagnosis.md)。
@@ -176,7 +164,7 @@ DOM 只记录节点怎样嵌套。浏览器还要把 CSS 规则匹配到这些�
 
 ### 报表模块
 
-下面是 `/reports.js` 的最小版本。它只负责在合适的时机装上处理器、按排序重建行并同步按钮状态；把排序写进地址、支持后退的部分在[地址变了，浏览器什么时候加载新文档？](navigation-history-and-url-state.md)里补上。
+下面是 `/reports.js` 的最小版本。先找到工具栏和列表，注册点击处理器，再启用按钮。初始化沿用服务器已排好的两行。有点击时，处理器从按钮取得 `recent` 或 `oldest`，把这份排序交给 `renderReports()`。这个版本的结果只写入 DOM，地址与前进、后退由[导航一章](navigation-history-and-url-state.md)接着处理。
 
 ```javascript
 const records = [
@@ -191,9 +179,10 @@ function renderReports(list, controls, sort) {
   for (const button of controls.querySelectorAll("button[data-sort]")) {
     button.setAttribute("aria-pressed", String(button.dataset.sort === sort));
   }
-  list.replaceChildren(...rows.map(({ id, label }) => {
+  list.replaceChildren(...rows.map(({ id, date, label }) => {
     const item = document.createElement("li");
     item.dataset.id = id;
+    item.dataset.date = date;
     item.textContent = label;
     return item;
   }));
@@ -225,7 +214,7 @@ if (document.readyState === "loading") {
 }
 ```
 
-初始化不重建列表：服务器输出的 May → April 已经对应 `sort=recent`。点击监听器挂在两个按钮的父元素上，用 `closest()` 找到被点的按钮，所以点到按钮里的文字或 SVG 图标都能命中；这种写法叫事件委托，见[一次点击怎样传播到处理器？](dom-events.md)。
+点击监听器装在两个按钮共用的工具栏上。点中文字或 SVG 图标时，`closest()` 从命中的子元素向上找按钮。这种写法叫 event delegation (事件委托)，详见[一次点击怎样传播到处理器？](dom-events.md)。两行只有静态文字，重建就够用。后面的 [DOM 一章](dom-queries-and-updates.md)会用同一份行 ID 和日期来移动原有节点，保留节点上已有的状态。
 
 ### 晚到的脚本怎样不错过 DOMContentLoaded
 
@@ -233,7 +222,7 @@ if (document.readyState === "loading") {
 
 本例的模块默认延后到解析结束才执行，那时 `readyState` 已是 `interactive`，所以总是走直接初始化的分支；`loading` 分支是为解析期间就运行的其他入口准备的。
 
-这道检查只保证 DOM 已可查询。初始化若依赖另一个尚未执行的延后脚本或模块的副作用，要等那个脚本自己的就绪信号；若依赖报表 API 请求或框架 hydration，也要单独表示并等待。
+这道检查只保证 DOM 已可查询。如果初始化还要用另一段脚本提供的功能，或要等报表 API 返回，就要另外等它们就绪。
 
 ### 两种资源到达顺序下的时间线
 
@@ -244,13 +233,13 @@ if (document.readyState === "loading") {
 | 正文已解析（`interactive`），CSS 已就绪，模块或其依赖还在下载，图片未到 | 浏览器可以先画出标题和 May → April；图片按 320×180 留出位置；按钮显示为不可用 | 监听器未注册；`DOMContentLoaded` 仍在等模块 |
 | 模块先到，CSS 仍在阻塞脚本 | 解析器可以继续补全正文，解析结束后变为 `interactive`；首帧也在等这份渲染阻塞的 CSS | 模块不执行；按钮不可用；`DOMContentLoaded` 未触发 |
 | 解析结束，模块及依赖就绪，CSS 不再阻塞 | 模块同步运行初始化，保留 May → April，启用两个按钮 | 监听器就绪，`aria-pressed` 为 `true`/`false`；模块同步部分结束后才派发 `DOMContentLoaded` |
-| 用户点已启用的“最早优先” | 不再解析 HTML；处理器重建列表 | `aria-pressed` 变为 `false`/`true`，顺序变为 April → May |
+| 用户点已启用的“最早优先” | 处理器用现有数据重建列表，下一次更新画面时显示 April → May | 两个按钮的 `aria-pressed` 依次变为 `false` 和 `true` |
 
 这张表把三件事分开：DOM 已建好、可以绘制、处理器已绑定。
 
 ### 图片先留位
 
-`<img>` 写了 `width="320" height="180"`。图片字节还没到或还没解码时，布局已经能按这个尺寸给它留出位置；图片到达后只填进这块区域，不会把下面的按钮和列表挤下去。没写尺寸的图片要等知道真实大小才能确定高度，加载完会让后续内容跳动。晚到的 Web 字体也可能改变文字宽度，引起重排。图片懒加载和优先级见[图片和音视频该怎样写语义、定地址、选文件和定加载时机？](images-and-media-loading.md)。
+表中 CSS 先到的那条路径也能画出稳定的列表位置。`<img>` 已写明 `width="320" height="180"`，可以在文件到达前给摘要图留位。比例怎样影响后面的盒子、首屏图和首屏以下的图各该何时加载，见[图片和音视频该怎样写语义、定地址、选文件和定加载时机？](images-and-media-loading.md)。
 
 ## 页面慢或点不动时，先查哪一段
 
@@ -267,11 +256,7 @@ if (document.readyState === "loading") {
 
 到这里，页面已经可见，`/reports.js` 已注册处理器并启用了按钮。用户点“最早优先”时，处理器同步重建列表、切换 `aria-pressed`；它返回时 DOM 已是 April → May，但屏幕上仍可能是上一帧，要等浏览器的下一次渲染机会才更新。
 
-接下来的问题有三个：
-
-- 点击到达时主线程若正忙，处理器什么时候开始？它改完的 DOM 何时变成像素？这由事件循环决定，见下一章[事件循环怎样安排任务、微任务和渲染？](event-loop-tasks-and-rendering.md)。
-- 改 DOM 后浏览器重做了哪些样式、布局和绘制工作，见[DOM 改动后浏览器重做了什么？](rendering-pipeline-and-forced-layout.md)。
-- 怎样把 `sort=oldest` 写进地址，让复制链接和后退都显示对的顺序，见[地址变了，浏览器什么时候加载新文档？](navigation-history-and-url-state.md)。
+下一章从同一个已启用的按钮出发。如果点击到达时主线程正忙，处理器什么时候轮得到？改好的 DOM 又要等什么才能出现在屏幕上？先看[事件循环怎样安排任务、微任务和渲染？](event-loop-tasks-and-rendering.md)。
 
 > [!info]- 来源
 > - **URL 分量、片段与 origin（“浏览器先从 URL 里读出什么”）。** [RFC 3986 §3.5 Fragment](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.5)：片段标识主资源中的次级内容；[WHATWG URL Standard，origin](https://url.spec.whatwg.org/#origin)，Living Standard，核对日期：2026-11-11。
