@@ -1,20 +1,20 @@
 # 怎样保证一个任务同一时刻只由一个 worker 推进？
 
-上一章结束时，数据库里有一个 `queued` 的 `job-demo-731`，relay (中继) 已经（可能不止一次）把只带 job ID 的消息发给 broker (消息代理)。本章回答：多个 worker 都收到唤醒时，谁能执行；一个停顿很久又醒来的旧 worker，怎样被挡在外面；结果怎样提交，才能让“任务已完成”只对应一份真实结果。本章讲的是被确认的那台状态机，并在结尾整理出“持久状态什么时候允许确认消息”的清单；ACK 报文本身和各故障时点留给[下一章](queue-delivery-and-acknowledgement.md)。
+回到[持久受理](durable-job-acceptance-and-outbox.md)结束时。`job-demo-731` 还在 `queued`，relay (中继) 已向 broker (消息代理) 发出唤醒。若两个 worker 各收到一份，API 最终仍要给用户一份权威结果。下面先判断谁能领取，再看失联后谁有权提交。接管时新旧进程可以短暂同时工作，此处要守住的是只有当前执行者能推进任务的持久状态。
 
 ## 消息只是唤醒线索
 
 消息载荷只有稳定的 job ID，不带 attempt (执行尝试) 编号。收到消息的 worker 得到的只是一个提示：“去数据库看看 `job-demo-731`”。消息本身不能创建一次执行，也不能证明谁有权执行。
 
-这样设计是因为消息一定会重复：relay 会重发，broker 会重投。任何一条唤醒，包括上一轮迟到的旧消息，都只能去**竞争数据库里当前这一轮 `queued`**；谁有权推进，由数据库里的状态和 attempt 决定，而不是靠辨认消息的新旧。
+例如 relay 发出去没收到回执，可能再发一份。即使旧消息迟到，worker 也只拿它的 job ID 去竞争数据库里当前这一轮 `queued`。是否能领取和哪一次执行可以提交，取决于 job 行里持久的状态和 attempt。
 
 ## 条件领取：先占执行槽，再改状态
 
 若两个 worker 都先读到 `queued`，再各自无条件改成 `running`，它们就可能为同一份导出各占一条连接、各上传一份文件。用[库存扣减的条件写](../data/conditional-writes-and-idempotent-records.md#条件%20UPDATE%20怎样让并发请求排队？)在状态更新时一并裁决，再把执行槽放在领取之前，避免给已经忙满的进程分配新任务。
 
-worker 要领取 job，按这个顺序：
+领取会在两个地方移动额度。数据库里的等待槽记已受理、尚待领取的工作。worker 进程里的 execution slot (执行槽) 则预留给真正消耗连接、游标和上传句柄的执行。`job-demo-731` 此时占一个等待槽，worker 先取得执行位置，再去竞争领取。
 
-1. **先在本进程取得一个物理执行槽。** execution slot (执行槽) 是进程真正能同时运行的 attempt 数，代表 CPU、数据库连接、游标、上传句柄这些实际资源。本例每个 worker 进程 8 个槽。取不到槽就不领取：不要先把 job 改成 `running` 再塞进一个无界的进程内队列，也不要确认掉唯一的唤醒消息。消费速度靠 broker 的预取上限和暂停消费来控制（见[下一章](queue-delivery-and-acknowledgement.md)）。
+1. **先在本进程取得一个物理执行槽。** 本例每个 worker 进程有 8 个槽。若它们都在使用，job 留在 `queued`，投递的保留或归还按[预取规则](queue-delivery-and-acknowledgement.md#prefetch%20限制的是什么？)处理。
 2. **再用一条条件更新领取。** 只有 job 仍是 `queued`、`available_at` 已经到了、没有取消请求时，才把它改成 `running`，attempt 加一，写入租约到期时间，并在同一事务里归还它占着的等待槽：
 
 ~~~sql
@@ -40,13 +40,13 @@ SELECT attempt FROM claimed;
 COMMIT;
 ~~~
 
-3. **看返回行数。** 返回一行，就是赢家，返回的 attempt（例如 1）就是它的代次。返回零行，说明别人已经领取、job 已取消或已终结、或者还没到 `available_at`；worker 立即归还刚占的物理槽，再读一次 job，决定怎样处理手上这条消息（见本章末的清单）。
+3. **看返回行数和提交结果。** 返回一行并确认提交后，worker 才以返回的代次开始执行。本例第一次领取拿到 attempt 1。零行时归还物理槽，再按数据库当前状态决定怎样处理投递。若 `COMMIT` 已发出但未确认，本例归还执行槽、保留投递。任务如果已进入 `running`，后续由租约恢复路径接手。
 
 两个 worker 同时执行这条 UPDATE，若第一个领取成功并提交，第二个会按[条件 UPDATE 的重检规则](../data/conditional-writes-and-idempotent-records.md#条件%20UPDATE%20怎样让并发请求排队？)在新行版本上读到 `running`，更新零行。
 
 ![已提交的 job 经 outbox 与 broker 唤醒，worker 先取物理执行槽，再条件领取当前排队轮次](resources/system-design-execution.svg)
 
-要分清两种槽。**等待槽**是数据库里的计数，记“已受理、还没被领取”的逻辑排队轮次，领取时归还；**物理执行槽**在 worker 进程里，记正在占用资源的 attempt，要等该 attempt 真正停止、释放资源后才归还。等待槽的数量规划在[容量章](capacity-admission-and-backpressure.md)。
+图中的两个槽在领取时一占一还。数据库归还等待槽，赢家持有本进程的执行槽，直到该 attempt 真正停止并释放资源。等待槽在重排和取消时怎样变化，见[容量章](capacity-admission-and-backpressure.md#等待槽什么时候占、什么时候还？)。
 
 领取成功后，worker 在读取任何报表数据之前，先确认原请求主体此刻仍有 `report:export`。若权限已被撤销，就不读数据，以当前 attempt 为条件提交 `failed` 和 `authorization_revoked`。为什么后台任务要在执行时重验权限，见[服务怎样逐次确认主体能做这个动作](per-request-authorization.md)。
 
@@ -61,7 +61,7 @@ COMMIT;
 1. **单调递增的代次。** 每次领取都让 attempt 加一。代次只增不减，新执行者的编号一定大于旧的。
 2. **在提交处检查。** 每一次写入（成功、失败、取消、续租）都把“我是第几代”写进条件里：`WHERE status = 'running' AND attempt = :my_attempt`。不匹配，就更新零行。
 
-恢复器的接管事务提交后，任务变为 `queued`，旧 worker 的 `status = 'running'` 条件就会失败。新 worker 领取后，attempt 又会变为 2。下图用 `job-demo-731` 展示这两步：
+下图选恢复器先提交重排的分支。重排刚提交时，任务是 `queued / attempt = 1`，A 的状态条件已失效。B 领取后变为 `running / attempt = 2`，状态又是 `running`，这时 A 会被不同的代次挡下。
 
 ~~~mermaid
 sequenceDiagram
@@ -100,7 +100,7 @@ sequenceDiagram
 
 PostgreSQL 里还有一个细节：`now()`（以及 `CURRENT_TIMESTAMP`、`transaction_timestamp()`）返回的是**事务开始的时刻**，在整个事务里不变；`clock_timestamp()` 返回的才是**调用这一刻**的时间。一个事务如果先等了几秒行锁，再用 `lease_expires_at > now()` 判断，比较的是几秒前的时间，可能把已经过期的租约当成有效。所以租约判断和续租都用 `clock_timestamp()`。
 
-续租也是一次带栅栏的写：在锁住 job 行之后，用 `clock_timestamp()` 检查状态、attempt 和租约仍然有效，再延长到期时间。否则一个已经过期的 worker 等到锁之后，可能又把自己的租约续活：
+续租要在锁住 job 行之后再读时钟，核对状态、attempt 和租约是否还有效。假设 A 申请续租时尚未到期，等到行锁后已过期，这条续租语句就会影响零行。此时 A 还能否提交结果，仍按上节的规则看恢复器有没有先完成接管。
 
 ~~~sql
 BEGIN;
@@ -116,7 +116,7 @@ COMMIT;
 
 ## 成功提交：只有一行加一次确认的提交才算数
 
-对象存储不在数据库事务里，所以成功提交分两步。
+用户只能下载成功任务指向的文件。如果先把 job 改成 `succeeded`，上传失败时会留下一个打不开的结果地址。对象存储独立于数据库，本例先上传，再用数据库提交决定哪个对象对用户可见。
 
 **第一步，写 attempt 私有的对象。** 结果先上传到只属于这次 attempt 的键，例如 `reports/job-demo-731/attempt-2.csv`。此时对象只是存在，用户还看不到它：没有任何已提交的 job 指向它。
 
@@ -147,9 +147,9 @@ RETURNING operation_key, attempt;
 COMMIT;
 ~~~
 
-`report_outbox.operation_key` 上有唯一约束；`job-demo-731:report-ready:v1` 是由 job ID 加操作类型构成的稳定操作键（构造规则见[远端操作键](deadlines-retries-and-unknown-outcomes.md#远端副作用超时后，什么时候可以重发？)）。这样“已就绪”通知只可能对应真正成功的那一份结果：不会出现通知已发出、job 却还是 `running`，或后来被另一个 attempt 接管的假成功。
+`report_outbox.operation_key` 上的唯一约束把 `job-demo-731:report-ready:v1` 限定为一次已就绪意图。SQL 展示的是内部意图，只在成功确立结果引用时才插入。接入 webhook 时，一并保存发送端所需的稳定事件 ID、创建时间和正文字节，relay 会基于同一份正文签名重试。见[webhook 发送示例](webhook-delivery-and-verification.md#一次通知怎样从发送端出发？)。
 
-**只有 `INSERT ... RETURNING` 返回恰好一行，且应用收到 `COMMIT` 成功，才算“持久状态允许确认”。** 其余情况都不是成功：
+沿这条 SQL 的正常成功路径，worker 要同时看到 `INSERT ... RETURNING` 返回一行，以及 `COMMIT` 确认。第一项说明本次命中了 job 并写下意图，第二项证明两项变化都已提交。这样才能用本次执行的成功结果作为后续消息确认的依据。
 
 - **返回零行。** `completed` 没有更新任何行，INSERT 也就没写 ready 意图，但整个事务照样能提交成功，所以 `COMMIT` 成功本身不是许可。零行说明当前 attempt 已经不是赢家：可能 job 已终结、已被恢复器重排、已被更高的 attempt 领取，或者有了取消请求。worker 要在新连接上重读 job 和 outbox，按本章末的清单决定后续。若零行是因为 `cancel_requested = true` 而 worker 仍持有同一个 `running` attempt，它转去提交取消（见收尾一章）。
 - **`COMMIT` 结果未知。** 提交请求发出后连接断了，持久结果就是未知：可能已提交，也可能没有。既不能当成功确认，也不能宣称已回滚。在新连接上查 job 和 ready 意图；读到一次 `running` 也不能证明原事务回滚了，因为可能读得太早。在结局查清之前，这个 attempt 的对象不能当孤儿删掉。
@@ -160,20 +160,7 @@ COMMIT;
 
 ## 什么时候允许确认手上的消息？
 
-worker 每次处理完一条消息，都要回答“这条消息还需要保留吗”。判断依据只有数据库里已提交的状态。下面是交给下一章的清单：
-
-| 重读到的持久状态 | 允许确认这条消息吗 |
-| --- | --- |
-| `succeeded`、`failed` 或 `cancelled`，且必要的清理或保留决定已提交 | 允许：这个 job 已经没有需要这条消息驱动的工作 |
-| 被重排为 `queued`：新的 `available_at`、等待槽和新 outbox 意图都已提交 | 允许：新一轮有自己的唤醒 |
-| 更大的 attempt 已经领取并提交，且有可靠的租约恢复路径 | 允许：后继执行者负责，失联也有人接管 |
-| `running` 且租约有效，属于别的 worker | 只有确认存在独立、持久的租约恢复器时才允许；否则保留或延后 |
-| `running` 但租约已过期，恢复器还没提交接管 | 不允许：过期不等于旧 attempt 失权，此刻没有任何持久的后续安排 |
-| `queued` 但 `available_at` 未到（早到的重复消息） | 只有到期唤醒已持久安排好时才允许；否则延后或保留 |
-| 自己的成功提交返回一行且 `COMMIT` 确认 | 允许 |
-| 零行，或 `COMMIT` 结果未知 | 重读之后再按上面各行判断；未查清之前不允许 |
-
-一句话：**确认消息之前，数据库里必须已经有一个终态，或者一条已提交、可恢复的后续路径。** 这条规则的 broker 侧细节，例如用哪个 delivery tag 确认、确认丢了会怎样，见[发布确认、消费者确认和业务完成各证明什么](queue-delivery-and-acknowledgement.md)。
+确认消息后，broker 就可以结束这次投递。先用数据库状态回答“如果这条唤醒消失，还需要靠谁继续”。例如 B 的 `succeeded` 已提交，旧投递就没有待做的工作。恢复器已提交下一轮的等待槽和唤醒意图，旧投递也可以交还。A 只知道自己租约到期或提交结果不明时，仍要等到查明终态，或确认已经有可恢复的接手路径。逐种状态怎样操作，见[每种 job 状态下，这条投递怎样处理？](queue-delivery-and-acknowledgement.md#每种%20job%20状态下，这条投递怎样处理？)。
 
 ## 变体：直接把 SQL 表当队列
 
@@ -203,7 +190,7 @@ sequenceDiagram
     DB-->>A: 状态与 attempt 都不匹配，更新零行，不覆盖 B
 ~~~
 
-这个例子还演示了另一种情况：在最终结果之前允许发出的“处理中”通知 `report.processing`。它同样只能由当前 attempt 登记，用单条语句同时完成“有没有写权”和“插入或比对已有意图”。结果有四列，含义如下：
+折叠代码还演示了 B 在领取之后、完成之前的一次 `report.processing` 通知。B 先锁住 job 行，再让同一条语句核对写权、插入或核对已有意图。下表先由 `authorized` 决定是否继续，再看有无新增、能否找到旧意图。`same_request` 只有读到旧意图的摘要时才有真或假的值。
 
 | 情况 | `authorized, inserted, existing_intent, same_request` | 处理 |
 | --- | --- | --- |
@@ -459,7 +446,7 @@ sequenceDiagram
 
 ## 本章产出与下一步
 
-现在 `job-demo-731` 有一台以数据库为准的状态机：条件领取让每一轮只有一个赢家；单调的 attempt 加上提交处的检查，挡住醒来的旧 worker；成功只在“一行加一次确认的提交”时成立；每种持久状态都对应“能否确认手上的消息”。下一章把这张清单接到 broker 上：publisher confirm 和 consumer ACK 各证明什么，ACK 发出前后崩溃又会怎样？见[发布确认、消费者确认和业务完成各证明什么](queue-delivery-and-acknowledgement.md)。
+在成功分支里，`job-demo-731` 现在指向 B 上传的文件，`report.ready` 也已经提交。还有一件事留在数据库之外。broker 可能仍在等 worker 确认投递，relay 也可能还没收到自己的发布回执。下一章会沿这两条交接路径检验各自的证据。见[发布确认、消费者确认和业务完成各证明什么？](queue-delivery-and-acknowledgement.md)。
 
 > [!info]- 来源
 > - `FOR UPDATE SKIP LOCKED` 跳过不能立即加锁的行、刻意提供不一致视图、适合类队列的多消费者领取：[PostgreSQL 18, SELECT — The Locking Clause](https://www.postgresql.org/docs/18/sql-select.html)，核对于 2026-11-12；行锁的持有到事务结束：[Explicit Locking](https://www.postgresql.org/docs/18/explicit-locking.html)。

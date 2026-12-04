@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="420" viewBox="0 0 740 420" role="img" aria-labelledby="title desc">
+  <title id="title">单个注意力头的输出梯度怎样分给 Q、K、V</title>
+  <desc id="desc">输出梯度从 Z=AV 分到 V 和权重 A。A 的梯度按 key 轴逐行反传，屏蔽位置的分数梯度为零。分数梯度再传到 Q 和 K。示意格子的 query、key 和特征轴分别取 3、4 和 2。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0L8 4L0 8Z" fill="#465c74"/>
+    </marker>
+    <g id="query-by-feature" fill="#d4e7f9" stroke="#779abf" stroke-width="1">
+      <rect width="20" height="30"/>
+      <path d="M10 0V30M0 10H20M0 20H20" fill="none"/>
+    </g>
+    <g id="query-by-key" fill="#e8def5" stroke="#9a83b7" stroke-width="1">
+      <rect width="40" height="30"/>
+      <path d="M10 0V30M20 0V30M30 0V30M0 10H40M0 20H40" fill="none"/>
+    </g>
+    <g id="key-by-feature" fill="#d6ecdf" stroke="#7aa68e" stroke-width="1">
+      <rect width="20" height="40"/>
+      <path d="M10 0V40M0 10H20M0 20H20M0 30H20" fill="none"/>
+    </g>
+    <style>
+      text { font-family: "PingFang SC", "Noto Sans CJK SC", Arial, sans-serif; fill: #223249; }
+      .value { font-weight: 600; }
+      .caption { fill: #4b5e72; }
+      .box { fill: #fff; stroke: #ccd7e3; }
+      .edge { fill: none; stroke: #465c74; stroke-width: 1.7; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <rect width="740" height="420" rx="12" fill="#fafbfe"/>
+
+  <g font-size="16">
+    <rect x="256" y="18" width="228" height="59" rx="6" class="box"/>
+    <text x="273" y="42" class="value">收到 G<tspan baseline-shift="sub" font-size="12">Z</tspan></text>
+    <text x="273" y="64" class="caption">T<tspan baseline-shift="sub" font-size="12">q</tspan> × d<tspan baseline-shift="sub" font-size="12">h</tspan></text>
+    <use href="#query-by-feature" x="447" y="33"/>
+
+    <path d="M370 77V98H221V117" class="edge"/>
+    <path d="M370 98H537V117" class="edge"/>
+    <text x="260" y="116" font-size="15" class="caption">从 Z = AV 分两路</text>
+
+    <rect x="100" y="121" width="242" height="65" rx="6" class="box"/>
+    <text x="117" y="147" class="value">G<tspan baseline-shift="sub" font-size="12">A</tspan> = G<tspan baseline-shift="sub" font-size="12">Z</tspan> Vᵀ</text>
+    <text x="117" y="171" class="caption">T<tspan baseline-shift="sub" font-size="12">q</tspan> × T<tspan baseline-shift="sub" font-size="12">k</tspan></text>
+    <use href="#query-by-key" x="285" y="139"/>
+
+    <rect x="416" y="121" width="242" height="65" rx="6" class="box"/>
+    <text x="433" y="147" class="value">G<tspan baseline-shift="sub" font-size="12">V</tspan> = Aᵀ G<tspan baseline-shift="sub" font-size="12">Z</tspan></text>
+    <text x="433" y="171" class="caption">T<tspan baseline-shift="sub" font-size="12">k</tspan> × d<tspan baseline-shift="sub" font-size="12">h</tspan></text>
+    <use href="#key-by-feature" x="621" y="134"/>
+
+    <path d="M221 186V225" class="edge"/>
+    <text x="236" y="211" font-size="15" class="caption">沿 key 轴逐行反传 softmax</text>
+    <rect x="100" y="229" width="242" height="65" rx="6" class="box"/>
+    <text x="117" y="254" class="value">G<tspan baseline-shift="sub" font-size="12">S</tspan></text>
+    <text x="117" y="279" class="caption">T<tspan baseline-shift="sub" font-size="12">q</tspan> × T<tspan baseline-shift="sub" font-size="12">k</tspan>，屏蔽处为 0</text>
+    <use href="#query-by-key" x="285" y="247"/>
+
+    <path d="M221 294V316H149V335" class="edge"/>
+    <path d="M221 316H433V335" class="edge"/>
+    <rect x="28" y="339" width="242" height="62" rx="6" class="box"/>
+    <text x="45" y="364" class="value">G<tspan baseline-shift="sub" font-size="12">Q</tspan> = G<tspan baseline-shift="sub" font-size="12">S</tspan> K / √d<tspan baseline-shift="sub" font-size="12">h</tspan></text>
+    <text x="45" y="387" class="caption">T<tspan baseline-shift="sub" font-size="12">q</tspan> × d<tspan baseline-shift="sub" font-size="12">h</tspan></text>
+    <use href="#query-by-feature" x="233" y="355"/>
+
+    <rect x="312" y="339" width="242" height="62" rx="6" class="box"/>
+    <text x="329" y="364" class="value">G<tspan baseline-shift="sub" font-size="12">K</tspan> = G<tspan baseline-shift="sub" font-size="12">S</tspan>ᵀ Q / √d<tspan baseline-shift="sub" font-size="12">h</tspan></text>
+    <text x="329" y="387" class="caption">T<tspan baseline-shift="sub" font-size="12">k</tspan> × d<tspan baseline-shift="sub" font-size="12">h</tspan></text>
+    <use href="#key-by-feature" x="517" y="350"/>
+  </g>
+</svg>

@@ -22,19 +22,38 @@
 
 ## 用一段可运行代码看边界
 
-下面只演示重跑这一种故障。模拟提供方创建退款后，`create_refund` 抛异常，图还来不及收到该节点的回执。第三次调用图时，它会重新执行 `create_refund`。为了看到重跑和去重各做了什么，示例安排了三处简化：
+下面用同一进程中的模拟故障演示节点怎样重跑。示例做了三处简化。
 
 - `R-204`、`K-R204` 和模拟请求都在演示开始时给定，写入节点实际运行时才建立账本条目。代码中的 `digest` 用于比较模拟请求参数。主案例另用 `plan_digest` 核对获批的方案版本。
 - 模拟提供方 `FakeProvider` 在整个演示期间保留去重记录，同键同参会取回原退款 ID，同键异参会报错。
-- `InMemorySaver`、模拟应用账本 `ledger` 和提供方都留在同一个进程。抛异常后用同一 `thread_id` 调用 `graph.invoke(None, config)` 继续。
+- `InMemorySaver`、模拟应用账本 `ledger` 和提供方都留在同一个进程。
 
-| 调用图的阶段 | `observations` 新增什么 | 提供方的新变化 | 教学计数（累计） |
-|---|---|---|---|
-| 初次 `graph.invoke(...)` | `prepare` 追加订单观察与方案，`approve` 暂停 | 尚无请求 | `approve` 1 次，写入节点 0 次，退款 0 笔 |
-| `Command(resume=...)` | `approve` 从头执行、追加确认，写入节点抛异常，未追加回执 | 第 1 个请求创建 `re_demo_204` | `approve` 2 次，写入节点 1 次，退款 1 笔 |
-| 同一线程 `graph.invoke(None, config)` | 写入节点再跑，追加退款回执 | 第 2 个请求复用 `re_demo_204` | `approve` 2 次，写入节点 2 次，退款仍为 1 笔 |
+下图跟踪同一 `thread_id` 的三次调用，标出图何时拿到确认与回执，模拟支付方又在何时创建退款。
 
-第二步结束时，图有确认但没有回执，提供方已经有一笔退款。第三步靠这份去重记录才取回原退款 ID，图也终于能追加回执。若接收方无法用原键识别同一笔操作，照样重跑写入节点可能会生成第二笔退款。
+~~~mermaid
+%%{init: {"theme": "neutral", "sequence": {"actorMargin": 32, "width": 126, "height": 38, "mirrorActors": false, "messageFontSize": 16, "noteFontSize": 15}}}%%
+sequenceDiagram
+    accTitle: 同一图线程里暂停、异常与再次执行
+    accDescr: approve 在恢复确认时重跑。第一次写入创建退款后节点抛异常。第二次写入按模拟去重规则取回原退款，图收到回执。
+    participant A as 应用
+    participant G as LangGraph 节点
+    participant P as 模拟支付方
+    A->>G: 初次 graph.invoke(...)
+    Note over G: prepare 追加观察和 Q-204<br/>approve 执行至 interrupt()
+    G-->>A: 暂停，返回待确认方案
+    A->>G: Command(resume=...)
+    Note over G: approve 从头执行，追加确认
+    G->>P: 第一次 create_refund，K-R204
+    P-->>G: 创建并返回 re_demo_204
+    G-->>A: 节点抛异常，图未追加回执
+    A->>G: graph.invoke(None, config)
+    G->>P: create_refund 重跑，同键同参
+    P-->>G: 返回原 re_demo_204
+    Note over G: 账本将 R-204 记为完成<br/>图追加退款回执
+    G-->>A: 返回含回执的图状态
+~~~
+
+本例的两次发送只产生一笔退款，靠的是模拟支付方的去重规则。实际写入结果不明时，重进节点须先查 `R-204`，按前文的发送和对账规则处理。
 
 > [!example]- 可运行代码：LangGraph Python（无密钥，实跑于 1.2.19）
 >

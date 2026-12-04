@@ -1,6 +1,6 @@
 # 服务怎样逐次确认这个主体能对这份资源做这个动作？
 
-上一章交出了可信主体：BFF 从会话认出 `user-17`，API 从 Access Token 认出同一主体。本章回答剩下的问题：这个主体此刻能不能对这份资源执行这个动作。authentication (认证) 确认请求代表谁，authorization (授权) 判断这个主体现在能否对指定资源做指定动作。本章是逐次授权的权威位置：一套五步骨架，以及它在数据库查询、应用缓存和后台任务上的落点。
+上一章的 API 已经从 Access Token 认出了 `user-17`。如果另一家客户的已登录用户发来一模一样的 URL，服务该查什么才能拒绝他？authentication (认证) 已经回答了请求代表谁，authorization (授权) 要把这个主体和当前的账户、资源及动作放在一起判定。下面沿一次读取走完检查，再把同样的限制带到缓存和后台任务里。
 
 ## 案例：同一条路径，不同的主体
 
@@ -19,12 +19,13 @@
 | `user-17` 读 `acct-17` 的报表 43 | 成员关系有效，但 `acct-17` 没有 43 | `404` |
 | `user-29` 读 `acct-17` 的报表 42 | 没有 `acct-17` 的成员关系 | 与报表 43 完全相同的 `404` |
 | `user-29` 读 `acct-29` 的报表 42 | 是 `acct-29` 的成员，但 42 不属于 `acct-29` | `404`，不会去读 `acct-17` 的 42 |
-| 没有有效会话的请求 | — | `401` 加 `WWW-Authenticate` |
+| `user-29` 导出自己能读的报表 73 | 报表可见，但 `viewer` 缺少 `report:export` | `403` |
+| 没有有效凭据的请求 | — | `401` 加 `WWW-Authenticate` |
 | `user-17` 被移出 `acct-17` 后重读，或他提交的导出任务开始执行 | 成员关系已撤销 | API 回 `404`；任务以 `authorization_revoked` 失败 |
 
 ## 认证之后，请求里的一切仍是输入
 
-“已登录”只说明主体是谁，不说明他能读这份报表。路径、查询参数、正文、缓存键、队列消息里出现的用户 ID、账户 ID、角色名和报表编号，都是调用方或上游写进去的值，不能自己证明权限。`GET /v1/accounts/acct-17/reports/42` 里的 `acct-17` 是调用方选择的范围，`42` 是调用方选择的资源编号；服务端要用自己的当前数据核实二者。
+两个用户发来一样的 `GET /v1/accounts/acct-17/reports/42`，认证却交出不同的主体。路径里的 `acct-17` 和 `42` 分别是调用方选的账户和对象。把三者都传给授权判断，才能用服务端的当前数据核实权限。请求正文、缓存键和队列消息里的账户或角色也只是引用，使用时要以可信来源的记录为准。
 
 ## 逐次授权的五步
 
@@ -32,22 +33,22 @@
 
 1. **从凭据得到可信主体。** 认证层把会话或访问令牌映射为主体（见[上一章](sessions-and-browser-boundaries.md#会话与令牌：谁在请求)）。不要把请求头或正文里的 `user_id` 当作登录结果。
 2. **查主体在所选账户里的当前成员关系。** 路径里的 `acct-17` 只是用户选的范围；一个人可以在不同账户有不同角色，客户端报来的账户和角色都不能代替服务端当前状态。
-3. **把动作和对象一起检查，默认拒绝。** `analyst` 能 `report:read` 和 `report:export`，不因此获得 `report:edit` 或成员管理；没有明确授予的动作一律拒绝。
-4. **按账户限定读取对象。** 数据按 `(account_id, report_id)` 过滤。不要先按全局编号把对象装进内存，再靠隐藏链接、难猜的 ID 或界面隐藏完成授权。
+3. **按角色检查动作，默认拒绝。** `analyst` 只有显式授予的 `report:read` 和 `report:export`。需要返回拒绝结果时，也要判断调用方能否知道对象存在。
+4. **在账户内定位对象并完成授权。** 按 `(account_id, report_id)` 查对象，再用对象的分享关系等规则补完检查。只有对象可见且动作允许时，才返回数据或执行操作。本例的角色和账户过滤已足以裁决，下节会说明什么时候需要对象自己的授权规则。
 5. **旁路走同一条件。** 应用缓存、附件、导出结果、后台任务，每一条旁路都要确认同样的条件确实生效。worker 的服务账号按最小权限配置，只限制 worker 自己能调用什么服务，不能代替对最终用户的资源授权。
 
 ![已验证主体与调用方路径各自进入检查：查当前成员与动作，通过后才按账户取数](resources/web-security-and-authentication-request.svg)
 
 ## 角色能给什么，资源检查还要补什么
 
-若逐人配置权限，新来一位分析员就要重填允许的动作。RBAC（Role-Based Access Control，基于角色的访问控制）把共用的动作归入 `viewer`、`analyst` 等角色，对应第 3 步。角色仍要结合当前成员关系和对象所属账户。进一步，如果两位同一账户的 `viewer` 只有一位获准阅读某份单独分享的报表，单看账户角色无法区分。可以保留角色对通用动作的约定，再按用户和资源的属性（ABAC，基于属性的访问控制）或分享关系（ReBAC，基于关系的访问控制）限制对象访问。代价是要维护并逐次核对更多授权数据；权限只由账户角色决定时，RBAC 加账户范围已经够用。
+若逐人配置权限，新来一位分析员就要重填允许的动作。Role-Based Access Control (基于角色的访问控制，RBAC) 把共用的动作归入 `viewer`、`analyst` 等角色，对应第 3 步。角色仍要结合当前成员关系和对象所属账户。进一步，如果同账户的两位 `viewer` 只有一位获准读一份单独分享的报表，服务要在第 4 步加对象级判断。可以按用户和资源的属性使用 Attribute-Based Access Control (基于属性的访问控制，ABAC)，或按分享关系使用 Relationship-Based Access Control (基于关系的访问控制，ReBAC)。需要维护的授权数据也随之增多。权限仅由账户角色决定时，RBAC 加账户范围已经够用。
 
 ## 隐藏式 404 还是 403
 
 请求被拒时返回哪个状态码，是一项策略选择，全领域以这里的规则为准：
 
 - **先认证。** 没有有效凭据就回 `401`，并带适用的 `WWW-Authenticate` 质询，例如 `Bearer realm="reports"`。认证先于一切，所以未认证的请求即使带了非数字的报表 ID，也回 `401`，而不是参数错误。
-- **对象不可见时隐藏存在性。** 主体没有所选账户的成员关系、没有读权限，或者报表在该账户内不存在，统一回 `404`，状态码、Problem `type` 和中性的 `detail` 完全相同。本例 `user-29` 读 `acct-17` 的报表 42，与 `user-17` 读不存在的报表 43 得到同一个响应，`user-29` 无法据此猜出 42 存在。
+- **对象不可见时隐藏存在性。** 主体没有所选账户的成员关系、没有读权限，或者报表在该账户内不存在，统一回 `404`。响应里的错误类型 `type` 和说明 `detail` 也要相同。本例 `user-29` 读 `acct-17` 的报表 42 得到的响应与报表 43 不存在时相同，从状态码和正文中看不出两者的区别。
 - **存在性已无需隐藏时用 `403`。** 主体已经能看到这个对象，只是缺少某个动作的权限，例如 `viewer` 请求导出自己能读的报表 73，回 `403` 说明“已识别身份，但拒绝这个动作”。允许披露资源存在的端点也可以一律用 `403`。
 
 ~~~http
@@ -62,7 +63,7 @@ Cache-Control: private, no-store
 
 ## 按账户过滤读取：参数绑定和主键都不是授权
 
-第 4 步的查询把账户和报表编号分别作为绑定参数传入（`?` 是 SQLite 的占位符，其他驱动写法不同）：
+`user-29` 在 `acct-29` 有读权限，也可以把报表编号写成 42。要保证查询找不到 `acct-17` 的 42，第 4 步必须同时传入已核实的账户和要查的编号。下例的 `?` 是 SQLite 的参数占位符。
 
 ~~~sql
 SELECT id, title, body
@@ -76,13 +77,13 @@ WHERE account_id = ? AND id = ?;
 
 ## 旁路一：应用缓存先授权，再查缓存
 
-这里说的是服务端的应用数据缓存，不是浏览器或共享 HTTP 缓存。API 先重查当前成员关系和 `report:read`，只有通过后，才用包含账户和主体的键查缓存，例如 `(acct-17, user-17, 42)`；未命中时按账户和 ID 执行 SQL，只有读到属于该账户的行，才填充同一范围的缓存。缓存键限制了副本的范围，但它本身不是授权凭据：撤权后旧正文可能还在缓存里，API 照样在查缓存之前回 `404`。
+为了少查几次报表正文，API 可以在服务端保存数据副本。每次请求仍先查当前成员关系和 `report:read`，有单独分享规则的报表还要检查当前的对象权限。通过后才用 `(acct-17, user-17, 42)` 查本例的缓存。未命中时，按账户和 ID 查到所属行再填充副本。这样即使撤权后旧正文还在，API 也会在取它之前回 `404`。浏览器何时能连这次 API 请求都省下，见[缓存章](http-caching-and-conditional-requests.md#新鲜期内撤权，缓存仍可能交出旧正文)。
 
 缓存命中还依赖对象身份不变。系统若允许删除、迁移报表或复用编号，命中前必须核验仍是同一个对象及其当前访问规则，或在变更时可靠地让相关副本失效。缓存键要包含哪些维度、写后多久失效，见[加了缓存之后，读到的数据最多会旧多久？](../data/caching-and-staleness.md)。
 
 ## 旁路二：导出任务在受理和执行时各授权一次
 
-导出是一项单独的动作，需要 `report:export`，不能从 `report:read` 推出。`user-17` 提交 `POST /v1/accounts/acct-17/reports` 请求导出报表 42 时：
+`user-17` 提交 `POST /v1/accounts/acct-17/reports`，在正文里指定导出报表 42。此时 API 能核对 `report:export`，实际读页的 worker 可能过一段时间才启动，其间用户可能被移出账户。本例要求读数据时权限仍然有效，所以检查要做两次。
 
 1. **受理前授权。** 按五步检查 `user-17` 能否在 `acct-17` 导出报表 42，再检查时间范围、格式、页数等上限，把影响执行的参数规范化。从参数已能判定超限的，在受理前就拒绝。
 2. **服务端保存可信任务记录。** 记录请求人、账户、动作和报表编号。队列消息只携带任务 ID；worker 按 ID 取回记录，不把消息正文当作这些字段的权威来源。任务 ID 只是定位值，不是权限凭据。
@@ -96,7 +97,7 @@ WHERE account_id = ? AND id = ?;
 
 ## 实例：用 SQLite 复现五步与撤权
 
-下面的复现用 Python 3.11 标准库 `sqlite3` 和合成数据，把开头的结果表逐行变成断言。`verified_subject` 视为认证中间件已经验证的主体，复现不实现 Cookie 或签名令牌；路径里的账户值仍是调用方输入，只有成员查询通过后才成为有效范围。直接函数调用代替了队列投递。
+下面用 Python 3.11 标准库 `sqlite3` 把开头的结果变成断言。函数的 `verified_subject` 模拟认证层的输出，账户值仍由调用方提供。先分别调用读取和受理函数，核对两种 `404`、`403` 与 `401`，再删掉 `user-17` 的成员关系，直接调用 worker 函数检查那份已受理的任务还能不能读取报表。
 
 > [!example]- SQLite 授权、隐藏式 404、403 与撤权复现
 >
@@ -158,6 +159,8 @@ WHERE account_id = ? AND id = ?;
 >     return (404, None) if report is None else (200, report)
 >
 > def submit_export(account_id, verified_subject, report_id):
+>     if verified_subject is None:
+>         return (401, None)
 >     principal = principal_for(account_id, verified_subject)
 >     if not permits(principal, "report:read") or load_report(principal, report_id) is None:
 >         return (404, None)          # 看不到的报表：隐藏存在性
@@ -189,6 +192,7 @@ WHERE account_id = ? AND id = ?;
 > assert read_api("acct-29", "user-29", 42) == (404, None)    # 不会去读 acct-17 的 42
 > assert read_api("acct-29", "user-29", 73)[0] == 200
 > assert read_api("acct-17", None, 42) == (401, None)
+> assert submit_export("acct-17", None, 42) == (401, None)
 > assert submit_export("acct-29", "user-29", 73) == (403, None)  # viewer 能读不能导出
 > assert submit_export("acct-17", "user-29", 42) == (404, None)  # 别的账户：隐藏
 >
@@ -214,9 +218,7 @@ WHERE account_id = ? AND id = ?;
 
 ## 下一步：把这些结果写成调用方能依赖的契约
 
-本章交出的是一套每次请求都执行的判定：五步骨架把可信主体、当前成员关系、动作、账户内的对象和所有旁路连在一起；拒绝时，不可见的对象一律回相同的隐藏式 `404`，已可见对象缺少动作权限才回 `403`；后台任务在受理和执行时各授权一次。
-
-调用方还需要知道这些结果长什么样：错误正文怎样让程序可靠判断，`401`、`404`、`415`、`422` 同时成立时先报哪个，API 改版时什么算兼容。见[怎样让调用方可靠地判断 API 的成功、失败和变化？](api-contracts-errors-and-evolution.md)
+调用方现在能遇到几种不同的结果。以刚才的例子来说，`401` 要重新出示凭据，隐藏式 `404` 只说明指定对象对自己不可见。下一章把这些结果写进契约，也说明一个请求同时无权查看报表、又带了错误参数时，客户端会先看到哪个响应。见[怎样让调用方可靠地判断 API 的成功、失败和变化？](api-contracts-errors-and-evolution.md)。
 
 > [!info]- 来源
 > - 默认拒绝、最小权限、每次请求校验、对象级授权、ABAC/ReBAC 相对 RBAC 的优势、ID 被猜中也不能访问（“逐次授权的五步”“角色能给什么”）：[OWASP Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)，Deny by Default、Validate the Permissions on Every Request、Prefer Attribute and Relationship Based Access Control over RBAC、Ensure Lookup IDs Are Not Accessible Even When Guessed or Cannot Be Tampered With；核对于 2026-11-12。

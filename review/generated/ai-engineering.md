@@ -783,17 +783,13 @@ mC4 用同一个语言识别置信度阈值筛选各语言的文档。置信度�
 
 ### 一段文本怎样同时提供多道预测题？
 
-用[分词章的玩具 tokenizer](#%E5%AD%97%E8%8A%82%E7%BA%A7%20BPE%20%E6%80%8E%E6%A0%B7%E5%AD%A6%E5%87%BA%E8%AF%8D%E8%A1%A8)，把语料样本 `ababcac` 切成 `[abab, c, a, c]`，即 `[257, 99, 97, 99]`。输入仍取 `ababca` 的前三个词元，再把语料序列左移一格取答案 `[c, a, c]`。这样每一行的预测都能与它右边紧接的真实词元配对。
+用[分词章的玩具 tokenizer](#%E5%AD%97%E8%8A%82%E7%BA%A7%20BPE%20%E6%80%8E%E6%A0%B7%E5%AD%A6%E5%87%BA%E8%AF%8D%E8%A1%A8)，把语料样本 `ababcac` 切成 `[abab, c, a, c]`，即 `[257, 99, 97, 99]`。下图标出每个预测位置用哪个词元作标签，以及它能读到哪些输入。
 
-| 位置 | 能看见的前缀 | 标签（真实的下一个词元） |
-| --- | --- | --- |
-| 1 | `abab` | `c` |
-| 2 | `abab, c` | `a` |
-| 3 | `abab, c, a` | `c` |
+![位置 1 只读 abab，位置 2 读到 c，位置 3 读到 a。三行的真实标签依次是 c、a、c。](../../ai-engineering/model/resources/next-token-training-label-alignment.svg)
 
-每道题都能读完整的左侧前缀，不是只看紧邻的前一个词元。末尾的 `c` 是语料里的真实文本，不是模型采样出来的结果。有些模型的训练格式还会在开头加 BOS (beginning-of-sequence，序列起始) 等特殊词元，由各自的词表和模板定义，本例不加。
+末尾的 `c` 来自语料，只用作第三题的标签。有些模型的训练格式还会在开头加 BOS (beginning-of-sequence，序列起始) 等特殊词元，由各自的词表和模板定义，本例从 `abab` 开始。
 
-**三道题可以一次算完。** 生成时要先选出一个词元，才能把它送回模型继续算。训练时语料已给出真实前缀和标签，直接把真实词元作为输入的做法叫 teacher forcing (教师强制)。前三个词元一起输入，[因果掩码](#%E5%9B%A0%E6%9E%9C%E6%8E%A9%E7%A0%81%E5%92%8C%20softmax%20%E6%80%8E%E6%A0%B7%E6%8A%8A%E5%88%86%E6%95%B0%E5%8F%98%E6%88%90%E6%9D%83%E9%87%8D%EF%BC%9F)保证各位置看不到自己的标签。即使第一题猜错，第二题仍会收到语料里的 `c`。
+**三道题可以一次算完。** 生成时要先选出一个词元，才能把它送回模型继续算。训练时直接使用语料里的真实前缀叫 teacher forcing (教师强制)。即使第一题猜错，第二题仍会收到语料里的 `c`。[因果掩码](#%E5%9B%A0%E6%9E%9C%E6%8E%A9%E7%A0%81%E5%92%8C%20softmax%20%E6%80%8E%E6%A0%B7%E6%8A%8A%E5%88%86%E6%95%B0%E5%8F%98%E6%88%90%E6%9D%83%E9%87%8D%EF%BC%9F)挡住了标签所在的未来位置。
 
 **任务也会改变训练目标。** 逐词元续写只需左侧上下文。若要理解已有的整句，例如判断 `苹果发布了新电脑` 中的“苹果”指什么，右侧也有证据。BERT 的 masked language modeling (掩码语言建模) 让模型利用两侧上下文预测被遮住的词元。仍从左到右生成、只想增加训练监督时，可以[在原目标上附加更远的预测目标](#V3%20%E7%9A%84%20D=1%20%E6%A8%A1%E5%9D%97)。
 
@@ -1170,12 +1166,13 @@ $$
 
 矩阵在代数上仍能移到 query 一侧，但移过去的部分含有随历史位置变化的 $R_s$。查询侧没有一个对所有历史位置通用的变换，吸收就失效了。
 
-MLA 把内容和位置拆开，保留上一节的内容分数，再加一项独立的位置分数。当前状态 $h_t$ 投影并归一化得到 query latent $c_t^Q$，宽度记为 $d_c^Q$。V3 参考实现中，这是 `wq_b` 接收的 `RMSNorm(wq_a(h_t))`。
+MLA 把内容和位置拆开。当前状态 $h_t$ 投影并归一化得到 query latent $c_t^Q$，宽度记为 $d_c^Q$。V3 参考实现中，这是 `wq_b` 接收的 `RMSNorm(wq_a(h_t))`。
 
-- **内容路。** 每个头从 $c_t^Q$ 投影出 $q^C_{t,i}=c_t^QW_i^{UQ}$，吸收上投影后，直接读历史的 $c_s^{KV}$。
-- **位置路。** 同一个 $c_t^Q$ 另投影出 $d_R$ 维的位置 query $q^R_{t,i}=\operatorname{RoPE}(c_t^QW_i^{QR})$，按当前位置 $t$ 旋转。历史位置 $s$ 用当时的 $h_s$ 生成 $k^R_s=\operatorname{RoPE}(h_sW^{KR})$，按 $s$ 旋转。这条位置 key 由所有头共用，随 latent 一起存下。
+下图以 V3 的 `absorb` 路径为例，展示第 $i$ 个头怎样把两路查询与位置 $s$ 的共享缓存配对，得到一个分数。
 
-两个点积相加后缩放，得到一个头对一个历史位置的分数。
+![V3 的 absorb 路径分别匹配 512 维内容查询与 KV latent、64 维位置查询与位置 key。两项点积相加后缩放。](../../ai-engineering/model/resources/deepseek-v3-mla-score-layout.svg)
+
+位置 key $k_s^R=\operatorname{RoPE}(h_sW^{KR})$ 在写入缓存时按 $s$ 旋转。当前位置的查询则按 $t$ 旋转，因此位置分数仍能表达相对距离。
 
 $$
 \text{score}_{t,s,i}=
@@ -4738,14 +4735,31 @@ Mcp-Name: read_build_log
 
 ### server 需要客户端输入时怎样继续？
 
-实际的日志例子用 `id=17` 一次返回。设想另一条分支，server 要额外的用户输入才能完成同一个 `c1`。旧版可以沿原响应流发问，2026-07-28 版的 Multi Round-Trip Requests (多轮往返，MRTR)先以 `resultType: "input_required"` 结束 `17` 的响应。host 此时仍在等 `c1`，拿到输入后 client 用新请求（例如 `id=18`）接续。
+实际的日志例子用 `id=17` 一次返回。设想 server 还要输入才能完成 `c1`。旧版可以沿原响应流发问。下图展示 2026-07-28 版的 Multi Round-Trip Requests (多轮往返，MRTR) 怎样用两次独立的协议交互接续同一次模型调用。
 
-1. 结果里可能有 `inputRequests`（要 client 处理的输入请求）和/或不透明的 `requestState`。
-2. client 和 runtime 按交互与权限策略处理 `inputRequests`，例如 elicitation (向用户询问)、sampling (请 client 侧模型生成)或 roots (取得 client 提供的根目录列表)，把答复作为 `inputResponses` 带回。若没有 `inputRequests`，可以直接接续。
-3. 若有 `requestState`，client 把它当作不透明的续接状态原样回传。server 在它会影响授权或业务逻辑时校验完整性。
-4. 重试沿用原来的方法和参数，但用新的 JSON-RPC `id`；续接字段只属于这条请求。host 仍要重新核对用户、目标和当前授权。
+~~~mermaid
+%%{init: {"theme": "neutral", "sequence": {"actorMargin": 28, "width": 124, "height": 38, "mirrorActors": false, "messageFontSize": 16, "noteFontSize": 15}}}%%
+sequenceDiagram
+    accTitle: MCP 多轮往返中的两套调用标识
+    accDescr: id 17 的响应要求补充输入。host 保持 c1 待完成，client 用 id 18 接续，最终结果仍配给 c1。
+    participant M as 模型 API
+    participant H as Host / MCP client
+    participant S as MCP server
+    M-->>H: 提出工具调用 c1
+    activate H
+    H->>S: tools/call，id=17
+    S-->>H: id=17，resultType=input_required<br/>inputRequests 和/或 requestState
+    Note over H,S: 响应 17 已结束，c1 仍待完成<br/>有输入请求时按策略处理<br/>再把答复组成 inputResponses
+    Note over H,S: 续接前复核用户、目标和当前授权
+    H->>S: id=18，沿用方法和业务参数<br/>带上适用的续接字段
+    S-->>H: id=18，返回最终结果
+    H->>M: 下一次模型输入<br/>工具结果配回 c1
+    deactivate H
+~~~
 
-如果 `18` 有最终结果，就把它归到同一个 `c1`。若用户取消、答不了，或策略不允许续接，host 用相应的取消或失败结束 `c1`，后续继续请求模型时交回这个结果。多次协议请求的 ID 会变，待完成的模型调用始终是 `c1`。
+`inputRequests` 可要求 elicitation (向用户询问)、sampling (请 client 侧模型生成)或 roots (取得 client 提供的根目录列表)。没有 `inputRequests` 时可以直接走续接检查。若 server 给了 `requestState`，client 将它作为不透明的状态原样带回。这个字段影响授权或业务逻辑时，server 要校验完整性。续接字段只用于重试原请求。
+
+若用户取消、答不了，或策略不允许续接，host 用相应的取消或失败结束 `c1`。server 也可能再次要求输入。host 等到有终态结果时，才把它配回 `c1`。
 
 ### 出错时返回什么？
 
@@ -6500,19 +6514,38 @@ Stripe API v2 的同键重试会尝试补做失败部分，保留已成功的效
 
 ### 用一段可运行代码看边界
 
-下面只演示重跑这一种故障。模拟提供方创建退款后，`create_refund` 抛异常，图还来不及收到该节点的回执。第三次调用图时，它会重新执行 `create_refund`。为了看到重跑和去重各做了什么，示例安排了三处简化：
+下面用同一进程中的模拟故障演示节点怎样重跑。示例做了三处简化。
 
 - `R-204`、`K-R204` 和模拟请求都在演示开始时给定，写入节点实际运行时才建立账本条目。代码中的 `digest` 用于比较模拟请求参数。主案例另用 `plan_digest` 核对获批的方案版本。
 - 模拟提供方 `FakeProvider` 在整个演示期间保留去重记录，同键同参会取回原退款 ID，同键异参会报错。
-- `InMemorySaver`、模拟应用账本 `ledger` 和提供方都留在同一个进程。抛异常后用同一 `thread_id` 调用 `graph.invoke(None, config)` 继续。
+- `InMemorySaver`、模拟应用账本 `ledger` 和提供方都留在同一个进程。
 
-| 调用图的阶段 | `observations` 新增什么 | 提供方的新变化 | 教学计数（累计） |
-|---|---|---|---|
-| 初次 `graph.invoke(...)` | `prepare` 追加订单观察与方案，`approve` 暂停 | 尚无请求 | `approve` 1 次，写入节点 0 次，退款 0 笔 |
-| `Command(resume=...)` | `approve` 从头执行、追加确认，写入节点抛异常，未追加回执 | 第 1 个请求创建 `re_demo_204` | `approve` 2 次，写入节点 1 次，退款 1 笔 |
-| 同一线程 `graph.invoke(None, config)` | 写入节点再跑，追加退款回执 | 第 2 个请求复用 `re_demo_204` | `approve` 2 次，写入节点 2 次，退款仍为 1 笔 |
+下图跟踪同一 `thread_id` 的三次调用，标出图何时拿到确认与回执，模拟支付方又在何时创建退款。
 
-第二步结束时，图有确认但没有回执，提供方已经有一笔退款。第三步靠这份去重记录才取回原退款 ID，图也终于能追加回执。若接收方无法用原键识别同一笔操作，照样重跑写入节点可能会生成第二笔退款。
+~~~mermaid
+%%{init: {"theme": "neutral", "sequence": {"actorMargin": 32, "width": 126, "height": 38, "mirrorActors": false, "messageFontSize": 16, "noteFontSize": 15}}}%%
+sequenceDiagram
+    accTitle: 同一图线程里暂停、异常与再次执行
+    accDescr: approve 在恢复确认时重跑。第一次写入创建退款后节点抛异常。第二次写入按模拟去重规则取回原退款，图收到回执。
+    participant A as 应用
+    participant G as LangGraph 节点
+    participant P as 模拟支付方
+    A->>G: 初次 graph.invoke(...)
+    Note over G: prepare 追加观察和 Q-204<br/>approve 执行至 interrupt()
+    G-->>A: 暂停，返回待确认方案
+    A->>G: Command(resume=...)
+    Note over G: approve 从头执行，追加确认
+    G->>P: 第一次 create_refund，K-R204
+    P-->>G: 创建并返回 re_demo_204
+    G-->>A: 节点抛异常，图未追加回执
+    A->>G: graph.invoke(None, config)
+    G->>P: create_refund 重跑，同键同参
+    P-->>G: 返回原 re_demo_204
+    Note over G: 账本将 R-204 记为完成<br/>图追加退款回执
+    G-->>A: 返回含回执的图状态
+~~~
+
+本例的两次发送只产生一笔退款，靠的是模拟支付方的去重规则。实际写入结果不明时，重进节点须先查 `R-204`，按前文的发送和对账规则处理。
 
 > [!example]- 可运行代码：LangGraph Python（无密钥，实跑于 1.2.19）
 >
@@ -6736,16 +6769,32 @@ flowchart TD
 
 ### 取消请求怎样按运行进度处理？
 
-客户点取消时，应用先核验他有权取消这次运行。取消事务与发送闸门竞争同一个运行的更新权。取消先提交时，闸门此后无法再登记意图；意图先提交，这条请求就可能已发、在路上，或等旧 worker 醒来才发。应用据账本里的发送记录和支付方对象，选择以下处理。[取消和领取同时发生，谁赢？](../../engineering-foundations/services/job-retries-cancellation-and-cleanup.md#%E5%8F%96%E6%B6%88%E5%92%8C%E9%A2%86%E5%8F%96%E5%90%8C%E6%97%B6%E5%8F%91%E7%94%9F%EF%BC%8C%E8%B0%81%E8%B5%A2%EF%BC%9F)
+客户点取消时，应用先核验他有权取消这次运行。取消和登记首次发送意图争用同一条运行记录。下图对比尚无可信回执时，两种提交顺序会留下什么状态。
 
-| 收到取消时的状态 | 处理 |
-|---|---|
-| 尚无发送意图，包括 `accepted`、`queued`、`running`、`awaiting_input`、`awaiting_approval` | 直接在条件事务里写 `canceled`、结束已有 lease (租约)，同时关闭待答记录。迟到的答复无法再次唤醒此运行 |
-| `effect_in_flight` 或 `effect_unknown` | 写 `cancel_requested`，结束旧 lease，写入只读对账的唤醒。保留原 `R-204` 及全部意图，停掉新动作和重放 |
-| `provider_pending` | 已知支付方有这笔退款。保存取消决定，停止其余步骤，继续查该对象的终态。是否能另向支付方请求取消，要看下面的条件 |
-| 已在终态，或收到重复取消 | 读回已保存的结果或取消决定 |
+~~~mermaid
+%%{init: {"theme": "neutral", "sequence": {"actorMargin": 28, "width": 125, "height": 38, "mirrorActors": false, "messageFontSize": 16, "noteFontSize": 15}}}%%
+sequenceDiagram
+    accTitle: 取消与登记发送意图竞争同一次退款运行
+    accDescr: 取消先提交且没有意图时可以直接结束。意图先提交、结果尚未确定时进入只读对账。
+    participant C as 取消处理器
+    participant D as 运行记录
+    participant W as 发送 worker
+    alt 取消先提交
+        C->>D: 核验尚无发送意图<br/>提交 canceled，结束租约并关闭待答
+        W->>D: 尝试登记发送意图
+        D-->>W: 闸门拒绝，停止发送
+    else 发送意图先提交
+        W->>D: 登记 R-204 的意图<br/>提交 effect_in_flight
+        C->>D: 提交 cancel_requested<br/>结束旧租约，唤醒只读对账
+        Note over D,W: 请求可能尚未发出、在途<br/>或已被支付方受理
+    end
+~~~
 
-`cancel_requested` 只做对账。查到可信对象时，按[支付方状态映射](#%E6%8F%90%E4%BE%9B%E6%96%B9%E7%8A%B6%E6%80%81%E6%80%8E%E6%A0%B7%E6%98%A0%E5%B0%84%E5%9B%9E%E8%BF%90%E8%A1%8C%EF%BC%9F)写回终态，仍在处理就继续查。即使最后查到 `succeeded`，也只能确认这笔退款发生了，是否在取消之前发生要看实际证据。
+刚受理、排队、执行或等待客户的运行，只要尚无发送意图，都可以直接取消。待答记录一旦关闭，迟到的答复无法唤醒这次运行。
+
+已经是 `effect_unknown` 时，取消也沿图中的只读对账分支。处于 `provider_pending` 时，保存取消决定，停止其余步骤并跟踪已核实的退款对象。运行已结束或收到重复取消时，读回已保存的结果或决定。更新权怎样裁决，见[取消和领取同时发生，谁赢？](../../engineering-foundations/services/job-retries-cancellation-and-cleanup.md#%E5%8F%96%E6%B6%88%E5%92%8C%E9%A2%86%E5%8F%96%E5%90%8C%E6%97%B6%E5%8F%91%E7%94%9F%EF%BC%8C%E8%B0%81%E8%B5%A2%EF%BC%9F)。
+
+`cancel_requested` 保留原 `R-204` 和全部发送意图，停掉新动作及重放。查到可信对象时，按[支付方状态映射](#%E6%8F%90%E4%BE%9B%E6%96%B9%E7%8A%B6%E6%80%81%E6%80%8E%E6%A0%B7%E6%98%A0%E5%B0%84%E5%9B%9E%E8%BF%90%E8%A1%8C%EF%BC%9F)写回终态，仍在处理就继续查。即使最后查到 `succeeded`，也只能确认这笔退款发生了，是否在取消之前发生要看实际证据。
 
 若查不到对象，要结束为 `canceled`，还需同时证实现在没有与 `R-204` 关联的退款，将来也不会出现。逐一查看已登记意图：旧 worker 或 SDK 还能发出的请求、网络里可能迟到的请求，都必须已被阻止，或确定会被支付方拒绝。已受理的请求也要确认不会再生效。任何一项无法确认，就保留 `cancel_requested`，继续只读对账或交人工。[查询和写回各需要什么授权？](#%E6%9F%A5%E8%AF%A2%E3%80%81%E9%87%8D%E6%94%BE%E5%92%8C%E6%8A%AB%E9%9C%B2%E7%BB%93%E6%9E%9C%E5%90%84%E8%A6%81%E4%BB%80%E4%B9%88%E6%8E%88%E6%9D%83%EF%BC%9F)
 
@@ -6761,7 +6810,7 @@ flowchart TD
 
 回到还没拟出 `Q-204` 的时候。假设 `O-73` 有两件商品，客户只说要退“坏了的那件”。attempt 1 要等客户指出商品才能定金额，却可以先查两件商品通用的退货政策。若后续每一步都依赖答案，直接挂起就够了。
 
-应用在展示问题之前，保存待答记录，包含问题内容、提问的 `tool_call_id=call-q1`、发问时刻、等待版本和绝对截止时刻 `deadline_at`。这条记录属于 `run-o73-1`，会从待答转为 `answered` (已答)或 `no_answer` (到期无答)，也会在运行取消时关闭。运行的 `awaiting_input` 表示 worker 已经交还 lease，正在等这条记录的结果。下图画的是查完政策准备挂起时，会不会已经有答复或超时结果。
+应用在展示问题之前，保存待答记录，包含问题内容、提问的 `tool_call_id=call-q1`、发问时刻、等待版本和绝对截止时刻 `deadline_at`。这条记录属于 `run-o73-1`，会从待答转为 `answered` (已答)或 `no_answer` (到期无答)，也会在运行取消时关闭。运行的 `awaiting_input` 表示 worker 已经交还 lease (租约)，正在等这条记录的结果。下图画的是查完政策准备挂起时，会不会已经有答复或超时结果。
 
 ```mermaid
 %%{init: {"sequence": {"actorMargin": 20, "width": 100, "noteMargin": 6, "mirrorActors": false}}}%%
@@ -7259,15 +7308,15 @@ AI 应用的一次任务往往不止一次调用，所以关联键要分层：
 时延指标常按阶段拆开看。一个常见错误是把各阶段的 p95（第 95 百分位）相加，当作端到端 p95。这样算出的数可能偏低，也可能偏高，取决于慢请求是不是同一批。
 
 > [!example] 两个阶段，两种结果（合成数据，100 个请求）
-> 请求先做检索，再等模型生成，端到端耗时取两段之和。检索平时耗时 0.2 秒，慢时 1.2 秒。模型平时耗时 1.0 秒，慢时 3.0 秒。p95 取排序后第 95 个值。
+> 请求先做检索，再等模型生成，端到端耗时取两段之和。检索的常速和慢速分别是 0.2 秒和 1.2 秒，生成分别是 1.0 秒和 3.0 秒。两组慢请求互不重叠。
 >
-> **情形一：各有 4 个慢请求，两组互不重叠。** 检索 p95 = 0.2 秒，模型 p95 = 1.0 秒，相加得 1.2 秒。把同一请求的两段耗时相加，得到 92 个 1.2 秒，4 个 2.2 秒（检索慢），4 个 3.2 秒（模型慢）。第 95 个值落在 2.2 秒那组，直接相加低估了 1 秒。
+> 下图比较每段各有 4 个和 6 个慢请求时，检索、生成与逐请求合计的第 95 个值各落在哪一组。
 >
-> **情形二：各有 6 个慢请求，两组互不重叠。** 检索 p95 = 1.2 秒，模型 p95 = 3.0 秒，相加得 4.2 秒。按请求相加后得到 88 个 1.2 秒，6 个 2.2 秒，6 个 3.2 秒。第 95 个值是 3.2 秒，直接相加高估了 1 秒。
+> ![每段各慢 4 个请求时，阶段 p95 相加为 1.2 秒，端到端 p95 为 2.2 秒。各慢 6 个时，相加为 4.2 秒，端到端 p95 为 3.2 秒。](../../ai-engineering/evaluation-and-release/resources/latency-percentiles-by-request.svg)
 >
 > 如果各阶段的耗时都按请求逐段相加，且各阶段从快到慢的请求顺序完全相同，分位数也会取到同一个请求，这时可以相加。
 
-两个例子只改变了每段的慢请求数量。各段有 4 个时，该段第 95 个仍是快请求。有 6 个时，第 95 个已经落进慢请求。同一请求的两个阶段是否一起变慢，又决定了端到端排序。验收直接在每个请求的端到端耗时上取分位数，再用阶段 span 查是哪段消耗了预算。
+同一请求的两个阶段是否一起变慢，会改变端到端排序。验收直接在每个请求的端到端耗时上取分位数，再用阶段 span 查是哪段消耗了预算。
 
 ### 反馈是有偏的自选样本
 
@@ -7946,16 +7995,13 @@ A=\operatorname{softmax}_{keys}(S),\qquad
 Z=AV.
 $$
 
-`S`、`A` 形状为 $T_q\times T_k$，`Z` 为 $T_q\times d_h$。下面假设每个参与计算的 query 至少有一个未屏蔽的 key；整行都被屏蔽时输入全为 $-\infty$，普通 softmax 公式不适用。
+以下假设每个参与计算的 query 至少有一个可读的 key。整行都被屏蔽时，输入全为 $-\infty$，普通 softmax 公式不适用。
 
-**第一步：穿过 $Z=AV$。** 从输出端收到 $G_Z$ 后，按矩阵乘法规则分别传向 V 和权重：
+下图跟踪 $G_Z$ 怎样分到 $Q$、$K$、$V$，小格取 3 个 query 位置、4 个 key 位置和 2 个特征坐标来对照形状。
 
-$$
-G_V=A^TG_Z\in\mathbb{R}^{T_k\times d_h},\qquad
-G_A=G_ZV^T\in\mathbb{R}^{T_q\times T_k}.
-$$
+![单头从 G_Z 分出 G_V 和 G_A。G_A 沿 key 轴逐行穿过 softmax 得到 G_S，再传给 Q 和 K。](../../ai-engineering/evaluation-and-release/resources/training-gradients-attention-head.svg)
 
-**第二步：穿过逐行 softmax。** 提高 query 位置 `t` 对 key `j` 的分数，会把权重分给 `j`、从同一行其他位置收回权重。因此它对损失的影响，取决于这一位置的权重梯度高出整行加权平均多少。用 `k` 遍历该行的 key：
+提高 query 位置 `t` 对 key `j` 的分数，会把权重分给 `j`、从同一行其他位置收回权重。因此它对损失的影响，取决于这一位置的权重梯度高出整行加权平均多少。用 `k` 遍历该行的 key：
 
 $$
 (G_S)_{tj}=A_{tj}\left((G_A)_{tj}-\sum_k A_{tk}(G_A)_{tk}\right).
@@ -7965,16 +8011,7 @@ $$
 > 设某行 $A=(1/4,\ 3/4)$、$G_A=(2,\ 0)$。加权平均 $\sum_k A_{tk}(G_A)_{tk}=1/2$，所以
 > $G_S=(1/4\cdot 3/2,\ 3/4\cdot(-1/2))=(3/8,\ -3/8)$，一行之和为零。
 
-因果掩码屏蔽的位置权重为零，对应的分数梯度也为零；$\mathrm{Mask}$ 是常量，不接收梯度。
-
-**第三步：穿过 $QK^T/\sqrt{d_h}$。**
-
-$$
-G_Q=\frac{G_SK}{\sqrt{d_h}},\qquad
-G_K=\frac{G_S^TQ}{\sqrt{d_h}}.
-$$
-
-到这里，一个 head 的输出梯度已经变成了 $G_Q$、$G_K$、$G_V$ 三份。
+因果掩码让屏蔽位置的 $A_{tj}$ 为零，所以上式在这些位置也给出零梯度。$\mathrm{Mask}$ 是常量。
 
 ### Attention 的反向（二）：从 Q、K、V 回到投影、输入和多个头
 
@@ -8019,7 +8056,7 @@ $$
 G_q=G_{q'}\operatorname{Rot}_t^T,
 $$
 
-K 同理，`t` 是该 query 或 key 的位置。也就是先算出对旋转后 Q/K 的梯度（上一节第三步），再乘转置映回投影输出。前面省略 RoPE 只为缩短推导，不表示真实模型可以去掉它。
+K 同理，`t` 是该 query 或 key 的位置。上一节图中的 $G_Q$、$G_K$ 此时对应旋转后的向量，再乘转置才映回投影输出。
 
 单头只产生一张位置权重表。若想让不同投影各有一张权重表，例如一张偏向邻近词元、一张偏向远处线索，就用多头，各头仍用同一注意力公式。$h$ 个头[拼接后再投影](#%E5%A4%9A%E4%B8%AA%E5%A4%B4%E6%80%8E%E6%A0%B7%E5%90%88%E5%B9%B6%EF%BC%8C%E5%8F%88%E6%80%8E%E6%A0%B7%E5%8A%A0%E5%9B%9E%E6%AE%8B%E5%B7%AE%E6%B5%81%EF%BC%9F)，得到 $O=H_{cat}W_O$，其中 $H_{cat}$ 为 $T_q\times(hd_h)$，$W_O$ 为 $(hd_h)\times d_{model}$。反向时先过输出投影。
 
@@ -8389,22 +8426,35 @@ $$
 
 ### DeepSeek-R1-Zero 与最终 R1 走了哪两条训练线？
 
-先用完整解法做 SFT，再用奖励训练，需要事先拿到可靠的示范。DeepSeek-R1-Zero 试的是省去这一步，在 DeepSeek-V3-Base 上直接用 GRPO 和规则奖励训练解题。
+先用完整解法做 SFT，再用奖励训练，需要先拿到可靠的示范。DeepSeek-R1-Zero 想验证基础模型的推理能否只靠奖励训练改善。
 
-这条训练线的 AIME 2024 单次采样通过率从 15.6% 升到 77.9%，是训练前后的对照。要判断值不值得跳过 SFT，还要和同预算的含 SFT 路线比较。作者观察到回看和探索，也遇到回答变长、语言混杂的问题。最终 R1 加回了冷启动示范，并增加语言一致性奖励。
+这条训练线的 AIME 2024 单次采样通过率从 15.6% 升到 77.9%，是训练前后的对照。要判断值不值得跳过 SFT，还要和同预算的含 SFT 路线比较。作者观察到回看和探索，也遇到回答变长、语言混杂的问题。
 
-R1-Zero 与最终 R1 从同一个底座各自出发。看最终 R1 的各阶段时，要跟踪上一步留下的是模型权重还是筛过的示范：
+下图对比两条训练线，标出第二次 SFT 从哪里取初始权重、从哪里取示范。
 
-| 训练线或阶段 | 数据与更新 | 奖励或目标 |
-| --- | --- | --- |
-| R1-Zero | DeepSeek-V3-Base 直接进入 RL | 数学、代码、逻辑任务用规则准确性与格式奖励做 GRPO，不先做 SFT。 |
-| R1 冷启动与第一阶段 RL | 数千条更易读、对话式的冷启动推理示范先做 SFT，再做推理 RL | 规则奖励，另加语言一致性奖励以减少中英混杂。 |
-| R1 拒绝采样与第二次 SFT | 第一阶段 checkpoint 为每题生成多个回答，只留正确轨迹（部分难写成规则的由 DeepSeek-V3 对照参考答案辅助判断），再滤掉语言混杂、段落过长或含代码块的难读样例，得约 600K 推理样本；加入约 200K 非推理样本，从 Base 权重重新做 SFT | 传给这一步的是筛选后的数据，不是第一阶段 RL checkpoint 的参数。 |
-| R1 第二阶段 RL | 从第二次 SFT 的权重继续 | 推理题用规则奖励；通用的帮助性与安全性任务用模型奖励。 |
+~~~mermaid
+%%{init: {"theme": "neutral", "themeVariables": {"fontSize": "17px"}, "flowchart": {"nodeSpacing": 16, "rankSpacing": 26, "padding": 8, "wrappingWidth": 220, "curve": "linear"}}}%%
+flowchart TB
+    accTitle: DeepSeek-R1-Zero 与最终 R1 的两条训练线
+    accDescr: R1-Zero 从 Base 直接做强化学习。最终 R1 首轮强化学习生成推理训练样本，第二次 SFT 用这些样本和非推理样本从 Base 权重重新起训。
+    Base["DeepSeek-V3-Base"]
+    Zero["直接做 GRPO<br/>规则检查准确性与格式"] --> ZeroOut["DeepSeek-R1-Zero"]
+    Base --> Zero
+    Base --> Cold["冷启动 SFT<br/>数千条对话式推理示范"]
+    Cold --> First["第一阶段推理 RL<br/>规则奖励 + 语言一致性奖励"]
+    First -->|生成候选回答| Reason["拒绝采样与过滤<br/>约 60 万推理样本"]
+    NonReason["约 20 万非推理样本"] -.-> Second["第二次 SFT"]
+    Reason -.->|示范| Second
+    BaseAgain["重新加载<br/>DeepSeek-V3-Base"] -->|初始权重| Second
+    Second --> Final["第二阶段 RL<br/>推理用规则奖励<br/>末段加入模型奖励"]
+    Final --> Out["DeepSeek-R1"]
+~~~
+
+R1-Zero 在数学、代码和逻辑任务上用规则评分。最终 R1 在第一阶段加入语言一致性奖励以减少中英混杂。制作第二次 SFT 的推理数据时，每题生成多个回答，只保留正确轨迹。对部分难写成规则的题，由 DeepSeek-V3 对照参考答案辅助判断，再滤掉语言混杂、段落过长或含代码块的难读样例。
 
 论文分别报告了两条线的配置：R1-Zero 每题采样 16 条、$\beta=0.001$、每 400 步刷新参考模型，最大回答长度在第 8.2K 步之前为 32,768 词元、之后增至 65,536。最终 R1 第一阶段推理 RL 同样每题 16 条、$\beta=0.001$、每 400 步刷新参考模型，最大长度 32,768，GRPO clip ratio $\epsilon_{clip}=10$。这些是论文的阶段配置，尤其 `10` 不是通用默认值。
 
-第二阶段的模型奖励中，帮助性主要评估最终的总结部分，安全性检查整条回答；模型奖励只用于这些通用偏好任务，不代表 R1-Zero 用神经奖励模型逐步判对错。作者报告了一个 reward hacking (奖励投机) 的例子：帮助性奖励模型的分数在上升，Codeforces 上的表现却在下降。他们没有在大规模推理 RL 中用神经过程奖励模型，理由是推理步骤难定义、步骤标注难扩展、奖励模型本身可能被策略利用；但他们认为这类模型仍可用于重排候选或引导搜索。
+第二阶段继续使用语言一致性奖励，最后 400 步才加入通用指令数据与偏好奖励。模型奖励中，帮助性主要评估最终的总结部分，安全性检查整条回答。作者报告了一个 reward hacking (奖励投机) 的例子：帮助性奖励模型的分数在上升，Codeforces 上的表现却在下降。他们没有在大规模推理 RL 中用神经过程奖励模型，理由是推理步骤难定义、步骤标注难扩展、奖励模型本身可能被策略利用；但他们认为这类模型仍可用于重排候选或引导搜索。
 
 对帮助性等难写成规则的要求，R1 用独立的奖励模型给一个分数。DeepSeek-V4 改用 generative reward model (生成式奖励模型，GRM)，让答题模型按评分准则生成评审，并把答题与评审一起训练。相应成本包括准备准则、生成评审和检查同一模型评估自身输出的偏差。两种做法的效果需要同标注、同算力比较，有可靠程序判据的任务仍可用规则奖励。
 
@@ -9305,8 +9355,33 @@ B 预定核验 20 个任务，若眼下只取得 12 个可信标签，且没有�
 > + void persist(change);
 >   return { status: 200 };
 > ~~~
->
-> 修改前，写入还在等待时处理函数走不到 `200`。改用 `void persist(change)` 后，调用仍会发起，处理函数直接返回，适配器因此可以先发送成功响应。如果写入此后失败，客户端已收到的成功状态就无法由那个 reject 更正。这条 finding 从删掉的等待关系推到了用户可见的后果。
+
+下图取两版写入都失败的情况，对比请求适配器何时响应。
+
+~~~mermaid
+%%{init: {"theme": "neutral", "sequence": {"actorMargin": 21, "width": 105, "height": 38, "mirrorActors": false, "messageFontSize": 16, "noteFontSize": 15}}}%%
+sequenceDiagram
+    accTitle: 删除 await 后，保存失败可能晚于成功响应
+    accDescr: 保留 await 时，处理函数在写入失败后拒绝，适配器返回错误。改用 void 时一种可能顺序是适配器先发出 200，写入随后失败。
+    participant C as 客户端
+    participant A as 请求适配器
+    participant H as 处理函数
+    participant P as persist 写入
+    C->>A: 提交保存请求
+    A->>H: 调用处理函数
+    alt 保留 await
+        H->>P: await persist(change)
+        P-->>H: 写入失败，Promise reject
+        H-->>A: 处理函数 reject
+        A-->>C: 发送错误响应
+    else 改用 void 的一种可能顺序
+        H->>P: 发起 persist(change)
+        H-->>A: 返回 200，写入仍未结束
+        A-->>C: 发送成功响应
+        Note over P: 写入随后失败<br/>Promise reject
+        Note over A,H: 处理函数已返回<br/>失败无法更正已发的响应
+    end
+~~~
 
 这条 finding 从 diff 走到待审草稿，经过下面几步：
 

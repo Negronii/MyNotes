@@ -139,8 +139,33 @@
 > + void persist(change);
 >   return { status: 200 };
 > ~~~
->
-> 修改前，写入还在等待时处理函数走不到 `200`。改用 `void persist(change)` 后，调用仍会发起，处理函数直接返回，适配器因此可以先发送成功响应。如果写入此后失败，客户端已收到的成功状态就无法由那个 reject 更正。这条 finding 从删掉的等待关系推到了用户可见的后果。
+
+下图取两版写入都失败的情况，对比请求适配器何时响应。
+
+~~~mermaid
+%%{init: {"theme": "neutral", "sequence": {"actorMargin": 21, "width": 105, "height": 38, "mirrorActors": false, "messageFontSize": 16, "noteFontSize": 15}}}%%
+sequenceDiagram
+    accTitle: 删除 await 后，保存失败可能晚于成功响应
+    accDescr: 保留 await 时，处理函数在写入失败后拒绝，适配器返回错误。改用 void 时一种可能顺序是适配器先发出 200，写入随后失败。
+    participant C as 客户端
+    participant A as 请求适配器
+    participant H as 处理函数
+    participant P as persist 写入
+    C->>A: 提交保存请求
+    A->>H: 调用处理函数
+    alt 保留 await
+        H->>P: await persist(change)
+        P-->>H: 写入失败，Promise reject
+        H-->>A: 处理函数 reject
+        A-->>C: 发送错误响应
+    else 改用 void 的一种可能顺序
+        H->>P: 发起 persist(change)
+        H-->>A: 返回 200，写入仍未结束
+        A-->>C: 发送成功响应
+        Note over P: 写入随后失败<br/>Promise reject
+        Note over A,H: 处理函数已返回<br/>失败无法更正已发的响应
+    end
+~~~
 
 这条 finding 从 diff 走到待审草稿，经过下面几步：
 

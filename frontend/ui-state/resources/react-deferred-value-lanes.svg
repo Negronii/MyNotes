@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="790" height="760" viewBox="0 0 790 760" role="img" aria-labelledby="title desc">
   <title id="title">useDeferredValue 的紧急轮与后台轮</title>
-  <desc id="desc">用户把搜索框填成 apr。第 1 步输入事件排入 query=&quot;apr&quot;。第 2 步紧急 render 得到 query=&quot;apr&quot;、deferredQuery=&quot;&quot;、isStale=true，memo 跳过 ReportResults，提交后输入框显示 apr、出现陈旧提示，列表仍是 May、April。第 3 步后台用 deferredQuery=&quot;apr&quot; render 新列表，屏幕仍显示旧列表；期间若有新输入，这一轮被放弃并按最新值重来。第 4 步后台 commit，列表变为 April，isStale 变回 false，提示消失。</desc>
+  <desc id="desc">用户把搜索框填成 apr。第 1 步输入事件排入 query=&quot;apr&quot;。第 2 步紧急 render 得到 query=&quot;apr&quot;、deferredQuery=&quot;&quot;、isStale=true，memo 跳过 ReportResults，提交后输入框显示 apr、出现陈旧提示，列表仍是 May、April。第 3 步后台用 deferredQuery=&quot;apr&quot; render 新列表，屏幕仍显示旧列表。若新输入打断这轮 render，放弃本轮并回到第 1 步处理最新输入。若本轮顺利完成，则进入第 4 步提交，列表变为 April，isStale 变回 false，提示消失。</desc>
   <defs>
     <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse">
       <path d="M1 1 L11 6 L1 11 Z" fill="#263b52"/>
@@ -59,13 +59,14 @@
   <text x="548" y="551" class="small">屏幕仍是②提交的内容</text>
   <rect x="22" y="500" width="234" height="96" rx="10" fill="#ffffff" stroke="#b85c5c" stroke-width="2" stroke-dasharray="7 5"/>
   <text x="36" y="528" class="sub">若此时又有输入</text>
-  <text x="36" y="551" class="small">放弃这一轮，先处理紧急</text>
-  <text x="36" y="574" class="small">更新，再按最新值重来</text>
-  <path class="arrow-red dash" d="M256 548 H274"/>
+  <text x="36" y="551" class="small red">打断并放弃第 ③ 步的计算</text>
+  <text x="36" y="574" class="small">回到第 ① 步处理最新输入</text>
+  <path class="arrow-red dash" d="M278 548 H260"/>
   <rect x="278" y="620" width="234" height="72" rx="10" fill="#eaf2fb" stroke="#4c78a8" stroke-width="2"/>
   <text x="292" y="648" class="sub">④ 后台 commit</text>
   <text x="292" y="671" class="small">采用这一轮的结果</text>
   <path class="arrow" d="M395.0 596 V616"/>
+  <text x="409" y="613" class="small">本轮完成</text>
   <rect x="534" y="620" width="234" height="72" rx="10" fill="#eaf2fb" stroke="#4c78a8" stroke-width="2"/>
   <text x="548" y="648" class="body">列表 April</text>
   <text x="548" y="671" class="small">isStale=false，提示消失</text>

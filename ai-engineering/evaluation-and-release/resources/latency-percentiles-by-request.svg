@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="436" viewBox="0 0 740 436" role="img" aria-labelledby="title desc">
+  <title id="title">分别取阶段 p95，再相加会低估或高估端到端 p95</title>
+  <desc id="desc">两个情形各有 100 个请求，检索慢与生成慢的请求互不重叠。每段各慢 4 个时，阶段 p95 相加是 1.2 秒，端到端 p95 是 2.2 秒。各慢 6 个时，阶段 p95 相加是 4.2 秒，端到端 p95 是 3.2 秒。</desc>
+  <defs>
+    <style>
+      text { font-family: "PingFang SC", "Noto Sans CJK SC", Arial, sans-serif; fill: #223249; }
+      .fast { fill: #dceafb; }
+      .search { fill: #e9a65e; }
+      .generation { fill: #ae9bcc; }
+      .caption { fill: #4b5e72; }
+      .number { text-anchor: middle; font-weight: 600; }
+    </style>
+  </defs>
+  <rect width="740" height="436" rx="12" fill="#fafbfe"/>
+  <g font-size="15">
+    <text x="26" y="32" class="caption">每行按耗时从短到长排序</text>
+    <rect x="264" y="20" width="16" height="14" rx="2" class="fast"/>
+    <text x="288" y="32">常速</text>
+    <rect x="354" y="20" width="16" height="14" rx="2" class="search"/>
+    <text x="378" y="32">检索慢</text>
+    <rect x="466" y="20" width="16" height="14" rx="2" class="generation"/>
+    <text x="490" y="32">生成慢</text>
+  </g>
+
+  <!-- Each rank occupies 4 px from x=172; rank 95 is centered at x=550. -->
+  <g transform="translate(0 54)" font-size="15">
+    <text x="26" y="19" font-size="17" font-weight="600">每段各有 4 个慢请求</text>
+    <text x="550" y="19" text-anchor="middle" class="caption">第 95 个</text>
+    <text x="644" y="19" text-anchor="middle" class="caption">p95（秒）</text>
+
+    <text x="26" y="49">检索耗时</text>
+    <rect x="172" y="32" width="384" height="24" class="fast"/>
+    <rect x="556" y="32" width="16" height="24" class="search"/>
+    <text x="186" y="49">96 个 · 0.2 秒</text>
+    <text x="644" y="49" class="number">0.2</text>
+
+    <text x="26" y="81">生成耗时</text>
+    <rect x="172" y="64" width="384" height="24" class="fast"/>
+    <rect x="556" y="64" width="16" height="24" class="generation"/>
+    <text x="186" y="81">96 个 · 1.0 秒</text>
+    <text x="644" y="81" class="number">1.0</text>
+
+    <text x="26" y="113" font-weight="600">逐请求合计</text>
+    <rect x="172" y="96" width="368" height="24" class="fast"/>
+    <rect x="540" y="96" width="16" height="24" class="search"/>
+    <rect x="556" y="96" width="16" height="24" class="generation"/>
+    <text x="186" y="113">92 个 · 1.2 秒</text>
+    <text x="644" y="113" class="number">2.2</text>
+
+    <path d="M550 24V123" fill="none" stroke="#263a50" stroke-dasharray="4 3" stroke-width="1.5"/>
+    <text x="172" y="146" class="caption">合计耗时的尾部有 4 个 2.2 秒、4 个 3.2 秒</text>
+    <text x="172" y="170" font-weight="600">阶段 p95 相加得 1.2 秒，低估 1.0 秒</text>
+  </g>
+  <path d="M26 238H714" stroke="#d7dfe8"/>
+  <g transform="translate(0 250)" font-size="15">
+    <text x="26" y="19" font-size="17" font-weight="600">每段各有 6 个慢请求</text>
+    <text x="550" y="19" text-anchor="middle" class="caption">第 95 个</text>
+    <text x="644" y="19" text-anchor="middle" class="caption">p95（秒）</text>
+
+    <text x="26" y="49">检索耗时</text>
+    <rect x="172" y="32" width="376" height="24" class="fast"/>
+    <rect x="548" y="32" width="24" height="24" class="search"/>
+    <text x="186" y="49">94 个 · 0.2 秒</text>
+    <text x="644" y="49" class="number">1.2</text>
+
+    <text x="26" y="81">生成耗时</text>
+    <rect x="172" y="64" width="376" height="24" class="fast"/>
+    <rect x="548" y="64" width="24" height="24" class="generation"/>
+    <text x="186" y="81">94 个 · 1.0 秒</text>
+    <text x="644" y="81" class="number">3.0</text>
+
+    <text x="26" y="113" font-weight="600">逐请求合计</text>
+    <rect x="172" y="96" width="352" height="24" class="fast"/>
+    <rect x="524" y="96" width="24" height="24" class="search"/>
+    <rect x="548" y="96" width="24" height="24" class="generation"/>
+    <text x="186" y="113">88 个 · 1.2 秒</text>
+    <text x="644" y="113" class="number">3.2</text>
+
+    <path d="M550 24V123" fill="none" stroke="#263a50" stroke-dasharray="4 3" stroke-width="1.5"/>
+    <text x="172" y="146" class="caption">合计耗时的尾部有 6 个 2.2 秒、6 个 3.2 秒</text>
+    <text x="172" y="170" font-weight="600">阶段 p95 相加得 4.2 秒，高估 1.0 秒</text>
+  </g>
+</svg>

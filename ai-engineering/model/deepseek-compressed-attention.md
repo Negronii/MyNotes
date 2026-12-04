@@ -94,12 +94,13 @@ $$
 
 矩阵在代数上仍能移到 query 一侧，但移过去的部分含有随历史位置变化的 $R_s$。查询侧没有一个对所有历史位置通用的变换，吸收就失效了。
 
-MLA 把内容和位置拆开，保留上一节的内容分数，再加一项独立的位置分数。当前状态 $h_t$ 投影并归一化得到 query latent $c_t^Q$，宽度记为 $d_c^Q$。V3 参考实现中，这是 `wq_b` 接收的 `RMSNorm(wq_a(h_t))`。
+MLA 把内容和位置拆开。当前状态 $h_t$ 投影并归一化得到 query latent $c_t^Q$，宽度记为 $d_c^Q$。V3 参考实现中，这是 `wq_b` 接收的 `RMSNorm(wq_a(h_t))`。
 
-- **内容路。** 每个头从 $c_t^Q$ 投影出 $q^C_{t,i}=c_t^QW_i^{UQ}$，吸收上投影后，直接读历史的 $c_s^{KV}$。
-- **位置路。** 同一个 $c_t^Q$ 另投影出 $d_R$ 维的位置 query $q^R_{t,i}=\operatorname{RoPE}(c_t^QW_i^{QR})$，按当前位置 $t$ 旋转。历史位置 $s$ 用当时的 $h_s$ 生成 $k^R_s=\operatorname{RoPE}(h_sW^{KR})$，按 $s$ 旋转。这条位置 key 由所有头共用，随 latent 一起存下。
+下图以 V3 的 `absorb` 路径为例，展示第 $i$ 个头怎样把两路查询与位置 $s$ 的共享缓存配对，得到一个分数。
 
-两个点积相加后缩放，得到一个头对一个历史位置的分数。
+![V3 的 absorb 路径分别匹配 512 维内容查询与 KV latent、64 维位置查询与位置 key。两项点积相加后缩放。](resources/deepseek-v3-mla-score-layout.svg)
+
+位置 key $k_s^R=\operatorname{RoPE}(h_sW^{KR})$ 在写入缓存时按 $s$ 旋转。当前位置的查询则按 $t$ 旋转，因此位置分数仍能表达相对距离。
 
 $$
 \text{score}_{t,s,i}=

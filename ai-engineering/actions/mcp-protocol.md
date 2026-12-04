@@ -268,14 +268,31 @@ Mcp-Name: read_build_log
 
 ## server 需要客户端输入时怎样继续？
 
-实际的日志例子用 `id=17` 一次返回。设想另一条分支，server 要额外的用户输入才能完成同一个 `c1`。旧版可以沿原响应流发问，2026-07-28 版的 Multi Round-Trip Requests (多轮往返，MRTR)先以 `resultType: "input_required"` 结束 `17` 的响应。host 此时仍在等 `c1`，拿到输入后 client 用新请求（例如 `id=18`）接续。
+实际的日志例子用 `id=17` 一次返回。设想 server 还要输入才能完成 `c1`。旧版可以沿原响应流发问。下图展示 2026-07-28 版的 Multi Round-Trip Requests (多轮往返，MRTR) 怎样用两次独立的协议交互接续同一次模型调用。
 
-1. 结果里可能有 `inputRequests`（要 client 处理的输入请求）和/或不透明的 `requestState`。
-2. client 和 runtime 按交互与权限策略处理 `inputRequests`，例如 elicitation (向用户询问)、sampling (请 client 侧模型生成)或 roots (取得 client 提供的根目录列表)，把答复作为 `inputResponses` 带回。若没有 `inputRequests`，可以直接接续。
-3. 若有 `requestState`，client 把它当作不透明的续接状态原样回传。server 在它会影响授权或业务逻辑时校验完整性。
-4. 重试沿用原来的方法和参数，但用新的 JSON-RPC `id`；续接字段只属于这条请求。host 仍要重新核对用户、目标和当前授权。
+~~~mermaid
+%%{init: {"theme": "neutral", "sequence": {"actorMargin": 28, "width": 124, "height": 38, "mirrorActors": false, "messageFontSize": 16, "noteFontSize": 15}}}%%
+sequenceDiagram
+    accTitle: MCP 多轮往返中的两套调用标识
+    accDescr: id 17 的响应要求补充输入。host 保持 c1 待完成，client 用 id 18 接续，最终结果仍配给 c1。
+    participant M as 模型 API
+    participant H as Host / MCP client
+    participant S as MCP server
+    M-->>H: 提出工具调用 c1
+    activate H
+    H->>S: tools/call，id=17
+    S-->>H: id=17，resultType=input_required<br/>inputRequests 和/或 requestState
+    Note over H,S: 响应 17 已结束，c1 仍待完成<br/>有输入请求时按策略处理<br/>再把答复组成 inputResponses
+    Note over H,S: 续接前复核用户、目标和当前授权
+    H->>S: id=18，沿用方法和业务参数<br/>带上适用的续接字段
+    S-->>H: id=18，返回最终结果
+    H->>M: 下一次模型输入<br/>工具结果配回 c1
+    deactivate H
+~~~
 
-如果 `18` 有最终结果，就把它归到同一个 `c1`。若用户取消、答不了，或策略不允许续接，host 用相应的取消或失败结束 `c1`，后续继续请求模型时交回这个结果。多次协议请求的 ID 会变，待完成的模型调用始终是 `c1`。
+`inputRequests` 可要求 elicitation (向用户询问)、sampling (请 client 侧模型生成)或 roots (取得 client 提供的根目录列表)。没有 `inputRequests` 时可以直接走续接检查。若 server 给了 `requestState`，client 将它作为不透明的状态原样带回。这个字段影响授权或业务逻辑时，server 要校验完整性。续接字段只用于重试原请求。
+
+若用户取消、答不了，或策略不允许续接，host 用相应的取消或失败结束 `c1`。server 也可能再次要求输入。host 等到有终态结果时，才把它配回 `c1`。
 
 ## 出错时返回什么？
 

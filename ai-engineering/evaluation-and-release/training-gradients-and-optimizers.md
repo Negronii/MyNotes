@@ -168,16 +168,13 @@ A=\operatorname{softmax}_{keys}(S),\qquad
 Z=AV.
 $$
 
-`S`、`A` 形状为 $T_q\times T_k$，`Z` 为 $T_q\times d_h$。下面假设每个参与计算的 query 至少有一个未屏蔽的 key；整行都被屏蔽时输入全为 $-\infty$，普通 softmax 公式不适用。
+以下假设每个参与计算的 query 至少有一个可读的 key。整行都被屏蔽时，输入全为 $-\infty$，普通 softmax 公式不适用。
 
-**第一步：穿过 $Z=AV$。** 从输出端收到 $G_Z$ 后，按矩阵乘法规则分别传向 V 和权重：
+下图跟踪 $G_Z$ 怎样分到 $Q$、$K$、$V$，小格取 3 个 query 位置、4 个 key 位置和 2 个特征坐标来对照形状。
 
-$$
-G_V=A^TG_Z\in\mathbb{R}^{T_k\times d_h},\qquad
-G_A=G_ZV^T\in\mathbb{R}^{T_q\times T_k}.
-$$
+![单头从 G_Z 分出 G_V 和 G_A。G_A 沿 key 轴逐行穿过 softmax 得到 G_S，再传给 Q 和 K。](resources/training-gradients-attention-head.svg)
 
-**第二步：穿过逐行 softmax。** 提高 query 位置 `t` 对 key `j` 的分数，会把权重分给 `j`、从同一行其他位置收回权重。因此它对损失的影响，取决于这一位置的权重梯度高出整行加权平均多少。用 `k` 遍历该行的 key：
+提高 query 位置 `t` 对 key `j` 的分数，会把权重分给 `j`、从同一行其他位置收回权重。因此它对损失的影响，取决于这一位置的权重梯度高出整行加权平均多少。用 `k` 遍历该行的 key：
 
 $$
 (G_S)_{tj}=A_{tj}\left((G_A)_{tj}-\sum_k A_{tk}(G_A)_{tk}\right).
@@ -187,16 +184,7 @@ $$
 > 设某行 $A=(1/4,\ 3/4)$、$G_A=(2,\ 0)$。加权平均 $\sum_k A_{tk}(G_A)_{tk}=1/2$，所以
 > $G_S=(1/4\cdot 3/2,\ 3/4\cdot(-1/2))=(3/8,\ -3/8)$，一行之和为零。
 
-因果掩码屏蔽的位置权重为零，对应的分数梯度也为零；$\mathrm{Mask}$ 是常量，不接收梯度。
-
-**第三步：穿过 $QK^T/\sqrt{d_h}$。**
-
-$$
-G_Q=\frac{G_SK}{\sqrt{d_h}},\qquad
-G_K=\frac{G_S^TQ}{\sqrt{d_h}}.
-$$
-
-到这里，一个 head 的输出梯度已经变成了 $G_Q$、$G_K$、$G_V$ 三份。
+因果掩码让屏蔽位置的 $A_{tj}$ 为零，所以上式在这些位置也给出零梯度。$\mathrm{Mask}$ 是常量。
 
 ## Attention 的反向（二）：从 Q、K、V 回到投影、输入和多个头
 
@@ -241,7 +229,7 @@ $$
 G_q=G_{q'}\operatorname{Rot}_t^T,
 $$
 
-K 同理，`t` 是该 query 或 key 的位置。也就是先算出对旋转后 Q/K 的梯度（上一节第三步），再乘转置映回投影输出。前面省略 RoPE 只为缩短推导，不表示真实模型可以去掉它。
+K 同理，`t` 是该 query 或 key 的位置。上一节图中的 $G_Q$、$G_K$ 此时对应旋转后的向量，再乘转置才映回投影输出。
 
 单头只产生一张位置权重表。若想让不同投影各有一张权重表，例如一张偏向邻近词元、一张偏向远处线索，就用多头，各头仍用同一注意力公式。$h$ 个头[拼接后再投影](../model/next-token-computation.md#多个头怎样合并，又怎样加回残差流？)，得到 $O=H_{cat}W_O$，其中 $H_{cat}$ 为 $T_q\times(hd_h)$，$W_O$ 为 $(hd_h)\times d_{model}$。反向时先过输出投影。
 

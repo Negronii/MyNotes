@@ -30,16 +30,32 @@
 
 ## 取消请求怎样按运行进度处理？
 
-客户点取消时，应用先核验他有权取消这次运行。取消事务与发送闸门竞争同一个运行的更新权。取消先提交时，闸门此后无法再登记意图；意图先提交，这条请求就可能已发、在路上，或等旧 worker 醒来才发。应用据账本里的发送记录和支付方对象，选择以下处理。[取消和领取同时发生，谁赢？](../../engineering-foundations/services/job-retries-cancellation-and-cleanup.md#取消和领取同时发生，谁赢？)
+客户点取消时，应用先核验他有权取消这次运行。取消和登记首次发送意图争用同一条运行记录。下图对比尚无可信回执时，两种提交顺序会留下什么状态。
 
-| 收到取消时的状态 | 处理 |
-|---|---|
-| 尚无发送意图，包括 `accepted`、`queued`、`running`、`awaiting_input`、`awaiting_approval` | 直接在条件事务里写 `canceled`、结束已有 lease (租约)，同时关闭待答记录。迟到的答复无法再次唤醒此运行 |
-| `effect_in_flight` 或 `effect_unknown` | 写 `cancel_requested`，结束旧 lease，写入只读对账的唤醒。保留原 `R-204` 及全部意图，停掉新动作和重放 |
-| `provider_pending` | 已知支付方有这笔退款。保存取消决定，停止其余步骤，继续查该对象的终态。是否能另向支付方请求取消，要看下面的条件 |
-| 已在终态，或收到重复取消 | 读回已保存的结果或取消决定 |
+~~~mermaid
+%%{init: {"theme": "neutral", "sequence": {"actorMargin": 28, "width": 125, "height": 38, "mirrorActors": false, "messageFontSize": 16, "noteFontSize": 15}}}%%
+sequenceDiagram
+    accTitle: 取消与登记发送意图竞争同一次退款运行
+    accDescr: 取消先提交且没有意图时可以直接结束。意图先提交、结果尚未确定时进入只读对账。
+    participant C as 取消处理器
+    participant D as 运行记录
+    participant W as 发送 worker
+    alt 取消先提交
+        C->>D: 核验尚无发送意图<br/>提交 canceled，结束租约并关闭待答
+        W->>D: 尝试登记发送意图
+        D-->>W: 闸门拒绝，停止发送
+    else 发送意图先提交
+        W->>D: 登记 R-204 的意图<br/>提交 effect_in_flight
+        C->>D: 提交 cancel_requested<br/>结束旧租约，唤醒只读对账
+        Note over D,W: 请求可能尚未发出、在途<br/>或已被支付方受理
+    end
+~~~
 
-`cancel_requested` 只做对账。查到可信对象时，按[支付方状态映射](external-writes-and-reconciliation.md#提供方状态怎样映射回运行？)写回终态，仍在处理就继续查。即使最后查到 `succeeded`，也只能确认这笔退款发生了，是否在取消之前发生要看实际证据。
+刚受理、排队、执行或等待客户的运行，只要尚无发送意图，都可以直接取消。待答记录一旦关闭，迟到的答复无法唤醒这次运行。
+
+已经是 `effect_unknown` 时，取消也沿图中的只读对账分支。处于 `provider_pending` 时，保存取消决定，停止其余步骤并跟踪已核实的退款对象。运行已结束或收到重复取消时，读回已保存的结果或决定。更新权怎样裁决，见[取消和领取同时发生，谁赢？](../../engineering-foundations/services/job-retries-cancellation-and-cleanup.md#取消和领取同时发生，谁赢？)。
+
+`cancel_requested` 保留原 `R-204` 和全部发送意图，停掉新动作及重放。查到可信对象时，按[支付方状态映射](external-writes-and-reconciliation.md#提供方状态怎样映射回运行？)写回终态，仍在处理就继续查。即使最后查到 `succeeded`，也只能确认这笔退款发生了，是否在取消之前发生要看实际证据。
 
 若查不到对象，要结束为 `canceled`，还需同时证实现在没有与 `R-204` 关联的退款，将来也不会出现。逐一查看已登记意图：旧 worker 或 SDK 还能发出的请求、网络里可能迟到的请求，都必须已被阻止，或确定会被支付方拒绝。已受理的请求也要确认不会再生效。任何一项无法确认，就保留 `cancel_requested`，继续只读对账或交人工。[查询和写回各需要什么授权？](external-writes-and-reconciliation.md#查询、重放和披露结果各要什么授权？)
 
@@ -55,7 +71,7 @@
 
 回到还没拟出 `Q-204` 的时候。假设 `O-73` 有两件商品，客户只说要退“坏了的那件”。attempt 1 要等客户指出商品才能定金额，却可以先查两件商品通用的退货政策。若后续每一步都依赖答案，直接挂起就够了。
 
-应用在展示问题之前，保存待答记录，包含问题内容、提问的 `tool_call_id=call-q1`、发问时刻、等待版本和绝对截止时刻 `deadline_at`。这条记录属于 `run-o73-1`，会从待答转为 `answered` (已答)或 `no_answer` (到期无答)，也会在运行取消时关闭。运行的 `awaiting_input` 表示 worker 已经交还 lease，正在等这条记录的结果。下图画的是查完政策准备挂起时，会不会已经有答复或超时结果。
+应用在展示问题之前，保存待答记录，包含问题内容、提问的 `tool_call_id=call-q1`、发问时刻、等待版本和绝对截止时刻 `deadline_at`。这条记录属于 `run-o73-1`，会从待答转为 `answered` (已答)或 `no_answer` (到期无答)，也会在运行取消时关闭。运行的 `awaiting_input` 表示 worker 已经交还 lease (租约)，正在等这条记录的结果。下图画的是查完政策准备挂起时，会不会已经有答复或超时结果。
 
 ```mermaid
 %%{init: {"sequence": {"actorMargin": 20, "width": 100, "noteMargin": 6, "mirrorActors": false}}}%%

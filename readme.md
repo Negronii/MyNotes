@@ -1,18 +1,20 @@
-# MyNotes 笔记库
+# MyNotes
 
-面向长期学习的 Markdown 知识库，覆盖 AI 工程、前端与共享工程基础。每章围绕一个完整问题展开，可以在 Obsidian 中阅读，也可以直接打开 Markdown。
+MyNotes 是一本中文技术教材。跟着一次构建诊断、页面点击或服务故障，学会解释系统怎样工作、在哪里查证，以及怎样判断改动是否有效。
 
-## 阅读入口
+## 从这里开始
 
-| 阅读方式 | 入口 |
-|---|---|
-| 从具体问题开始，沿知识导航中的问题路线阅读，例如“AI 应用怎样凭证据回答？” | [知识导航](review/index.md) |
-| 按领域系统阅读完整顺序 | [AI 工程](ai-engineering/index.md)、[前端](frontend/index.md)、[工程基础](engineering-foundations/index.md) |
-| 连续阅读一个领域 | [三份连续阅读稿](#连续阅读稿) |
-| 已知道要查的机制 | [按机制查找](review/index.md#按机制查找) |
-| 记录这一轮读过的正文 | [本轮阅读进度](review/reading-progress.md) |
+第一次来，选一个想弄懂的问题，读一章就能走完一个案例。想接着系统学，再打开领域地图。
 
-读完一条路线后，想深入某个机制时，可以沿章节中指向相关问题的链接继续阅读。论文与文章的来源、版本和正文落点见[AI 好文集](review/ai-literature-index.md)，课程推导与原始材料见[归档索引](archive/index.md)。归档表示低频或暂停维护，不代表内容错误或废弃。
+| 想弄懂的问题 | 建议先读 | 主线与完整顺序 |
+| --- | --- | --- |
+| 助手只收到构建编号，怎样查日志并给出有依据的回答？ | [一次 AI 回答经过了哪几步？](ai-engineering/overview/how-an-ai-answer-is-produced.md) | [AI 工程](ai-engineering/index.md) |
+| 报表已经显示，排序按钮为什么还不能用？ | [打开一个 URL 后，页面怎样变得可见又可交互？](frontend/browser/from-url-to-interactive-page.md) | [前端](frontend/index.md) |
+| 同一页事件，逐条找和二分找各要比较多少次？ | [选算法时，复杂度结论在什么条件下才成立？](engineering-foundations/computation/invariants-and-cost-models.md) | [工程基础](engineering-foundations/index.md) |
+
+手头有具体问题时，从[知识导航](review/index.md)选一条跨章路线，例如[请求超时后怎样确认退款结果](review/index.md#请求超时后怎样确认退款结果)。已知道机制名称时，可以[按机制查找](review/index.md#按机制查找)。
+
+[AI 好文集](review/ai-literature-index.md)说明每篇论文或文章解决了什么问题，以及正文在哪里讲解。[归档索引](archive/index.md)收录课程推导与原始材料，由仓库低频或暂停维护。[本轮阅读进度](review/reading-progress.md)可记录读完的章节。
 
 ## 连续阅读稿
 
@@ -66,7 +68,7 @@ python3 maintenance/remap-links.py 映射表.tsv
 
 ## Obsidian
 
-本仓库可作为标准 Markdown Vault 使用。Obsidian 适合展开卡片并沿链接深入；连续阅读稿的小节链接按 Obsidian 的标题规则生成，GitHub 等平台可能使用不同的跳转格式。若跳转没有落到目标小节，可按小节标题查找。
+可直接阅读 Markdown，也可把仓库作为 Obsidian Vault 打开。导航和连续阅读稿里的章节小节链接沿用 Obsidian 的标题规则。若在 GitHub 上打开了文件却停在页首，可按链接所指的小节标题查找。
 
 ## 贡献与维护
 

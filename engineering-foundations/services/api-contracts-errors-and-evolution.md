@@ -1,6 +1,6 @@
 # 怎样让调用方可靠地判断 API 的成功、失败和变化？
 
-前几章讲了一次请求怎样被识别和授权；本章讲 API 怎样把结果交代给调用方，让程序而不是人来判断成功和失败。内容依次是：契约约定了哪几层，错误正文怎样设计，几种错误同时成立时先报哪个，常见失败映射到哪个状态码，OpenAPI 描述怎样与运行时行为核对，以及 API 改版时什么算兼容。
+读取报表 42 时，调用方可以从状态码看出请求通过或被拒。要写出可靠的客户端，还得知道成功时有哪些字段、失败时该重新登录还是改参数，以及这些约定改版后是否仍成立。本章用读取报表和创建命名视图两次操作，把这些判断变成能核对的契约。
 
 ## 契约约定什么
 
@@ -16,37 +16,37 @@ HTTP 提供通用的方法和状态语义（见[第一章](http-semantics-and-tr
 
 - **摘要表示**：集合列表里的每一项，只有 `id`、`title`、`status`。列表怎样分页、怎样给出结束信号，见[键集分页章](../data/keyset-pagination-and-snapshots.md)。
 
-为演示创建类请求的错误，本章再加一个端点：`POST /v1/accounts/acct-17/views` 为报表保存一个命名视图，正文是 `{"name":"Weekly","reportId":42}`；名称原样不超过 60 个字符、去掉首尾空白后不能为空，同一账户内不区分大小写地唯一。成功时回 `201 Created` 和 `Location`。创建资源的 `201` 与受理作业的 `202` 怎样区分，见[耗时任务怎样被持久受理？](durable-job-acceptance-and-outbox.md)。
+要观察只读接口上看不到的写入冲突，再给报表加一个命名视图。`POST /v1/accounts/acct-17/views` 接收 `{"name":"Weekly","reportId":42}`，把名字 `Weekly` 和目标报表 42 保存成可单独访问的资源。名称原样最多 60 个字符，去掉首尾空白后须有内容，同一账户按不区分大小写的规则保持唯一。成功时回 `201 Created`，`Location` 给出新视图的地址。受理一个还没做完的作业会回另一种状态。见[201 和 202 承诺的是不同的事](durable-job-acceptance-and-outbox.md#201%20和%20202%20承诺的是不同的事)。
 
 ## 错误正文：Problem Details
 
 只用 HTTP 状态码，客户端知道这一类请求失败了。例如 `409` 能表示视图名重复，也能表示别种状态冲突，无法据此决定该提示改名还是重读资源。返回自由文本能告诉人原因，程序解析文案却会受改写或翻译影响。本 API 保留状态码，再用 RFC 9457 的 Problem Details 统一错误结构，媒体类型为 `application/problem+json`。服务要维护稳定类型和扩展字段。已有稳定错误码、且调用双方受同一套契约约束时，可以继续用原结构。
 
 ~~~http
-HTTP/1.1 404 Not Found
+HTTP/1.1 409 Conflict
 Content-Type: application/problem+json
 
-{"type":"https://api.reports.example.test/problems/not-found","title":"Report not found","status":404,"detail":"No report is visible under this identifier."}
+{"type":"https://api.reports.example.test/problems/duplicate-name","title":"View name already exists","status":409,"detail":"Choose another name."}
 ~~~
 
 - **程序依赖 `type`。** 调用方按稳定的 `type` URI 或约定的扩展错误码分支，不解析给人看的 `title` 和 `detail`。改 `type` 等于改契约。
-- **`status` 与 HTTP 状态一致。** 正文若带 `status`，它必须等于实际的 HTTP 状态码。
+- **服务生成的 `status` 与它发出的 HTTP 状态一致。** 上例两处都是 `409`。客户端收到响应后，仍用 HTTP 状态行判定通用结果，再用 `type` 判定具体原因。
 - **扩展字段放机器需要的细节。** 例如校验失败时用 `errors` 列出字段路径和稳定错误代码。
 - **不泄漏内部信息。** 不回显秘密、异常栈或 SQL 文本。
 
 ## 多个错误同时成立时先报哪个
 
-一个请求可能同时犯好几个错：没登录、对象不可见、媒体类型不对、正文写坏了、版本标签过时。返回哪一个本身就是契约，全领域只在这里规定。原则是：不处理正文就能确定的失败先报，而且不能让后面的错误泄漏前面要隐藏的信息。
+设 `user-29` 向 `acct-17` 提交 `POST /views`，同时把 `Content-Type` 写成 `text/plain`，正文也不是完整的 JSON。API 只凭凭据和路径就知道他无权看到这个账户，所以回隐藏式 `404`。换成 `user-17`，账户检查通过，就先报 `415`。他改正媒体类型后仍送来同一正文，才报 `400`。顺序取决于每一步已经拿到了哪些输入。
 
-1. **认证（`401`）。** 没有有效凭据，先回 `401`。所以未认证的请求即使报表 ID 不是整数，也回 `401` 而不是 `422`。
-2. **对象可见性（隐藏式 `404`）。** 主体看不到所选账户或对象时回 `404`。隐藏对象即使带着过时的 `If-Match`，也回 `404`，不能用 `412` 暗示对象存在（隐藏规则见[授权章](per-request-authorization.md#隐藏式%20404%20还是%20403)）。
-3. **不支持的媒体类型（`415`）。** 已认证且对象可见时，`Content-Type` 不受支持在读取正文前就能确定，所以先于正文解析错误，也先于 `412` 和 `428`。
-4. **正文无法解析（`400`）。**
-5. **其余由端点定义。** 字段级校验（`422`）、前置条件（`412`/`428`）、状态冲突（`409`）之间的顺序，由各端点自己规定。
+1. **认证。** 无有效凭据先回 `401`，连路径里填了非法报表编号时也一样。
+2. **检查此时已知的授权范围。** 先核实路径指定的账户。有合法的对象 ID 也在路径上时，可以检查对象与动作。看不到的对象回隐藏式 `404`，例如无权访问报表 42 时，过时的 `If-Match` 也不能改变这个结果。对已可见对象缺少动作权限，见[授权章](per-request-authorization.md#隐藏式%20404%20还是%20403)的 `403` 政策。
+3. **检查媒体类型。** `Content-Type` 不受支持时回 `415`。这项检查在读取正文前即可完成。
+4. **解析并核对正文。** 语法无效回 `400`。若对象 ID 藏在正文里，例如 `/views` 的 `reportId`，要先解析、校验字段，再按该 ID 检查资源可见性。
+5. **执行端点约定。** 已通过上述检查的请求按具体操作核对约束。例如创建视图时检查名称是否重复，改报表时核对版本。字段级校验与版本条件若都依赖处理正文，先后顺序由端点明确约定。
 
 会受理异步作业的端点还有准入拒绝（`429` 速率令牌不足、`503` 等待槽已满，见[容量章](capacity-admission-and-backpressure.md#准入、背压与拒绝怎样对应到响应？)）。本 API 把它们排在上面各项和幂等裁决之后：请求必须先是一个合法、可见、而且是**新**的意图，才去竞争额度，所以同键同指纹的重放即使赶上额度耗尽，也照常返回原 job 的当前状态。令牌和等待槽同时不足时先报 `429`。
 
-RFC 9110 的条件请求优先级只约束第 1–3 步这类不需要处理正文就能确定的失败，并不要求所有字段级领域校验都排在 `If-Match` 之前。数据库层的并发不变量，仍由原子写入负责。
+RFC 9110 对条件请求规定了一条判断方法。先设想去掉 `If-Match` 等条件，如果服务能在处理正文前就确定会返回 `2xx`、`412` 以外的状态，例如 `404` 或 `415`，就按这个原本的结果回应。真正写入时，仍要由同一次原子操作裁决版本和并发更新。
 
 ## 常见失败映射到哪个状态码
 
@@ -75,26 +75,26 @@ RFC 9110 的条件请求优先级只约束第 1–3 步这类不需要处理正�
 
 人读的端点文档可以先写几个代表性报文。客户端生成和契约核验却要知道完整形状，例如 `note` 可以省略还是必须出现，创建响应是否带 `Location`。OpenAPI 把这些约定连同路径、参数、媒体类型和错误响应写成机器可读的描述。框架可从模型生成一部分结构，维护者仍要补异常处理器产生的响应，并核对描述与部署行为。单个内部脚本只需读少量稳定端点时，样例可能已足够。
 
-核对时按操作逐项看：真实路径、每个状态码、请求媒体类型、创建响应的 `Location`、Problem 的 `type`，以及可选字段是否允许缺省或 `null`（例如分页结束时为 `null` 的游标字段，要声明成必返回且允许 `null`）。schema 能表达的约束要与运行时一致：只含空格的视图名，既应被 `CreateView` 的 JSON Schema 拒绝，也应在运行时返回 `422`。媒体类型检查、认证、授权这些运行边界，schema 根本表达不了，要对照处理器单独核验。
+核对时从同一请求出发，比对描述与实际 HTTP 响应。比如请求创建 `Weekly`，除了 `201`，还要能从响应里读到文档承诺的 `Location`。描述也要区分可省略的 `note` 与必返回但允许为 `null` 的分页结束游标。字段形状和约束看 schema，实际是否按媒体类型、认证与授权拒绝请求，则要给部署的处理器发请求核对。
 
-跨实现的语义差异也会让“文档说一套、运行做一套”。视图名的 schema 用 `pattern: "\S"`（至少一个非空白字符），运行时用 Python 的 `str.strip()` 判空。两边的“空白”集合不同：
+例如契约要求视图名至少有一个非空白字符。生成的 schema 用 `pattern: '\S'`，客户端可以用 ECMAScript 正则执行这条规则。下面的 FastAPI 示例在运行时先用 Python 的 `str.strip()` 判空，再做模型校验。这两条路径对部分字符的判定相反。
 
 | 输入字符 | ECMAScript 正则 `\S` | Python `str.strip()` 后 | 结果 |
 | --- | --- | --- | --- |
 | `U+0085`（NEL） | 匹配，schema 通过 | 被去掉，变成空串，运行时拒绝 | 不一致 |
 | `U+FEFF`（BOM） | 不匹配，schema 拒绝 | 不被去掉，运行时通过 | 相反方向不一致 |
 
-普通空格和长度样例都通过，不等于 schema 与运行时对所有输入都一致。
+只测普通空格和长度边界时会漏掉这两种输入。若客户端要在请求发出前执行同一个规则，双方就要明确使用哪套空白字符定义，并用这些反例核对。
 
 ## 实例：用 FastAPI 复现契约
 
 下面的复现用与正文相同的数据：账户 `acct-17` 的报表 42（`Service health`，ETag `"report-42-v7"`），`acct-29` 的 `user-29`，以及不存在的报表 43。它演示三件事：
 
-- **检查顺序。** 自定义 `APIRoute.get_route_handler()` 在 FastAPI 解析参数和正文之前，依次做认证（`401`）、账户可见性（隐藏式 `404`）和媒体类型（`415`，比较时忽略大小写和参数）。因此未认证请求带非整数 ID 得到 `401`，跨账户请求带错误媒体类型得到 `404`，媒体类型错误的坏正文得到 `415` 而不是 `400`。
+- **检查顺序。** 最外层的 `APIRoute.get_route_handler()` 会在解析参数和正文前检查凭据、路径上的账户和媒体类型。视图正文通过校验后，`create_view` 才能拿到 `reportId`、查报表并判定是否重名。
 - **错误映射。** `RequestValidationError` 中类型为 `json_invalid` 的映射为 `400`，其余映射为 `422` 并列出字段路径；视图名的前置校验器先检查原始长度，再去首尾空白。
 - **文档核对。** 用 `TestClient` 断言状态码与正文，再断言 `app.openapi()` 为每个操作声明了对应的错误响应、`Location` 头和请求媒体类型。
 
-复现不实现真实的令牌验证（用固定的 token 表代替）、条件写或持久存储。
+示例用固定 token 表模拟认证结果，用账户成员表和账户内的报表字典模拟可见性。运行时断言和 OpenAPI 断言放在同一个 `check()` 中，方便拿同一操作的两份结果对照。
 
 > [!example]- FastAPI 契约复现（FastAPI 0.128.0、Pydantic 2.11.7、Starlette 0.47.2、httpx 0.28.1，生成 OpenAPI 3.1.0）
 >
@@ -163,8 +163,11 @@ RFC 9110 的条件请求优先级只约束第 1–3 步这类不需要处理正�
 >
 >
 > def problem(status, kind, title, detail, headers=None, **extensions):
+>     response_headers = dict(headers or {})
+>     if status in (401, 403, 404):
+>         response_headers["Cache-Control"] = "private, no-store"
 >     return JSONResponse(
->         status_code=status, media_type="application/problem+json", headers=headers,
+>         status_code=status, media_type="application/problem+json", headers=response_headers,
 >         content={"type": PROBLEM_BASE + kind, "title": title, "status": status,
 >                  "detail": detail, **extensions},
 >     )
@@ -277,6 +280,7 @@ RFC 9110 的条件请求优先级只约束第 1–3 步这类不需要处理正�
 >     assert missing.status_code == hidden.status_code == 404
 >     assert missing.json() == hidden.json()                     # 不存在与跨账户不可区分
 >     assert missing.headers["content-type"].startswith("application/problem+json")
+>     assert missing.headers["cache-control"] == hidden.headers["cache-control"] == "private, no-store"
 >
 >     anon = c.get(f"{base}/reports/not-an-integer")
 >     assert anon.status_code == 401 and anon.headers["www-authenticate"] == 'Bearer realm="reports"'
@@ -293,7 +297,8 @@ RFC 9110 的条件请求优先级只约束第 1–3 步这类不需要处理正�
 >     created = post('{"name":" Weekly ","reportId":42}', "Application/JSON; charset=UTF-8")
 >     assert created.status_code == 201 and created.json() == {"id": 1, "name": "Weekly", "reportId": 42}
 >     assert created.headers["location"] == "/v1/accounts/acct-17/views/1"
->     assert post('{"name":"weekly","reportId":42}').json()["type"] == PROBLEM_BASE + "duplicate-name"
+>     duplicate = post('{"name":"weekly","reportId":42}')
+>     assert duplicate.status_code == 409 and duplicate.json()["type"] == PROBLEM_BASE + "duplicate-name"
 >     assert post('{"name":"Other","reportId":43}').status_code == 404
 >
 >     spec = app.openapi()
@@ -323,7 +328,7 @@ RFC 9110 的条件请求优先级只约束第 1–3 步这类不需要处理正�
 
 ## 返回的链接能替客户端做什么
 
-客户端可以按文档把报表 ID 拼进固定的 URL。调用端和 API 一起发布时，这种做法直接；如果详情路径独立更改，旧客户端就得更新。REST 的 HATEOAS（Hypermedia as the Engine of Application State，超媒体作为应用状态引擎）约束让客户端从表示中发现当前可用的状态转移。这样服务端可以在不改变关系语义的前提下改变链接目标，代价是多传链接，双方还要维护关系名和操作的共同契约。
+客户端可以按文档把报表 ID 拼进固定的 URL。调用端和 API 一起发布时，这种做法直接。如果详情路径独立更改，旧客户端就得更新。Hypermedia as the Engine of Application State (超媒体作为应用状态引擎，HATEOAS) 让客户端从表示里发现可用的后续操作。下面给详情表示加一个 `links` 扩展示例。双方约定 `self` 表示详情地址、`export` 表示导出入口，服务端就可以在保持关系语义的前提下换地址。
 
 ~~~json
 {
@@ -354,7 +359,7 @@ function ReportDetailsLink({ report }: { report: Report }) {
 
 ## 兼容演进需要显式政策
 
-API 改版时，“兼容”取决于调用方怎样解析，必须写成政策：
+把上节的 `links` 发布为可选字段时，忽略未知字段的旧客户端仍能使用原来的详情字段，严格解码器却可能直接拒绝新表示。兼容政策要写明调用方可以依赖哪些变化规则。
 
 - **通常兼容**：新增可选的响应字段，对忽略未知字段的客户端无害；但严格解码器或生成的客户端代码可能拒绝它。
 - **可能破坏调用方**：删除字段，改变字段类型或含义，把可选请求字段改为必填，改变 Problem `type`，调整分页结束信号。
@@ -363,12 +368,10 @@ API 改版时，“兼容”取决于调用方怎样解析，必须写成政策�
 
 ## 下一步：两个人同时改报表 42 会怎样？
 
-本章交出的是调用方可以依赖的契约：成功与失败各有稳定的状态码和 Problem `type`；几种错误同时成立时按认证、可见性、媒体类型、正文解析的顺序报出，前面的隐藏不被后面的错误泄漏；OpenAPI 描述要与运行时逐项核对；改版遵循公开的兼容政策。
-
-映射表里还有 `412` 和 `428` 没展开。它们来自写请求：两位编辑者都读到了 v7，谁的修改该生效，后到者又该得到什么？见[两个客户端同时修改同一资源时，API 怎样防止互相覆盖？](conditional-updates-and-etags.md)
+读取详情时，调用方还会拿到 v7 的 ETag。接下来两位编辑者都从这份详情开始修改。下一章说明服务怎样在写入时使用这个标签，以及客户端收到 `412` 或 `428` 时能做什么。见[两个客户端同时修改同一资源时，API 怎样防止互相覆盖？](conditional-updates-and-etags.md)。
 
 > [!info]- 来源
-> - Problem Details 的 `type`、`title`、`status`、`detail` 与扩展字段（“错误正文”）：[IETF RFC 9457, Problem Details for HTTP APIs](https://www.rfc-editor.org/rfc/rfc9457.html)，2023-07，§3–§4；核对于 2026-11-12。
+> - Problem Details 的 `type`、`title`、`status`、`detail` 与扩展字段（“错误正文”）：[IETF RFC 9457, Problem Details for HTTP APIs](https://www.rfc-editor.org/rfc/rfc9457.html)，2023-07，§3–§4。正文 `status` 与生成方发出的 HTTP 状态一致，见 §3.1.2。
 > - `400`、`401` 质询、`403`、`404`、`409`、`415`、`422` 的语义，条件请求的评估优先级（“多个错误同时成立时先报哪个”“常见失败映射到哪个状态码”）：[IETF RFC 9110, HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html)，2022-06，§11.6.1、§13.2.1–§13.2.2、§15.5；`428` 与 `429` 及二者不得缓存：[IETF RFC 6585](https://www.rfc-editor.org/rfc/rfc6585.html)，2012-04，§3–§4；核对于 2026-11-12。
 > - 操作、参数、媒体类型、响应与 schema 的接口描述（“OpenAPI 描述与运行时是否一致”）：[OpenAPI Specification v3.2.1](https://spec.openapis.org/oas/v3.2.1.html)，2026-09-10，§4–§5；核对于 2026-11-12。复现环境生成的是 OpenAPI 3.1.0，以 `app.openapi()['openapi']` 为准。
 > - ECMAScript 与 Python 空白集合的差异：本机 Node v26.13.1 与 Python 3.11.13 实测 `U+0085`、`U+FEFF` 两个字符，核对于 2026-11-26。

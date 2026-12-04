@@ -2,7 +2,7 @@
 
 本章回答：面对一条新需求，怎样判断该加一个接口、注册表或分层，还是直接改几行分支。答案是先看这次变化会传播到哪些代码，只有当一个抽象能缩小这种传播、而且收益大于维护新边界的成本时才引入它。SOLID、DRY、YAGNI 这些原则都是预测传播的工具，本章按“变化来了先看哪里”的顺序使用它们，而不是逐条背诵。
 
-**案例。** 从[下一章](debugging-and-code-review.md)起，主线五跟随报表服务的一次修复发布，从缺陷一直走到生产。判断抽象却需要一个会反复增加类型的代码库，修一个读取缺陷的场景不合适，所以本章和两条支线改用一个合成的页面编辑器作独立案例。编辑器里有标题（`heading`）和按钮（`button`）两种节点，负责校验节点配置、在画布上预览、保存草稿和发布。页面当前公开的是 revision (修订) r16：分组 `section-1` 下依次是按钮 `button-1` 和标题 `heading-1`（这个状态怎样从 r12 编辑而来，见[页面编辑器的数据模型](page-editor-data-model.md)）。
+**案例。** 本章和两条支线先用一个合成的页面编辑器，看同一种变化反复出现时应该把代码改在哪里。页面当前公开的是 revision (修订) r16，分组 `section-1` 下依次是按钮 `button-1` 和标题 `heading-1`。一次确认的文档编辑会产生一个新修订，编辑者可以预览并保存它。访客则始终读最近一次成功发布的修订，所以编辑者和访客可能同时看到不同版本。
 
 新需求是增加图片节点（`image`），并规定**发布时**每张图片的 alt text (替代文本) 必须非空。编辑者还没填写时，`alt` 存为空字符串，草稿照样可以预览和保存。预期结果是：
 
@@ -13,7 +13,7 @@
 
 ## 一次需求会改到哪些地方？
 
-在只支持标题和按钮的版本里，节点类型散落在五个入口：工具栏和粘贴创建节点时填默认属性；保存前检查草稿结构；画布按类型渲染预览；保存时遍历文档；发布门禁检查能否公开。代码按 `switch (node.type)` 分支，新增 `image` 就要在其中至少四处各加一个分支。
+最直接的做法是在用到节点类型的地方各加一个 `switch (node.type)` 分支。如果工具栏和粘贴各自填写默认属性，草稿检查、画布渲染和发布门禁也各按类型分支，新增 `image` 就需要改这五处。保存时遍历文档的逻辑可以通用，因为存储接受任意 `type` 和 `props`。这个清单让我们能具体比较，引入抽象后哪几处入口可以复用同一套分发逻辑。
 
 判断要不要引入抽象，先回答三个问题：
 
@@ -46,17 +46,21 @@
 
 **Open/Closed Principle (开闭原则，OCP)** 的目标是：一个相对稳定的模块可以沿已知变化点扩展，而不必改动核心。它不要求代码永不修改，也不能让没预料到的需求自动适配。
 
-如果“新增一种节点类型”已经反复发生，可以把每种类型的行为登记在一个受约束的注册表里。每项登记三种行为：`validateDraft`（草稿检查）、`render`（预览）和 `validatePublish`（发布检查）。入口只按 `type` 取定义，再调用当前阶段需要的那一项：
+如果“新增一种节点类型”已经反复发生，可以把每种类型的行为登记到同一份注册表。入口按 `type` 查找当前阶段要执行的行为。`validateDraft` 和 `validatePublish` 返回错误列表，空列表表示通过。`render` 读取通过草稿检查的节点，返回画布要显示的内容。下面节选标题和图片的登记项，实际文档中的分组和按钮也各有登记。创建节点时共用的默认值在[工厂一节](design-patterns-in-practice.md#工厂：多个入口共享同一套创建规则)处理。
 
 ~~~javascript
 const nodeTypes = new Map([
   ['heading', {
-    validateDraft: n => typeof n.props.text === 'string' && Number.isInteger(n.props.level),
+    validateDraft: n =>
+      typeof n.props.text === 'string' &&
+      Number.isInteger(n.props.level) && n.props.level >= 1 && n.props.level <= 6
+        ? [] : ['标题需要字符串文本和 1–6 级层级'],
     render: n => ({ tag: `h${n.props.level}`, text: n.props.text }),
     validatePublish: () => [],
   }],
   ['image', {
-    validateDraft: n => typeof n.props.src === 'string' && typeof n.props.alt === 'string',
+    validateDraft: n => typeof n.props.src === 'string' && typeof n.props.alt === 'string'
+      ? [] : ['图片需要字符串 src 和 alt'],
     render: n => ({ tag: 'img', src: n.props.src, alt: n.props.alt }),
     validatePublish: n => (n.props.alt.trim() ? [] : [`${n.id}: alt must not be empty`]),
   }],
@@ -65,7 +69,8 @@ const nodeTypes = new Map([
 function definitionFor(node) {
   const definition = nodeTypes.get(node.type);
   if (!definition) throw new RangeError(`unsupported type: ${node.type}`);
-  if (!definition.validateDraft(node)) throw new TypeError(`invalid draft node: ${node.id}`);
+  const errors = definition.validateDraft(node);
+  if (errors.length) throw new TypeError(`invalid draft node ${node.id}: ${errors.join(', ')}`);
   return definition;
 }
 
@@ -74,7 +79,7 @@ const publishErrors = nodes =>                                           // 发�
   nodes.flatMap(node => definitionFor(node).validatePublish(node));
 ~~~
 
-对 r17 里的 `image-1`（`src: '/media/diagram.png'`、`alt: ''`），`renderNode` 返回 `{"tag":"img","src":"/media/diagram.png","alt":""}`，`publishErrors` 返回 `["image-1: alt must not be empty"]`；补上替代文本后，`publishErrors` 返回 `[]`。保存只对每个节点调用 `definitionFor`，所以只做草稿检查。
+用图片节点走一遍。r17 的 `image-1` 带有 `src: '/media/diagram.png'` 和 `alt: ''`，两个属性都是字符串，所以草稿检查通过。`renderNode` 返回 `{"tag":"img","src":"/media/diagram.png","alt":""}`，保存时的节点检查也在 `definitionFor` 返回后结束。发布还要调用 `validatePublish`，此时返回 `["image-1: alt must not be empty"]`。到 r18 补上替代文本，这个节点的发布检查才返回 `[]`。
 
 新增图片只需登记一项定义，画布、保存和发布都从同一个注册表读取，不必再各加一个 `image` 分支。登记本身仍是代码变更；OCP 的收益在于不必改动所有已有调用路径。
 
@@ -97,13 +102,13 @@ const publishErrors = nodes =>                                           // 发�
 
 按稳定的调用角色拆分：画布依赖 `NodeRenderer`，发布流程依赖 `DocumentValidator` 和 `DocumentWriter`。这不等于给每个类、每个调用点都新建专属接口；Martin 也提醒接口切得过细，数量和关系会变得难以维护。
 
-若发布流程直接从数据库取草稿，测试 r17 因空 `alt` 无法发布时，也得先连库、准备草稿。更换存储还要改发布模块。Dependency Inversion Principle (依赖倒置原则，DIP) 让发布模块定义自己需要的读取和写入契约，由存储侧实现。下例用 `loadRevision` 取草稿，用 `DocumentWriter` 写快照。发布规则照旧，多出接口和启动时的装配。只有固定存储、也无需单独测试这些规则时，直接调用更省事。
+若发布流程直接从数据库取草稿，测试 r17 因空 `alt` 无法发布时，也得先连库、准备草稿。更换存储还要改发布模块。Dependency Inversion Principle (依赖倒置原则，DIP) 让发布模块定义自己需要的读取和写入契约，由存储侧实现。下例用 `loadRevision` 取草稿，按 ID 存放的节点经 `Object.values` 送给发布检查，通过后才交给 `DocumentWriter` 写快照。代价是多了接口和启动时的装配。
 
 ~~~javascript
 // 发布模块：契约由使用方定义，只要求 write(snapshot)
 async function publish(revision, { loadRevision, writer }) {
   const document = await loadRevision(revision);
-  const errors = publishErrors(document.nodes);
+  const errors = publishErrors(Object.values(document.nodes));
   if (errors.length) return { ok: false, errors };
   await writer.write({ revision, document });
   return { ok: true, revision };
@@ -113,7 +118,7 @@ async function publish(revision, { loadRevision, writer }) {
 // publish(18, { loadRevision: drafts.load, writer: postgresSnapshotWriter });
 ~~~
 
-依赖箭头因此从数据库细节指向发布模块的契约，而不是发布逻辑直接依赖某个数据库驱动。**dependency injection (依赖注入)** 只是把 `writer` 传进来的手段，不等于依赖倒置本身。如果文档只写进一个简单的内存对象，既没有替换需求，也没有测试隔离收益，再包几层接口并不会让设计更好。
+测试可以给 `loadRevision` 一份 r17 的已保存文档，断言返回图片的发布错误且 `writer.write` 调用次数为零。换成 r18，检查通过后会把这个修订交给 `writer.write`。这两个依赖都由发布模块定义用途，数据库适配器按契约提供实现。**dependency injection (依赖注入)** 负责把实现传进来。如果文档只写进一个简单的内存对象，直接调用就能达到同样的效果。
 
 ## DRY 消除的是重复知识，不是相似代码
 
@@ -130,7 +135,7 @@ KISS (Keep It Simple) 要求方案与当前变化规模相称。YAGNI (You Aren'
 在本例里，可以这样判断：
 
 - **第一次新增类型、只有一处调用。** 直接加一个分支更简单。
-- **多种类型接连要求修改同一批入口。** 引入注册表，把创建、校验和渲染的扩展集中到一处。
+- **多种类型接连要求修改同一批入口。** 用工厂共用创建规则，用按类型登记的行为收拢检查和渲染分支。
 - **引入之后继续观察。** 每次新增是否真的只需登记一项定义？一致性问题是否只是从分支转移到了注册表和类型声明之间？扩展机制本身开始变复杂时，就重新评估这个边界。
 
 ## 组件和分层各解决什么问题？
@@ -142,7 +147,7 @@ KISS (Keep It Simple) 要求方案与当前变化规模相称。YAGNI (You Aren'
 分层按职责把交互状态、文档命令、持久化和视图分开。这个编辑器只需要少数几层：
 
 - 会话控制器持有当前选择 `selectedId` 和拖动预览 `dragPreview`。
-- 文档所有者接受命令，校验结构与业务规则，产生新修订。
+- 文档所有者接受命令，校验编辑期的文档规则，产生新修订。
 - 存储适配器保存一个指定修订。
 - 视图读取会话和文档的投影。
 

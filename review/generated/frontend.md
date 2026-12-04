@@ -11484,7 +11484,7 @@ React 不保证 Effect 总在浏览器绘制之后运行：由点击等交互引
 
 #### 用请求编号和清理标记守住结果
 
-用户可能从 recent 切到 oldest，再切回 recent。仅凭排序值，会把首屏的 recent 和第二次选择的 recent 当成同一轮确认。每个 Effect 从建立它的那轮捕获 `requestId` 和 `sort`，用这两个值标记结果。局部变量 `ignore` 由该次 setup 的回调和 cleanup 共享，记录它是否已被清理。首屏编号为 `0`，已有路由数据，直接跳过。
+用户可能从 recent 切到 oldest，再切回 recent。仅凭排序值，会把首屏的 recent 和第二次选择的 recent 当成同一轮确认。每轮 setup 捕获当轮的 `requestId` 和 `sort`，用这两个值标记结果。局部变量 `ignore` 由该次 setup 的回调和 cleanup 共享，记录这一轮是否已被清理。首屏编号为 `0`，已有路由数据，直接跳过。
 
 ~~~tsx
   useEffect(() => {
@@ -11508,40 +11508,41 @@ React 不保证 Effect 总在浏览器绘制之后运行：由点击等交互引
   }, [sort, requestId, fetchReports]);
 ~~~
 
-两道守卫各管一件事。`ignore` 让已被清理的 Effect 不再写状态；结果上附带的编号保证：即使旧回调抢在 cleanup 之前运行，它也只能写入自己的编号，不能把后来的请求标成已确认。
+`ignore` 决定回调能否写入状态，结果上的编号指明它属于哪一次选择。
 
-请求 `1`（oldest）开始后，用户很快又点“最近优先”。图对照旧回调赶在这次提交前执行、以及在旧 Effect 清理后执行的两种时序。两条分支中，请求 `2` 都由 Effect 2 的 setup 直接发出。
+请求 `1`（oldest）发出后，用户又点“最近优先”。在本例的 `createRoot` 中，点击处理器直接排入状态更新。从写入 DOM 到发出请求 `2` 的三步在同一个调用栈内执行，图中用浅蓝色框出这一段。请求 `1` 的回调可以在这段之前或之后运行。
 
 ~~~mermaid
-%%{init: {"sequence": {"mirrorActors": false, "actorMargin": 22, "width": 105}}}%%
+%%{init: {"sequence": {"mirrorActors": false, "actorMargin": 44, "width": 112, "noteMargin": 14}}}%%
 sequenceDiagram
-  participant R as React
   participant E1 as Effect 1
+  participant R as React
   participant E2 as Effect 2
-  participant S as 服务端
-  E1->>S: 请求 1（oldest）
-  alt 旧回调先于第二次提交
-    S-->>E1: 请求 1 成功
-    E1->>R: 排入编号 1 的成功结果
-    Note over R,E2: 提交 recent（编号 2）<br/>显示 May、April，等待请求 2
-    R->>E1: cleanup，ignore = true
-    R->>E2: setup
-    E2->>S: 请求 2（recent）
-  else cleanup 先执行
-    Note over R,E2: 提交 recent（编号 2）<br/>显示 May、April，等待请求 2
-    R->>E1: cleanup，ignore = true
-    R->>E2: setup
-    E2->>S: 请求 2（recent）
-    S-->>E1: 请求 1 成功
-    Note over E1,E2: ignore 已为 true<br/>保留原 lastSuccess
+  Note over E1: 请求 1（oldest）<br/>已发出
+  Note over E1,E2: 第二次点击排入 recent（编号 2）
+  alt
+    E1->>R: 旧回调执行，ignore 为 false<br/>排入编号 1 的成功结果
+    rect rgba(76, 120, 168, 0.12)
+      Note over R: 提交 recent（编号 2）<br/>May、April，等待请求 2
+      R->>E1: cleanup，ignore = true
+      R->>E2: setup，发请求 2
+    end
+  else
+    rect rgba(76, 120, 168, 0.12)
+      Note over R: 提交 recent（编号 2）<br/>May、April，等待请求 2
+      R->>E1: cleanup，ignore = true
+      R->>E2: setup，发请求 2
+    end
+    Note over E1: 旧回调执行<br/>ignore 为 true，丢弃结果
   end
 ~~~
 
-这里比较的是回调实际执行的时刻。即使 Promise 已履行，回调也可能还在排队。若旧回调赶在清理前排入数据，下一次 render 可以用这些行填列表。比的是回执上的 `1` 和当前的 `2`，两者不同，所以按 recent 展示并继续等待 `2`。若清理先发生，列表继续用原来的成功结果。
+> [!info] React 19.3.1 实测
+> 用 `useLayoutEffect` 在第二次点击写入 DOM 后履行请求 `1` 的 Promise。履行会把回调排入微任务队列。开发版和生产版都在当前调用栈里执行 `cleanup 1`、`setup 2`，随后旧回调才运行。把第二次的两个 setter 移进 `setTimeout` 后，实测旧回调可以落在 DOM 写入与 cleanup 之间。
 
-失败回调同理：cleanup 之前执行时，它只记下编号 `1` 的失败，不改 `lastSuccess`，也不能把请求 `2` 标成失败；cleanup 之后执行则被忽略。
+清理前排入的成功结果可以填充列表，行仍按当前选择排序。清理前排入的失败只更新 `lastFailure`。这两种结果都带编号 `1`，所以界面继续等待编号 `2`。
 
-cleanup 守卫的含义是“React 清理这个 Effect 后，不再采用它的结果”，不是取消网络请求，请求本身可能继续跑完。要真正停止传输，要把 `AbortSignal` 传给 `fetch` 并在 cleanup 里中止；即便如此，中止也不撤销服务端已经执行的副作用，见[取消、超时和并发上限各自停得住什么？](#28.%20%E5%8F%96%E6%B6%88%E3%80%81%E8%B6%85%E6%97%B6%E5%92%8C%E5%B9%B6%E5%8F%91%E4%B8%8A%E9%99%90%E5%90%84%E8%87%AA%E5%81%9C%E5%BE%97%E4%BD%8F%E4%BB%80%E4%B9%88%EF%BC%9F)。
+`ignore` 只约束回调，网络传输仍可继续。要停止正在传输的请求，可以把 `AbortSignal` 传给 `fetch` 并在 cleanup 中中止。服务端已经执行的操作仍然有效。[取消、超时和并发上限各自停得住什么？](#28.%20%E5%8F%96%E6%B6%88%E3%80%81%E8%B6%85%E6%97%B6%E5%92%8C%E5%B9%B6%E5%8F%91%E4%B8%8A%E9%99%90%E5%90%84%E8%87%AA%E5%81%9C%E5%BE%97%E4%BD%8F%E4%BB%80%E4%B9%88%EF%BC%9F)
 
 编号只区分同一批数据的读取轮次。换账户时，如果只增编号，`lastSuccess.reports` 仍可能显示上个账户的行。此时让组件用 `key={accountId}` 重挂，从新的首屏数据开始。查询缓存和编辑会话也会核对身份，但各自认领的是缓存格或一次提交。[异步结果按身份归属](#%E5%BC%82%E6%AD%A5%E7%BB%93%E6%9E%9C%E6%8C%89%E8%BA%AB%E4%BB%BD%E5%BD%92%E5%B1%9E)
 
@@ -11646,6 +11647,7 @@ React 要求不要在 render 中读写 ref，原因就在 render 和 commit 的�
 > - 位置、类型与 key 决定状态保留，换 key 重置状态（“key 决定状态属于谁”）：[Preserving and Resetting State](https://react.dev/learn/preserving-and-resetting-state)（含 Option 2: Resetting state with a key）、[Rendering Lists — Keeping list items in order with key](https://react.dev/learn/rendering-lists#keeping-list-items-in-order-with-key)，React 19.3 文档。
 > - `useDynamicList` 的 key 契约、操作与 `sortList`（`useDynamicList` 实例）：[useDynamicList](https://ahooks.js.org/hooks/use-dynamic-list/)、[v3.11.0 源码](https://github.com/alibaba/hooks/blob/v3.11.0/packages/hooks/src/useDynamicList/index.ts)、[v3.11.0 release](https://github.com/alibaba/hooks/releases/tag/v3.11.0)；开发 StrictMode 下的 key 漂移是 2026-11-12 以 React 19.3.1、ahooks 3.11.0、jsdom 26.1.0 的本地重放结果，不作为通用 API 语义。
 > - Effect 与事件的触发来源、依赖比较、cleanup 再 setup、Effect 相对 paint 的时序、忽略过期 fetch 结果的模式（“Effect 怎样跟随已提交的选择”）：[Synchronizing with Effects](https://react.dev/learn/synchronizing-with-effects)、[You Might Not Need an Effect](https://react.dev/learn/you-might-not-need-an-effect)、[`useEffect`](https://react.dev/reference/react/useEffect)、[`useLayoutEffect`](https://react.dev/reference/react/useLayoutEffect)，React 19.3 文档。
+> - 反选时序图中的直接点击与定时器对照于 2026-12-03 在无头 Chrome 158 中用 React、React DOM 19.3.1 实测。React 工作组也说明了离散事件的 Effect 时机。[Timing of useEffect caused by discrete inputs](https://github.com/reactwg/react-18/discussions/128)
 > - StrictMode 的开发期额外 render 与 Effect setup/cleanup（“StrictMode”）：[StrictMode](https://react.dev/reference/react/StrictMode)，React 19.3 文档；`useMount`/`useUnmount` 的用途：[useMount](https://ahooks.js.org/hooks/use-mount/)、[useUnmount](https://ahooks.js.org/hooks/use-unmount/)，核对 2026-11-06。
 > - `useLatest`、`useMemoizedFn` 在 render 期写 ref（“长期回调怎样读到最新值”）：[v3.11.0 useLatest](https://github.com/alibaba/hooks/blob/v3.11.0/packages/hooks/src/useLatest/index.ts)、[v3.11.0 useMemoizedFn](https://github.com/alibaba/hooks/blob/v3.11.0/packages/hooks/src/useMemoizedFn/index.ts)；不在 render 中读写 ref：[`useRef` caveats](https://react.dev/reference/react/useRef#caveats)；Effect Event 读最新已提交值与调用边界：[`useEffectEvent`](https://react.dev/reference/react/useEffectEvent)、[React 19.2](https://react.dev/blog/2025/10/01/react-19-2)，核对 2026-11-12。
 > - 类组件 `render`、mount/update/unmount 生命周期与 `getSnapshotBeforeUpdate`（“类组件的生命周期对照”）：[Component](https://react.dev/reference/react/Component)，React 19.3 文档。
@@ -14103,9 +14105,9 @@ React 可以先提交紧急的部分，再尝试可延后的 render。期间收�
 
 假设初始搜索词为空，列表显示 May、April。用户一次把搜索框填成 `apr`（例如粘贴），React 分两轮处理这次输入：
 
-![useDeferredValue 先在紧急轮提交输入框与陈旧提示并跳过结果列表，再在可被放弃的后台轮提交 April](../../frontend/ui-state/resources/react-deferred-value-lanes.svg)
+![useDeferredValue 先提交输入框和陈旧提示。后台计算完成时提交 April，期间若被新输入打断则放弃本轮。](../../frontend/ui-state/resources/react-deferred-value-lanes.svg)
 
-读图时看最右列如何从“两行、输入为空”变为“仍是两行、输入 apr”，最后只剩 April。第 ② 步依赖下节的 `memo`，因为这次传给列表的搜索词和数组都还一样。左下的虚线是第 ③ 步计算期间又收到输入的分支，会回到紧急更新再重算列表。图展示提交顺序，实际可能只看到最后一次绘制。
+第 ② 步的列表仍收到同一个搜索词和数组引用，才能靠下节的 `memo` 跳过 render。如果浏览器在两轮提交后才绘制，用户只会看到最终列表。
 
 > [!example]- 完整示例：输入状态与结果列表
 >

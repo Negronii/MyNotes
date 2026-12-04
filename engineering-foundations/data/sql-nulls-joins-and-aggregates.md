@@ -1,10 +1,10 @@
 # 空值、外连接和分组会怎样改变一张汇总表的结果？
 
-前几章讲写路径：条件写、约束、事务和日志保证数据存得对。从本章起转向读路径的第一件事：一条汇总查询的结果由什么决定。答案往往不在索引或性能，而在三处语义：NULL 参与比较时得到“未知”，外连接会补出并不存在的行，聚合与分组决定每个数字在数什么。本章用一张四位客户、四笔订单的小表，把每条查询的中间行都摆出来手算。
+前几章保证数据库能正确保存一条预留记录。从这章开始看读取。一张订单汇总表即使面对正确存储的行，也可能漏掉没有订单的客户，或把同一笔订单算两次。下面用四位客户、四笔订单追踪查询的中间结果，看每一步怎样改变行数和合计。
 
 ## 案例：四位客户、四笔订单
 
-本章换成一个独立的小例子，因为要逐行手算中间结果，主线三的库存案例行数太少、也没有可分组的维度。表与数据都是合成的教学输入，省略了账户列和授权过滤；语义按 PostgreSQL 18 文档说明。
+用一组独立的小数据观察一对多的连接和分组。结果要让每位客户占一行，计入已付和待付的所有订单，并能区分“没有订单”和“有订单但不知道金额”。表与数据是合成输入，省略账户列和授权过滤，SQL 按 PostgreSQL 18 的语义解释。
 
 ~~~sql
 CREATE TABLE customers (
@@ -33,11 +33,11 @@ INSERT INTO orders VALUES
     (104, 3,  500, 'paid');
 ~~~
 
-四位客户各带一个特点：Ava 有两笔订单（一笔已付、一笔待付）；Ben 的地区未知，他唯一一笔订单的金额也未知；Cy 有一笔已付订单；Dia 没有订单。目标是一张“每位客户的订单数与金额合计”汇总表。
+Ava 有两笔订单，一笔已付、一笔待付。Ben 的地区未知，他唯一一笔订单的金额也未知。Cy 有一笔已付订单。Dia 没有订单，汇总表仍要保留她。
 
 ## 一条查询按什么顺序产生结果？
 
-解释 SQL 结果时，按 logical processing order (逻辑处理顺序) 追踪：
+要找出是哪一步丢了客户或多计了金额，可以按 logical processing order (逻辑处理顺序) 追踪每一步接收什么行、产生什么行。
 
 1. `FROM` / `JOIN` 产生行；
 2. `WHERE` 逐行筛选；
@@ -46,11 +46,11 @@ INSERT INTO orders VALUES
 5. `HAVING` 逐组筛选；
 6. 计算 `SELECT` 列表，再按 `ORDER BY` 排序、按 `LIMIT` 截取。
 
-这是语义顺序，不是执行顺序。PostgreSQL 的计划器可以选择任何物理计划，只要结果与这个顺序算出的相同。本章的每个陷阱，都是某个条件或计数被放到了错误的阶段。
+计划器可以调整实际执行顺序，查询结果仍要符合这套语义。接下来先看筛行条件怎么处理未知，再跟踪外连接补上的行会被哪个阶段留下。
 
 ## NULL 参与比较时为什么既不真也不假？
 
-SQL 用 three-valued logic (三值逻辑)：比较的结果可以是 TRUE、FALSE 或 UNKNOWN。NULL 表示“值未知”，所以 `NULL = NULL` 和 `NULL <> 'North'` 都是 UNKNOWN。`WHERE` 只保留结果为 TRUE 的行，UNKNOWN 与 FALSE 一样被丢弃。
+SQL 用 three-valued logic (三值逻辑)。Ben 的 `region` 为 NULL，缺少一个确定的地区值，既无法证实他在 North，也无法证实他不在。普通比较得到 UNKNOWN，`NULL = NULL` 也一样。`WHERE` 只保留条件为 TRUE 的行。此前[约束章的 CHECK](constraints-and-indexes.md#每类约束守住什么，守不住什么？)用的是另一条规则，条件明确为 FALSE 时才拒绝写入。
 
 ~~~sql
 SELECT name FROM customers WHERE region = NULL;
@@ -89,13 +89,13 @@ WHERE region IS DISTINCT FROM 'North';
 
 `IS DISTINCT FROM` 把 NULL 当作一个可比较的状态：NULL 与 `'North'` 不同，结果为 TRUE；两个 NULL 互不“distinct”。问题若是“地区已知且不是 North”，就只用 `<>`，结果只有 Cy。
 
-**计算时，缺失的数值能不能当成 0？** Ben 那笔订单的金额为 NULL，可能是尚未计价、上游未回填，也可能是数据错误。自动当成 0 会把“未知”和“确实为零”混为一谈。只有报表定义明确规定“没有金额就按零贡献”时，才用 `COALESCE(amount_cents, 0)` 或 `COALESCE(SUM(amount_cents), 0)`；否则保留 NULL，让读者能区分两者。
+**计算时，缺失的数值能不能当成 0？** Ben 有一笔已付但金额未知的订单，Dia 则没有订单。先保留这个区别，等看清[订单数和合计分别从哪些行算出](#COUNT%20和%20SUM%20各在数什么？)，再决定报表要把哪一种情况显示为 0。
 
 ## 外连接的条件放在 ON 还是 WHERE？
 
-`LEFT JOIN` (左外连接) 先用 `ON` 判断左右两行是否相配；左表某行一个匹配也没有时，仍保留它，并把右表的列补成 NULL。
+`LEFT JOIN` (左外连接) 先用 `ON` 判断客户与订单是否匹配。某位客户没有一笔匹配的订单时，仍生成一条该客户的连接结果，订单侧的列补成 NULL。
 
-问题：“列出每位客户及其已付款订单，没有已付款订单的客户也要列出。”付款条件属于“怎样算匹配”，应放进 `ON`：
+先拿同一批数据回答一个更小的问题：“列出每位客户及其已付订单，即使没有已付订单也要列出客户。”付款条件属于“怎样算匹配”，所以放进 `ON`。
 
 ~~~sql
 SELECT c.name, o.order_id
@@ -122,7 +122,7 @@ ORDER BY c.customer_id;
 
 条件移到 `WHERE` 后，外连接实际退化成“只保留有已付订单的客户”。对内连接，两种写法结果相同；差别只出现在外连接，因为只有外连接会在 `ON` 与 `WHERE` 之间补出 NULL 行。两条查询的结果都是“连接行”，不是客户去重列表：某位客户出现几次，取决于有几笔订单符合条件。
 
-汇总表要统计 paid 和 pending 两种订单，所以分组查询连接**全部**订单。下面的中间结果有 5 行：
+现在回到本章的汇总表，已付和待付订单都参与统计。去掉付款条件后，外连接给分组提供下面 5 行输入。
 
 ~~~sql
 SELECT c.customer_id, c.name, o.order_id, o.amount_cents, o.status
@@ -161,7 +161,7 @@ FROM orders;
 
 四行订单中三笔有金额，已知金额合计 `1200 + 800 + 500 = 2500`。Ben 的 NULL 金额既不计入 `priced_orders`，也不加进总和。
 
-再在上一节的 5 行上按客户分组：
+再在上一节的 5 行上按客户分组。用 `customer_id` 区分客户，`name` 用于显示。同名客户依然有各自的组。
 
 ~~~sql
 SELECT c.name,
@@ -182,7 +182,9 @@ ORDER BY c.customer_id;
 | Cy | 1 | 1 | 1 | 500 |
 | Dia | 1 | 0 | 0 | NULL |
 
-Dia 的 `COUNT(*)` 是 1，因为补 NULL 的那一行也是一行；要数真实订单，必须数订单表的非空主键 `o.order_id`，得到 0。Ben 有一笔订单却没有金额，合计为 NULL。Ben 和 Dia 的合计都是 NULL，但原因不同：前者是金额未知，后者是没有订单。报表若要把它们显示为 0，由报表定义决定，见[先决定“未知”算不算进去](#先决定“未知”算不算进去)。
+Dia 的 `COUNT(*)` 数到了外连接补出的那一行。真实订单有非空的 `o.order_id`，所以 `COUNT(o.order_id)` 能给出 Dia 的订单数 0 和 Ben 的订单数 1。两人的合计都是 NULL，要看订单数才知道 Dia 没有订单、Ben 有订单但金额未知。
+
+若报表只想把“没有订单”显示成 0，可用 `CASE WHEN COUNT(o.order_id) = 0 THEN 0 ELSE SUM(o.amount_cents) END`，Ben 仍显示 NULL。用 `COALESCE(SUM(o.amount_cents), 0)` 则会把两人的合计都显示成 0。若一组只有部分订单已知金额，`SUM` 给出的是这些已知金额的合计。
 
 还要区分“组里没有非空值”和“根本没有组”。下表的输入都已经过 `WHERE`：
 
@@ -219,11 +221,11 @@ JOIN order_tags AS t USING (order_id);
 
 订单 101 有两个标签，它的 1,200 分出现两次；102 有一个标签，800 分出现一次。连接后的和是 `1200 × 2 + 800 = 3200`，真实总额仍是 2,000。
 
-`COUNT(DISTINCT order_id)` 在这里能数回 2 笔订单，但 `SUM(DISTINCT amount_cents)` 不是通用修复：两笔不同订单可能恰好金额相同，去重会把其中一笔吃掉。若报表同时需要订单金额和标签指标，可以先从订单表算出 Ava 的 2,000 分，再把标签指标单独汇总到每位客户至多一行，最后按客户连接两份汇总。这样保留按客户输出的粒度，多写一段聚合来换取正确的金额。只统计订单时，直接按客户聚合订单表就够了。
+`COUNT(DISTINCT order_id)` 可以按订单 ID 数回两笔。金额却不能照抄这个写法，两笔不同的订单即使金额一样，也应该各算一次。若报表同时要订单金额和标签关联数，就让订单和标签各自按客户汇总。Ava 的金额是 2,000 分，标签关联数是 3。以 `customers` 为左表，按客户 ID 分别 `LEFT JOIN` 两份汇总，Dia 也能留下，每位客户的金额合计只会出现一次。
 
 ## WHERE 筛行，HAVING 筛组
 
-`WHERE` 在分组前过滤连接产生的行；`HAVING` 在聚合之后过滤组，所以只有 `HAVING` 能引用 `SUM(...)` 这样的组值。下面只保留合计至少 500 分的客户：
+如果门槛是 2,000 分，按 `WHERE o.amount_cents >= 2000` 会先丢掉 Ava 的两笔订单，虽然它们加起来刚好达标。要按合计筛客户，应先让订单参与合计，再用 `HAVING` 筛组。下面把门槛设为 500 分，观察刚好达标的 Cy 和合计未知的两组。
 
 ~~~sql
 SELECT c.name,
@@ -251,11 +253,12 @@ Ben 和 Dia 的合计是 NULL，`NULL >= 500` 为 UNKNOWN，`HAVING` 同样只�
 
 ## 查询写对之后，它怎样在应用里执行？
 
-本章给出一张汇总查询的检查顺序：NULL 进入比较得 UNKNOWN、被 `WHERE` 和 `HAVING` 丢弃；外连接的匹配条件放 `ON`；按真实主键计数；先汇总子表再连接。查询写对之后，它要在应用里经由 ORM 会话借一条数据库连接才能执行；下一章[ORM 会话怎样借用连接，连接池为什么会耗尽？](orm-sessions-and-connection-pools.md)从这里接手，讲连接何时借出、何时归还，以及占得太久时池怎样耗尽。
+汇总查询已经能按客户给出正确的结果。在线服务还要把 SQL 发到数据库、取回行，再发送 HTTP 响应。[下一章](orm-sessions-and-connection-pools.md)换用读一张报表的请求，跟踪应用在哪一步借连接、什么时候可以归还。
 
 > [!info]- 来源
 > - 逻辑处理阶段（FROM、WHERE、GROUP BY、HAVING 的表转换）与外连接的匹配、补 NULL、`ON` 与 `WHERE` 的差别（含“对内连接无关、对外连接影响很大”）：[PostgreSQL 18, Table Expressions](https://www.postgresql.org/docs/18/queries-table-expressions.html)，§7.2.1–7.2.3；`SELECT` 列表之后再排序：[Sorting Rows](https://www.postgresql.org/docs/18/queries-order.html)，§7.5；物理计划可与逻辑顺序不同：[Planner/Optimizer](https://www.postgresql.org/docs/18/planner-optimizer.html)，§51.5；SQLite 对应语义：[SELECT](https://www.sqlite.org/lang_select.html)，§2。核对于 2026-11-12。
 > - NULL 比较得 UNKNOWN、`IS NULL`、`IS DISTINCT FROM`：[PostgreSQL 18, Comparison Functions and Operators](https://www.postgresql.org/docs/18/functions-comparison.html)，§9.2；SQLite 3.39.0 加入 `IS DISTINCT FROM`：[SQLite Release 3.39.0](https://www.sqlite.org/releaselog/3_39_0.html)。核对于 2026-11-12。
 > - `transform_null_equals` 默认关闭、只改写与字面量 NULL 的 `=` 比较：[PostgreSQL 18, Version and Platform Compatibility](https://www.postgresql.org/docs/18/runtime-config-compatible.html#GUC-TRANSFORM-NULL-EQUALS)，§19.13.2，核对于 2026-11-12。
 > - `COUNT(*)`、`COUNT(expr)`、`SUM` 只处理非空输入、无非空输入时返回 NULL、`array_agg` 收入 NULL：[PostgreSQL 18, Aggregate Functions](https://www.postgresql.org/docs/18/functions-aggregate.html)，§9.21；SQLite [Built-in Aggregate Functions](https://www.sqlite.org/lang_aggfunc.html)。核对于 2026-11-12。
+> - 只在无订单时显示 0 的 `CASE` 与直接回退 NULL 的 `COALESCE`：[PostgreSQL 18, Conditional Expressions](https://www.postgresql.org/docs/18/functions-conditional.html)，§9.18.1–9.18.2。
 > - 四客户数据、扇出标签与各结果表为本章合成输入，结果已手算并在 SQLite 3.51.0 复现。

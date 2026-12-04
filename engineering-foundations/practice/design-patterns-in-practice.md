@@ -2,7 +2,7 @@
 
 本章回答：页面编辑器里的四种常见模式（工厂、策略、观察者、单例）各解决哪个对象协作问题，什么时候它们只是多出来的间接层。读者已经有[上一章](design-for-change.md)的判断顺序：先看变化会传播到哪里，再决定抽象。模式是这些判断的常见落点，本章把它们放回同一次编辑里检查。
 
-**案例。** 沿用上一章的页面编辑器：公开版是 r16，`section-1` 下有 `button-1` 和 `heading-1`。编辑者从工具栏插入一张图片 `image-1`（`alt` 还空着），文档所有者提交 r17 后，画布与检查器都要显示 r17。插入要依次经过四步：创建节点、草稿检查、提交修订、通知视图。
+**案例。** 页面编辑器从已发布的 r16 开始继续编辑，`section-1` 下有 `button-1` 和 `heading-1`。编辑者插入一张图片 `image-1`，依次经过创建节点、草稿检查、提交修订、通知视图。这里的提交指文档所有者在编辑器里接受一次改动。成功后画布与检查器要读到同一份 r17，访客仍读已发布的 r16。
 
 ## 模式给协作起名，不替系统决定所有权
 
@@ -10,7 +10,7 @@
 
 模式也不替系统回答所有权问题：谁拥有文档，哪些规则只在发布时检查，订阅何时结束。这些仍要由设计决定。判断是否需要某个模式，先看哪种变化在反复出现。如果一次普通函数调用或一个稳定的分支已经让修改范围很清楚，再加对象、注册步骤和清理责任，只会让读代码的人多跳几次。
 
-下面三段代码各自独立，可以单独运行。
+工厂代码可以单独运行。要看图片通过检查后怎样通知两个视图，把后面的草稿策略和折叠的提交示例按顺序放在一起运行。
 
 ## 工厂：多个入口共享同一套创建规则
 
@@ -46,14 +46,14 @@ createNode('constructor', existingIds);              // 抛出 RangeError
 
 - **空 `alt` 只是编辑期默认值。** “发布时 alt 非空”属于发布门禁，不应塞进节点创建。
 - **用 `Map` 登记类型。** `Map` 只认显式登记的键；普通对象会顺着原型链把 `constructor` 这类名字当成已有属性。
-- **ID 只在当前文档、单个写入者内不重复。** `nextId` 跳过文档里已有的 ID，所以新标题得到 `heading-2`。多窗口协作或多个写入者并发时，需要由服务端分配或使用 UUID 这类全局唯一方案。
+- **ID 的范围是单个文档、单个写入者。** `nextId` 跳过文档里已有的 ID，所以新标题得到 `heading-2`。下次创建要以当前已经提交的文档为准。多窗口协作或并发写入可以由服务端分配 ID，或使用 UUID。
 - **什么时候多余。** 如果整个页面只有一处创建这种固定对象，直接写对象字面量更清楚。
 
 这个函数也不是 GoF 的 **Factory Method (工厂方法)** 或 **Abstract Factory (抽象工厂)**：前者让子类决定实例化哪个类，后者创建一族相关对象。本例没有这两类变化需求。
 
 ## 策略：同一契约下可互换的校验算法
 
-工厂产出的节点在提交前要做草稿检查。不同类型有各自的结构规则；不想每加一种类型就往一个越来越长的条件块里加分支，可以把每种类型的检查写成独立函数，按类型查找。**strategy (策略)** 模式就是让调用方通过同一个契约使用这些可互换的算法。上一章注册表里每个类型的 `validateDraft`，就是一个策略。
+工厂填好了默认字段，调用者仍可能传来类型错误的属性。把各类节点的检查写在一个长分支里，每次扩展都要改同一个函数。**strategy (策略)** 让所有者按类型找到检查函数，并始终用同一个契约读取结果。下面把[上一章注册表](design-for-change.md#变化点反复出现时，用注册表收拢分支)中的 `validateDraft` 单独拿出来，检查和工厂输出相同的 `image-1`。空列表表示节点通过了这一步检查，列出的错误则交回发起者。
 
 ~~~javascript
 const draftValidators = new Map([
@@ -91,11 +91,12 @@ console.log(validateDraftNode({ ...image, type: 'video' }));             // ['�
 - **状态所有者**持有当前文档，是唯一能提交修订的模块。它自己调用策略，不相信调用者传来的错误列表。有错误就拒绝，修订保持 r16，不通知任何视图；没有错误才创建 r17、冻结、提交。
 - **通知器**只持有订阅列表，不持有文档。提交完成后，所有者把已提交的 r17 交给它，由它分发给每个订阅者。
 
-**observer (观察者)** 模式描述的正是后一半：一个主体管理多个接收者，状态变化后通知它们。“先提交再通知”保证视图收到的总是一份已经生效、不会再变的修订。
+**observer (观察者)** 管的是提交之后的分发。下图读的是草稿校验结果的两条去路。缺少 `alt` 字段就在 r16 停下。字段存在但值为空时可以提交 r17，两个视图接到同一份只读修订。
 
 ![插入图片先经工厂和草稿策略；校验通过才提交 r17，失败时修订仍为 r16 且不通知视图](resources/design-patterns-in-practice-node-insertion.svg)
 
 > [!example]- 状态所有者与通知器的可运行实现
+> 接着运行草稿策略那段。这段代码用数组保留两个已有叶节点和新图片，省去分组与保存流程，以便只观察提交和通知。完整的树结构与草稿存储见[页面编辑器的数据模型](page-editor-data-model.md)。
 >
 > ~~~javascript
 > class DocumentNotifier {
@@ -122,23 +123,18 @@ console.log(validateDraftNode({ ...image, type: 'video' }));             // ['�
 >   });
 > }
 >
-> function draftErrors(node) {
->   if (node.type !== 'image') return [];
->   return typeof node.props.src === 'string' && typeof node.props.alt === 'string'
->     ? [] : ['图片需要字符串 src 和 alt'];
-> }
->
 > class DocumentOwner {
 >   #current;
 >   #notifying = false;
->   notifier = new DocumentNotifier();
+>   #notifier = new DocumentNotifier();
 >
 >   constructor(document) { this.#current = freezeDocument(document); }
 >   get current() { return this.#current; }
+>   subscribe(listener) { return this.#notifier.subscribe(listener); }
 >
 >   insert(node) {
 >     if (this.#notifying) return { ok: false, errors: ['通知期间不能同步提交'] };
->     const errors = draftErrors(node);                  // 所有者自己调用策略
+>     const errors = validateDraftNode(node);            // 所有者自己调用策略
 >     if (errors.length) return { ok: false, errors, revision: this.#current.revision };
 >
 >     this.#current = freezeDocument({
@@ -148,7 +144,7 @@ console.log(validateDraftNode({ ...image, type: 'video' }));             // ['�
 >     });                                                // 先提交
 >     this.#notifying = true;
 >     try {
->       this.notifier.notify(this.#current);             // 再通知
+>       this.#notifier.notify(this.#current);            // 再通知
 >     } finally {
 >       this.#notifying = false;
 >     }
@@ -164,10 +160,9 @@ console.log(validateDraftNode({ ...image, type: 'video' }));             // ['�
 >   ],
 > });
 > const received = [];
-> const stopCanvas = owner.notifier.subscribe(doc => received.push(`canvas r${doc.revision}`));
-> const stopInspector = owner.notifier.subscribe(doc => received.push(`inspector r${doc.revision}`));
+> const stopCanvas = owner.subscribe(doc => received.push(`canvas r${doc.revision}`));
+> const stopInspector = owner.subscribe(doc => received.push(`inspector r${doc.revision}`));
 >
-> const image = { id: 'image-1', type: 'image', props: { src: '/media/diagram.png', alt: '' }, children: [] };
 > console.log(owner.insert({ ...image, props: { src: image.props.src } }));
 > // { ok: false, errors: ['图片需要字符串 src 和 alt'], revision: 16 }，received 仍为空
 > console.log(owner.insert(image), received.join(', '));
@@ -175,12 +170,10 @@ console.log(validateDraftNode({ ...image, type: 'video' }));             // ['�
 > stopCanvas();     // 视图卸载时取消订阅
 > stopInspector();
 > ~~~
->
-> 为聚焦对象协作，这里把文档简化成节点数组，草稿检查也只写了图片一种类型。按 ID 索引的完整文档树见[页面编辑器的数据模型](page-editor-data-model.md)。
 
 ## 通知期间会发生什么：快照、重入、异常与退订
 
-观察者最容易出错的地方不在“注册—通知”本身，而在通知进行到一半时发生的事。下面四条规则决定了视图看到的顺序和内容。
+通知 r17 时，先回调画布，再回调检查器。如果画布在自己的回调里修改订阅、继续编辑或抛错，检查器还能看到同一份 r17 吗？图先画出正常的分发和退订路径，下面逐条检查这些中断会怎样影响结果。
 
 ![通知器把同一个不可变的 r17 送给画布和检查器；视图挂载时注册，卸载时调用取消函数](resources/design-patterns-in-practice-observer-lifecycle.svg)
 
@@ -188,9 +181,9 @@ console.log(validateDraftNode({ ...image, type: 'video' }));             // ['�
 
 **2. 文档内容靠不可变更新保护。** 复制列表只固定了接收者，不保护文档。每次提交都复制并冻结文档、节点、属性和子节点数组，画布和检查器只能读。`Object.freeze` 是浅冻结：示例的属性值只有字符串和数字，所以冻结到 `props` 为止；属性里若有嵌套对象，要逐层冻结或采用其他不可变约定。
 
-**3. 通知期间拒绝同步重入提交。** 假设画布在收到 r17 时立刻又提交了一次。没有保护时，内层提交产生的更新修订会先发给所有人，外层循环再继续把 r17 发给检查器：检查器先收到更新的修订、后收到 r17，最终停在旧修订上。所以所有者在通知期间拒绝同步提交，`finally` 保证通知结束后解除这个限制。
+**3. 通知期间拒绝同步重入提交。** 假设画布收到 r17 时立刻请求再提交一次。若允许这次嵌套提交，检查器会先收到新产生的 r18。等内层通知结束，外层通知才继续把 r17 发给检查器，界面就会退回 r17。示例用 `#notifying` 拒绝这类同步提交，并在 `finally` 里恢复接收命令。
 
-**4. 监听器抛错会中断本轮。** 某个监听器抛出的异常会传回提交的调用者，本轮排在它后面的监听器收不到通知；但修订在通知前已经提交，不会因此回滚。若要求每个视图都必须收到，可以在通知边界逐个捕获错误或安排重试。这会改变错误语义，要明确约定，不必为此另造一个事件队列。
+**4. 监听器抛错会中断本轮。** 如果画布抛错，调用者收到异常，检查器尚未收到通知，此时 `owner.current` 已经是 r17。调用者需要辨认故障出在提交之后的通知阶段，重试时才能避免再插一次。若要求视图彼此不受影响，可以逐个捕获监听器异常，并约定怎样报告或重试。
 
 **退订随视图生命周期结束。** `subscribe()` 返回取消函数，视图卸载时调用它。忘记退订的视图会继续收到通知，并让通知器一直引用它。
 
@@ -222,7 +215,7 @@ console.log(validateDraftNode({ ...image, type: 'video' }));             // ['�
 
 ## 用设计原则复核这些模式
 
-沿“插入图片”流程复核一遍责任边界：工厂只负责初始属性与 ID；草稿策略只负责节点结构；状态所有者根据策略结果决定是否提交修订；观察者只通知已提交的只读状态；发布门禁另行检查一个指定修订能否公开。r17 发布被拒，不影响它已经被保存、预览和继续编辑。
+插入 `image-1` 时，工厂交出带默认值的节点，草稿策略交出检查结果，所有者交出 r17，通知器把它分发给两个视图。接下来，编辑者可以保存 r17，但要补齐 `alt` 才能把新内容公开。
 
 模式不会自动带来开闭原则。新增一种节点类型时，开发者可能仍要改类型定义、渲染器和发布规则；只有新变化能在局部扩展、而调用契约保持稳定时，修改范围才真正缩小。上层流程依赖“提交后通知”的契约、通知器实现这个契约，是依赖倒置的一种接法。
 

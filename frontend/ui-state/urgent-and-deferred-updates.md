@@ -20,9 +20,9 @@ React 可以先提交紧急的部分，再尝试可延后的 render。期间收�
 
 假设初始搜索词为空，列表显示 May、April。用户一次把搜索框填成 `apr`（例如粘贴），React 分两轮处理这次输入：
 
-![useDeferredValue 先在紧急轮提交输入框与陈旧提示并跳过结果列表，再在可被放弃的后台轮提交 April](resources/react-deferred-value-lanes.svg)
+![useDeferredValue 先提交输入框和陈旧提示。后台计算完成时提交 April，期间若被新输入打断则放弃本轮。](resources/react-deferred-value-lanes.svg)
 
-读图时看最右列如何从“两行、输入为空”变为“仍是两行、输入 apr”，最后只剩 April。第 ② 步依赖下节的 `memo`，因为这次传给列表的搜索词和数组都还一样。左下的虚线是第 ③ 步计算期间又收到输入的分支，会回到紧急更新再重算列表。图展示提交顺序，实际可能只看到最后一次绘制。
+第 ② 步的列表仍收到同一个搜索词和数组引用，才能靠下节的 `memo` 跳过 render。如果浏览器在两轮提交后才绘制，用户只会看到最终列表。
 
 > [!example]- 完整示例：输入状态与结果列表
 >

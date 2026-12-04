@@ -21,22 +21,19 @@
 
 流式响应的资源何时释放（例如 FastAPI 的 `yield` 依赖要覆盖整个正文发送），见[异步 FastAPI 接口为什么仍会阻塞](../runtime/python-asyncio-and-fastapi.md)；背压怎样逐段传回源头，见[流怎样把“慢下来”传回源头](../runtime/stream-backpressure-and-partial-output.md)。
 
-还要记住一点：队列只保存“待唤醒”的工作，本身不增加处理能力。让用户在断线后仍能查到“服务接受了什么、进展如何、结果是什么”的，是数据库里的 job 记录，不是队列里的消息。
+任务的进度、输入和结果保存在数据库里，重连的用户可以按 job ID 查询。队列只送唤醒消息，生成能力仍取决于 worker 和下游资源。
 
 ## 201 和 202 承诺的是不同的事
 
-两个状态码都可能伴随 `status: "queued"`，但承诺不同：
+创建命名视图 `Weekly` 时，`201 Created` 的 `Location` 指向已经保存好的新视图。资源已创建和所有后续工作完成是两个时间点。即使新资源有字段 `status: "queued"`，`201` 说的也仍是这个资源已经创建。见[API 契约的视图示例](api-contracts-errors-and-evolution.md#契约约定什么)。
 
-- `201 Created` 表示**一个资源已经创建**。例如 `POST /api/reports` 新建一条名为 `Weekly overview` 的报表记录，返回 `201` 和 `Location: /api/reports/44`。记录已经存在，即使它的某个字段还写着 `queued`，也不表示成品已经生成。
-- `202 Accepted` 表示**请求已被接受处理，但处理还没完成**，RFC 9110 也明说不承诺最终一定成功。响应应给出一个让调用方继续查询的地址。
-
-导出属于后者：`POST /v1/accounts/acct-17/reports` 受理的是一项可能失败的作业，所以返回 202 和 job 的状态地址，而不是假装结果已经存在。
+本例的 `POST /v1/accounts/acct-17/reports` 受理的是一次导出请求。`202 Accepted` 表示服务接受了待处理的工作，最终可能失败。响应里的 `Location` 指向 job 的状态地址。用户稍后沿这个地址查状态，成功之后才有 CSV 下载地址可用。
 
 ## 受理之前要检查什么？
 
-进入受理事务之前，API 依次做完这些便宜的检查，任何一项不通过都直接拒绝，不留任何记录：
+API 先确认自己的输入够不够建立一条可执行的任务。`acct-17` 来自路径，报表 42 和时间范围来自正文，需要分阶段核对。任何一项不通过，就在创建 job 之前拒绝。请求错误的检查顺序见[API 契约章](api-contracts-errors-and-evolution.md#多个错误同时成立时先报哪个)。
 
-1. **认证与授权。** 确认当前主体，确认它对 `acct-17` 有 `report:export`；`report:read` 不包含导出权限。路径里的账户号和随机 job ID 都不是凭据。授权的完整骨架见[服务怎样逐次确认主体能做这个动作](per-request-authorization.md)。
+1. **认证与授权。** 认出当前主体并查他在 `acct-17` 的成员关系。解析到 `reportId` 后，再核对该主体对报表 42 的 `report:export`。授权的完整步骤见[服务怎样逐次确认主体能做这个动作](per-request-authorization.md)。
 2. **范围与上限。** 时间范围、格式、预计页数。本例每个 job 最多读 12 页；如果从参数就能判断会超过 12 页，在受理前拒绝。
 3. **参数规范化。** 把影响执行的参数整理成规范形式（例如统一期间写法、去掉无关字段），再据此计算请求指纹。指纹只用于比较“是不是同一个意图”，worker 执行所需的参数另存在 job 行里。
 
@@ -44,7 +41,7 @@
 
 ## 202 之前必须提交什么？
 
-HTTP 的 `202 Accepted` 表示请求已受理、尚未处理完。把后台函数放进 API 进程的内存队列也能很快返回 202，但进程一重启，用户可能拿着状态地址却查不到任务。本服务承诺受理结果可查询、可恢复，因此在同一个数据库事务里提交 **job 行、一条 transactional outbox (事务发件箱) 待发记录和一个等待槽**，才返回 202。
+把后台函数放进 API 进程的内存队列也能很快返回 `202`，但进程一重启，用户拿着状态地址也查不到任务。只把任务存进数据库仍有缺口，API 可能刚提交就崩溃，来不及通知 worker。因此这笔事务既要存 job，也要在 transactional outbox (事务发件箱) 留一条可恢复的唤醒记录。同时要为新工作占一个等待槽，限制已经受理、尚未领取的任务轮次。三项一起落定，API 才能回应 `202`。
 
 受理事务按顺序做四件事：
 
@@ -54,7 +51,7 @@ BEGIN
      → 唯一约束说这不是新意图：回滚，新事务读胜者（同指纹返回原 job，异指纹报冲突）
   2. 只有新意图才继续：锁定全管线共享的额度行，扣 1 枚速率令牌、占 1 个等待槽
      → 令牌或等待槽不足：回滚，在 202 之前拒绝（429 / 503）
-  3. 补齐 job：规范化参数、status = 'queued'、available_at = 数据库当前时间
+  3. 补齐 job：规范化参数、status = 'queued'、attempt = 0、available_at = 数据库当前时间
   4. 插入 outbox 意图：新的 intent_id、job_id、state = 'pending'
 COMMIT  → 只有收到提交成功，才返回 202 + Location: /v1/jobs/job-demo-731
 ~~~
@@ -79,7 +76,7 @@ Content-Type: application/json
 
 ## 数据库和消息代理之间的缺口怎样补上？
 
-若只有本服务的 worker、数据库也承受得住轮询，可以[直接从 job 表领取](job-claims-leases-and-fencing.md#变体：直接把%20SQL%20表当队列)，省去独立的通知路径。本例用 message broker (消息代理，下文 broker) 唤醒 worker。若 API 分别写数据库和发消息，两步之间的中断会留下 dual write (双写) 缺口：
+若只有本服务的 worker、数据库也承受得住轮询，可以[直接从 job 表领取](job-claims-leases-and-fencing.md#变体：直接把%20SQL%20表当队列)。本例另用 message broker (消息代理，下文 broker) 分发唤醒消息，让 worker 不必靠频繁查表发现工作。加了 broker 后，数据库提交与发布成为两次独立操作。只在 API 里依次做这两件事，就会留下 dual write (双写) 缺口。
 
 | 顺序 | 中途崩溃的后果 |
 | --- | --- |
@@ -98,7 +95,7 @@ outbox 只保证本地意图不丢。它不替远端系统去重：如果 worker
 
 ## job 状态机与 outbox 各有自己的生命周期
 
-job 有五个持久状态。下图回答“谁在什么条件下把 job 从一个状态推到另一个状态，同一事务里还改了什么”；三个终态（`succeeded`、`failed`、`cancelled`）一旦提交，不再回到 `queued` 或 `running`。
+刚受理时，`job-demo-731` 是 `queued`，还没有启动任何 attempt (执行尝试)。worker 领取后编号从 0 变为 1，任务进入 `running`。下面的图沿 job 行追踪领取、重排和三个终态。箭头上写着同一次事务完成的配套修改。比如从 `queued` 到 `running`，数据库里的等待槽就在领取时归还。
 
 ~~~mermaid
 stateDiagram-v2
@@ -130,7 +127,7 @@ stateDiagram-v2
 - job 行至少保存：job ID、账户与原请求主体、`report_id`、规范化参数、请求指纹与幂等键、创建时间、`max_attempts`、当前 attempt、租约到期时间、`available_at`、是否持有等待槽、`cancel_requested`、终态与成功时间、结果到期时间、私有结果引用、有限错误码。
 - 所有时间判断用数据库时钟。首次受理时 `available_at` 取数据库当前时间；延迟重试时保存退避到期的时刻。relay 和 worker 用同一个时间基准，不各自看本地时钟。
 
-outbox 意图有自己的生命周期。若每个 job 只复用一行意图，重排时刚把状态改回 `pending`，上一轮迟到的确认就可能把新一轮也标成已发。每一轮排队（首次受理、每次重排）和原来一样引用同一个 job，但另插一行，用新的 `intent_id` 区分确认；因此每轮都要保存一条待发记录：
+上一张图跟踪 job。下面只跟踪每一轮排队产生的唤醒意图。假如 `job-demo-731` 的第一次唤醒已经发布，relay 等回执时它被 worker 领走并重排。若重排只是把同一行改回 `pending`，上一轮迟到的回执就可能把这轮也标成已发。所以新排队轮次沿用同一个 job ID，另插一个带新 `intent_id` 的意图。成功时的 `report.ready` 是另一条意图，供通知方对外告知结果就绪。
 
 ~~~mermaid
 stateDiagram-v2
@@ -164,18 +161,18 @@ WHERE intent_id = :intent_id AND state = 'pending';
 
 | 记录 | 本例保留期 | 计时起点 | 到期之后 |
 | --- | --- | --- | --- |
-| 结果对象 | 7 天 | 成功事务提交时写入 `succeeded_at`，同时写 `result_expires_at = succeeded_at + 7 天` | job 仍是 `succeeded`，下载端点返回 `result_expired`；同一幂等键仍指向原 job，不自动重新生成 |
+| 结果对象 | 7 天 | 成功事务用数据库时钟写入 `succeeded_at`，同次写入 `result_expires_at = succeeded_at + 7 天`，提交后一同生效 | job 仍是 `succeeded`，下载端点返回 `result_expired`，同一幂等键仍指向原 job |
 | job 行与最小幂等映射 | 14 天 | 每种终态都写 `terminal_at`，从这里起算 | 不再提供重放保证；若仍要拒绝这个旧键，只能保留一条墓碑 |
 
-14 天比 7 天长，是为了覆盖更长的客户端重试窗口：结果过期之后，客户端用同一个键重放，仍然得到“这是原来那个 job，结果已过期”，而不是一个新 job。墓碑与重放窗口的一般规则见[去重要覆盖多长时间](deadlines-retries-and-unknown-outcomes.md#去重要覆盖多长时间？)。
+例如成功后第 8 天，客户端用原键重放仍能找到 `job-demo-731`。状态是 `succeeded`，下载端点会回 `result_expired`。留出这段时间是为了让调用方在文件删除后仍能辨认原操作。到 14 天的保留期结束后，按重放窗口外的约定处理。见[去重要覆盖多长时间](deadlines-retries-and-unknown-outcomes.md#去重要覆盖多长时间？)。
 
 最后一条容易漏掉：job 的 `status` 和 `attempt` 只描述执行过程。如果产品要告诉用户“这份报表是截至哪个时点的数据”，就要另存数据水位或快照语义作为结果元数据；给查询加一个时间过滤，并不能保证 12 页分页读取都来自同一个快照（见[怎样无重复、无遗漏地分页读取一个还在变化的集合](../data/keyset-pagination-and-snapshots.md)）。
 
 ## 本章产出与下一步
 
-受理事务提交之后，数据库里有：`queued` 的 `job-demo-731`、它占着的一个等待槽、一条 `pending` 的 outbox 意图。relay 会把只带 job ID 的消息发出去，可能不止一次。下一个问题是：消息到达多个 worker 时，怎样保证只有一个 worker 推进这个 job，并且一个停顿后又醒来的旧 worker 不会覆盖新结果？见[怎样保证一个任务同一时刻只由一个 worker 推进](job-claims-leases-and-fencing.md)。
+受理提交后，`job-demo-731` 带着一个等待槽和一条待发唤醒意图。relay 可以把只带 job ID 的消息发给 broker。多个 worker 收到它时，由谁把 `queued` 推成 `running`，见[怎样保证一个任务同一时刻只由一个 worker 推进？](job-claims-leases-and-fencing.md)。
 
-如果这次 job 成功后还要用 HTTP 回调通知另一个服务，接收方怎样验证并受理这条回调，是支线[收到一条 webhook 回调时，怎样确认它真实、未被重放，并可靠地受理](webhook-delivery-and-verification.md)。
+目录里的下一篇先看下游服务收到 `report.ready` 通知的一次交接。它从 job 成功之后开始，处理的是 HTTP 回调的受理。见[webhook 支线](webhook-delivery-and-verification.md)。
 
 > [!info]- 来源
 > - `202 Accepted` 表示已接受处理但未完成、不承诺最终成功；`201 Created` 表示资源已创建并可用 `Location` 指向它：[IETF RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html)，§15.3.3、§15.3.2，2022-06，核对于 2026-11-12。“job、outbox 与等待槽同事务提交后才回 202”是本例比 HTTP 通用语义更强的应用合同。
