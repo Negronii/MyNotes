@@ -302,8 +302,8 @@ export function ReportFocusControl() {
 二选一用三元表达式，条件为真才渲染用逻辑与 `&&`，能提前返回时用 `if`。`&&` 有一个常见陷阱：
 
 ~~~tsx
-{rows.length && <ReportList reports={rows} />}      // rows 为空时渲染出 "0"
-{rows.length > 0 && <ReportList reports={rows} />}  // rows 为空时得到 false，什么也不渲染
+{/* rows 为空时渲染出 "0" */}{rows.length && <ReportList reports={rows} />}
+{/* rows 为空时这个表达式得到 false */}{rows.length > 0 && <ReportList reports={rows} />}
 ~~~
 
 `rows.length` 为 `0` 时，`0 && …` 的结果是数字 `0`，而 React 会把数字当文本渲染；`false`、`null`、`undefined` 才什么都不渲染。左侧写成明确的布尔表达式即可。

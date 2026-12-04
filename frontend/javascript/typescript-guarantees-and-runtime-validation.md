@@ -268,8 +268,8 @@ function parseReportDataWithZod(text: string): ParseResult<ReportDataFromSchema>
 `safeParse` 的成功分支实际检查过输入，拿到的是 `parsed.data`。`z.infer<typeof ReportDataSchema>` 供编译器描述这份结果。若把这个类型直接断言给 `JSON.parse` 的值，两种写法都会跳过真正的检查。
 
 ```typescript
-const a = JSON.parse(text) as ReportData;
-const b = JSON.parse(text) as z.infer<typeof ReportDataSchema>;
+const a = JSON.parse(reportText) as ReportData;
+const b = JSON.parse(reportText) as z.infer<typeof ReportDataSchema>;
 ```
 
 只有走过 `safeParse`（或手写检查）的成功分支，值才真正符合类型。

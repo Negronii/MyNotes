@@ -111,15 +111,15 @@ WITH cancelled AS (
   SET waiting_count = waiting_count - 1
   WHERE pipeline = 'report-export' AND EXISTS (SELECT 1 FROM cancelled)
 )
-SELECT count(*) FROM cancelled;
+SELECT count(*) AS cancelled_count FROM cancelled;
 
--- 2. 上一条零行时：job 可能已被领取，只能登记取消请求
+-- 2. cancelled_count = 0 时才执行，尝试给已领取的 job 登记取消请求
 UPDATE report_jobs
 SET cancel_requested = true
 WHERE job_id = :job_id AND status = 'running';
 ~~~
 
-两条都零行，说明 job 已经是终态（或在两条语句之间又被重排回 `queued`）：重读一次，已终态就原样返回当前状态，不改写；若又回到 `queued`，再走第 1 条。
+第一条语句始终返回一行，`cancelled_count` 为 `1` 表示已取消并归还等待槽，为 `0` 时才执行第二条。第二条更新零行时，重读 job。已到终态就返回当前状态，若已重排回 `queued` 就再走第 1 条。
 
 **运行中的取消由谁落终态？** 持有当前 attempt 的 worker 在每个有限的工作步骤之间、以及成功提交之前检查取消标志。看到 `cancel_requested = true`，就以 job ID、`status = 'running'`、自己的 attempt 和取消标志为条件提交 `cancelled` 及清理或保留决定。它不归还等待槽（领取时已经还过），只在停止执行后释放自己的物理执行槽。
 

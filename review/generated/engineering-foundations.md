@@ -3172,7 +3172,10 @@ Node.js v26.13.0 自带 libuv 1.52.1，其线程池由同一进程内的所有�
 > 用约 20 ms 的忙循环代替一次压缩，最多做 20 段。主线程收到“已开始”通知后启动 50 ms 计时器，到点发出 `stop` 并设置共享标志。三种模式比较的是在同步循环做完前有没有机会观察到它。
 >
 > ~~~javascript
-> // 保存为 worker-stop.cjs；node worker-stop.cjs none|yield|atomics
+> // 保存为 worker-stop.cjs，分别运行下面三条命令。
+> // node worker-stop.cjs none
+> // node worker-stop.cjs yield
+> // node worker-stop.cjs atomics
 > const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 > const { setImmediate: yieldToLoop } = require('node:timers/promises');
 >
@@ -3731,7 +3734,7 @@ True False
 > [!info]- 运行这些脚本时，类型提示和虚拟环境的作用
 > type hint (类型提示) 帮助读者、IDE 和静态类型检查器理解预期的数据形状；Python 运行时默认不会因为实际对象不符合注解就拒绝它。上例真正拦下坏数据的是表头检查、状态判断和 `int()` 转换。
 >
-> 不同项目若往同一个 Python 环境装依赖，在一个项目中升级 HTTP 客户端，可能让另一个项目的旧代码不能运行。virtual environment (虚拟环境) 为每个项目保留自己的第三方包，仍由创建它时选定的 Python 版本运行。代价是每个环境单独安装依赖；只用标准库的独立脚本可以直接用已有解释器。下面是 POSIX 路径的示例。
+> 不同项目若往同一个 Python 环境装依赖，在一个项目中升级 HTTP 客户端，可能让另一个项目的旧代码不能运行。virtual environment (虚拟环境) 为每个项目保留自己的第三方包，仍由创建它时选定的 Python 版本运行。代价是每个环境单独安装依赖；只用标准库的独立脚本可以直接用已有解释器。要试下面这组 POSIX 命令，先把上面的 CSV 脚本保存为 `app.py`，再在该文件所在目录运行。
 >
 > ~~~sh
 > python3.11 -m venv .venv
@@ -4165,7 +4168,9 @@ writeMore();
 为单独观察缓冲填充，演示先去掉数据库和 gzip。源头生成 200 行，接收端每行模拟处理 1 ms。`maxGap` 记录生成器已产出的行数减去已经进入 Writable 写回调的行数，也就是有多少行已经产出、还没开始处理。
 
 ~~~javascript
-// 保存为 pull-on-demand.cjs；node pull-on-demand.cjs [default]
+// 保存为 pull-on-demand.cjs，分别运行下面两条命令。
+// node pull-on-demand.cjs
+// node pull-on-demand.cjs default
 const { Readable, Writable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 
@@ -4242,7 +4247,9 @@ stateDiagram-v2
 > 这个脚本重放 `acct-17` 的报表 42 从读页到本地文件就位的过程，以及查询挂起时的取消清理。合成游标返回 250 行（100、100、50），前面的背压实验另用小阈值观察 `false` / `drain`。产物和本次 attempt 的临时目录都建在同一个临时导出根目录下。持久 job 的条件提交由上文的数据库流程接手。
 >
 > ~~~javascript
-> // 保存为 export-job.cjs；node export-job.cjs [--abort-replay]
+> // 保存为 export-job.cjs，分别运行下面两条命令。
+> // node export-job.cjs
+> // node export-job.cjs --abort-replay
 > const { createWriteStream } = require('node:fs');
 > const { mkdtemp, mkdir, rename, rm } = require('node:fs/promises');
 > const { Readable } = require('node:stream');
@@ -4400,7 +4407,9 @@ stateDiagram-v2
 
 > [!example]- 可运行的关停回放
 > ~~~javascript
-> // 保存为 shutdown-demo.cjs；node shutdown-demo.cjs [--slow]
+> // 保存为 shutdown-demo.cjs，分别运行下面两条命令。
+> // node shutdown-demo.cjs
+> // node shutdown-demo.cjs --slow
 > const http = require('node:http');
 > const { Readable } = require('node:stream');
 > const { pipeline } = require('node:stream/promises');
@@ -10354,15 +10363,15 @@ WITH cancelled AS (
   SET waiting_count = waiting_count - 1
   WHERE pipeline = 'report-export' AND EXISTS (SELECT 1 FROM cancelled)
 )
-SELECT count(*) FROM cancelled;
+SELECT count(*) AS cancelled_count FROM cancelled;
 
--- 2. 上一条零行时：job 可能已被领取，只能登记取消请求
+-- 2. cancelled_count = 0 时才执行，尝试给已领取的 job 登记取消请求
 UPDATE report_jobs
 SET cancel_requested = true
 WHERE job_id = :job_id AND status = 'running';
 ~~~
 
-两条都零行，说明 job 已经是终态（或在两条语句之间又被重排回 `queued`）：重读一次，已终态就原样返回当前状态，不改写；若又回到 `queued`，再走第 1 条。
+第一条语句始终返回一行，`cancelled_count` 为 `1` 表示已取消并归还等待槽，为 `0` 时才执行第二条。第二条更新零行时，重读 job。已到终态就返回当前状态，若已重排回 `queued` 就再走第 1 条。
 
 **运行中的取消由谁落终态？** 持有当前 attempt 的 worker 在每个有限的工作步骤之间、以及成功提交之前检查取消标志。看到 `cancel_requested = true`，就以 job ID、`status = 'running'`、自己的 attempt 和取消标志为条件提交 `cancelled` 及清理或保留决定。它不归还等待槽（领取时已经还过），只在停止执行后释放自己的物理执行槽。
 
@@ -11101,7 +11110,7 @@ console.log(validateDraftNode({ ...image, type: 'video' }));             // ['�
 > console.log(owner.insert({ ...image, props: { src: image.props.src } }));
 > // { ok: false, errors: ['图片需要字符串 src 和 alt'], revision: 16 }，received 仍为空
 > console.log(owner.insert(image), received.join(', '));
-> // { ok: true, revision: 17 } 'canvas r17, inspector r17'
+> // { ok: true, revision: 17 } canvas r17, inspector r17
 > stopCanvas();     // 视图卸载时取消订阅
 > stopInspector();
 > ~~~

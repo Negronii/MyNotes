@@ -166,7 +166,7 @@ console.log(validateDraftNode({ ...image, type: 'video' }));             // ['�
 > console.log(owner.insert({ ...image, props: { src: image.props.src } }));
 > // { ok: false, errors: ['图片需要字符串 src 和 alt'], revision: 16 }，received 仍为空
 > console.log(owner.insert(image), received.join(', '));
-> // { ok: true, revision: 17 } 'canvas r17, inspector r17'
+> // { ok: true, revision: 17 } canvas r17, inspector r17
 > stopCanvas();     // 视图卸载时取消订阅
 > stopInspector();
 > ~~~

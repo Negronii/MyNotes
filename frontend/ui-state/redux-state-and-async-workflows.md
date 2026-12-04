@@ -28,10 +28,10 @@ store 默认只在本次运行期间保存勾选；本例没有把勾选写进 U
 
 勾选框通过 `dispatch` 把这次操作交给 store。action (动作) 是描述操作的普通对象，`payload` (载荷) 携带变动的行 ID。reducer (归约函数) 用旧状态和这份 action 同步算出新状态，store 保存结果并通知订阅者。
 
-从 `selectedIds=[]` 开始，勾选 May 时派发这条 action。
+从 `selectedIds=[]` 开始，勾选 May 时用下文创建的 `store` 派发这条 action。
 
 ~~~js
-{ type: "rowSelection/rowToggled", payload: "r-104" }
+store.dispatch({ type: "rowSelection/rowToggled", payload: "r-104" });
 ~~~
 
 reducer 算出 `selectedIds=["r-104"]`，同时把预览清空。store 通知组件后，selector (选择器) 从新状态取各自需要的值：May 行读到 `true`，工具栏读到新数组。表格若换序，两处仍按同一个业务 ID 识别 May。

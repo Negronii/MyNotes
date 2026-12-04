@@ -67,7 +67,10 @@ Node.js v26.13.0 自带 libuv 1.52.1，其线程池由同一进程内的所有�
 > 用约 20 ms 的忙循环代替一次压缩，最多做 20 段。主线程收到“已开始”通知后启动 50 ms 计时器，到点发出 `stop` 并设置共享标志。三种模式比较的是在同步循环做完前有没有机会观察到它。
 >
 > ~~~javascript
-> // 保存为 worker-stop.cjs；node worker-stop.cjs none|yield|atomics
+> // 保存为 worker-stop.cjs，分别运行下面三条命令。
+> // node worker-stop.cjs none
+> // node worker-stop.cjs yield
+> // node worker-stop.cjs atomics
 > const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 > const { setImmediate: yieldToLoop } = require('node:timers/promises');
 >

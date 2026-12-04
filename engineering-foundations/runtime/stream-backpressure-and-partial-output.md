@@ -85,7 +85,9 @@ writeMore();
 为单独观察缓冲填充，演示先去掉数据库和 gzip。源头生成 200 行，接收端每行模拟处理 1 ms。`maxGap` 记录生成器已产出的行数减去已经进入 Writable 写回调的行数，也就是有多少行已经产出、还没开始处理。
 
 ~~~javascript
-// 保存为 pull-on-demand.cjs；node pull-on-demand.cjs [default]
+// 保存为 pull-on-demand.cjs，分别运行下面两条命令。
+// node pull-on-demand.cjs
+// node pull-on-demand.cjs default
 const { Readable, Writable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 
@@ -162,7 +164,9 @@ stateDiagram-v2
 > 这个脚本重放 `acct-17` 的报表 42 从读页到本地文件就位的过程，以及查询挂起时的取消清理。合成游标返回 250 行（100、100、50），前面的背压实验另用小阈值观察 `false` / `drain`。产物和本次 attempt 的临时目录都建在同一个临时导出根目录下。持久 job 的条件提交由上文的数据库流程接手。
 >
 > ~~~javascript
-> // 保存为 export-job.cjs；node export-job.cjs [--abort-replay]
+> // 保存为 export-job.cjs，分别运行下面两条命令。
+> // node export-job.cjs
+> // node export-job.cjs --abort-replay
 > const { createWriteStream } = require('node:fs');
 > const { mkdtemp, mkdir, rename, rm } = require('node:fs/promises');
 > const { Readable } = require('node:stream');

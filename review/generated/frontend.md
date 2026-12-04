@@ -3311,7 +3311,7 @@ html { font-size: 16px; }
 .summary p { margin: 0; line-height: 20px; }
 ~~~
 
-徽标是 `48 × 48px`，加上右 margin 共占 `56px`，所以文字旁的行框宽 `360 − 48 − 8 = 304px`。段落的块盒本身仍是 `360px` 宽，只是行框被浮动挤窄。文字在 Chromium 中实测约 `162px` 宽，一行就放得下，于是普通块卡片的自动高度只有这一行的 `20px`，徽标在卡片背景下方露出 `48 − 20 = 28px`。
+徽标是 `48 × 48px`，加上右 margin 共占 `56px`，所以文字旁的行框宽 `360 − 48 − 8 = 304px`。段落的块盒本身仍是 `360px` 宽，只是行框被浮动挤窄。文字宽度随字体变化，在 macOS 上用 Chromium 158.0.8127.108 的默认字体实测约 `132px`，一行就放得下。普通块卡片的自动高度是这一行的 `20px`，徽标在卡片背景下方露出 `48 − 20 = 28px`。
 
 要把徽标也留在卡片的背景里，可以给卡片加 `display: flow-root`，为里面建立一个 block formatting context (BFC，块格式化上下文)。它是一组一起计算浮动和块布局的盒子，卡片是这组布局的根，自己仍参加外层布局。BFC 根高为 `auto` 时会计入同组浮动的底部外边距边缘。图中行框仍绕排，变的是卡片背景的下边缘，从第 `20px` 延伸到 `48px`。固定高度或最大高度仍会约束它。新边界也会影响下一节的外部浮动和后面的父子 margin 折叠。
 
@@ -10924,8 +10924,8 @@ function parseReportDataWithZod(text: string): ParseResult<ReportDataFromSchema>
 `safeParse` 的成功分支实际检查过输入，拿到的是 `parsed.data`。`z.infer<typeof ReportDataSchema>` 供编译器描述这份结果。若把这个类型直接断言给 `JSON.parse` 的值，两种写法都会跳过真正的检查。
 
 ```typescript
-const a = JSON.parse(text) as ReportData;
-const b = JSON.parse(text) as z.infer<typeof ReportDataSchema>;
+const a = JSON.parse(reportText) as ReportData;
+const b = JSON.parse(reportText) as z.infer<typeof ReportDataSchema>;
 ```
 
 只有走过 `safeParse`（或手写检查）的成功分支，值才真正符合类型。
@@ -12123,8 +12123,8 @@ export function ReportFocusControl() {
 二选一用三元表达式，条件为真才渲染用逻辑与 `&&`，能提前返回时用 `if`。`&&` 有一个常见陷阱：
 
 ~~~tsx
-{rows.length && <ReportList reports={rows} />}      // rows 为空时渲染出 "0"
-{rows.length > 0 && <ReportList reports={rows} />}  // rows 为空时得到 false，什么也不渲染
+{/* rows 为空时渲染出 "0" */}{rows.length && <ReportList reports={rows} />}
+{/* rows 为空时这个表达式得到 false */}{rows.length > 0 && <ReportList reports={rows} />}
 ~~~
 
 `rows.length` 为 `0` 时，`0 && …` 的结果是数字 `0`，而 React 会把数字当文本渲染；`false`、`null`、`undefined` 才什么都不渲染。左侧写成明确的布尔表达式即可。
@@ -13334,10 +13334,10 @@ store 默认只在本次运行期间保存勾选；本例没有把勾选写进 U
 
 勾选框通过 `dispatch` 把这次操作交给 store。action (动作) 是描述操作的普通对象，`payload` (载荷) 携带变动的行 ID。reducer (归约函数) 用旧状态和这份 action 同步算出新状态，store 保存结果并通知订阅者。
 
-从 `selectedIds=[]` 开始，勾选 May 时派发这条 action。
+从 `selectedIds=[]` 开始，勾选 May 时用下文创建的 `store` 派发这条 action。
 
 ~~~js
-{ type: "rowSelection/rowToggled", payload: "r-104" }
+store.dispatch({ type: "rowSelection/rowToggled", payload: "r-104" });
 ~~~
 
 reducer 算出 `selectedIds=["r-104"]`，同时把预览清空。store 通知组件后，selector (选择器) 从新状态取各自需要的值：May 行读到 `true`，工具栏读到新数组。表格若换序，两处仍按同一个业务 ID 识别 May。

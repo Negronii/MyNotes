@@ -37,7 +37,9 @@
 
 > [!example]- 可运行的关停回放
 > ~~~javascript
-> // 保存为 shutdown-demo.cjs；node shutdown-demo.cjs [--slow]
+> // 保存为 shutdown-demo.cjs，分别运行下面两条命令。
+> // node shutdown-demo.cjs
+> // node shutdown-demo.cjs --slow
 > const http = require('node:http');
 > const { Readable } = require('node:stream');
 > const { pipeline } = require('node:stream/promises');
