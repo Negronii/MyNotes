@@ -1,6 +1,6 @@
 # 研究里的自动改进方法，哪些证据能借到工程里？
 
-[选择改动对象](choosing-what-to-change.md)已经用 build 73 走过一轮：从失败找到改动，之后用真实输出的判分决定去留。如果每次试跑都贵，能否先用预测筛一轮？如果系统还会把成功经验留给下一次任务，又怎样知道新题从中获益？先区分证据是怎样来的，再看研究分别怎样产生候选、更新 agent harness (智能体运行框架) 或权重，以及怎样验证更新带来的收益。
+[选择改动对象](choosing-what-to-change.md)已经用 build 73 走过一轮：从失败找到改动，之后用真实输出的判分决定去留。如果每次试跑都贵，能否先用预测筛一轮？如果系统还会把成功经验留给下一次任务，又怎样知道新题从中获益？先区分证据是怎样来的，再看研究怎样产生候选、更新训练数据、agent harness (智能体运行框架) 或权重，以及怎样验证更新带来的收益。
 
 ## 骨架：按证据来源分级
 
@@ -90,7 +90,56 @@ CodeContests 的对照固定生成模型、候选数和测试流程，最多给 
 
 **证据边界。** 在训练进度相同的第六个窗口，新池方案的 Macro11（11 个基准准确率的等权平均）为 60.40%，继续旧池为 58.35%，差 2.05 个百分点；但每个策略臂只训练一次，且混在一起的有换题、刷新时机、池规模从 500 变 400，作者还指出完成/截断的变化参与了得分差异。没有固定三窗换题的随机刷新对照，不能断言自适应时机更好。这个信号负责训练时机，不是发布门禁；阈值依赖论文的奖励与训练设置，不能照搬。
 
-对固定权重、更新 harness 的系统，可以用 [EvoLink-Bench 的任务流对照](#实例：EvoLink-Bench%20v1%20怎样测跨任务更新？)检查更新对后续任务的影响。
+## 数据与环境怎样随训练演进？
+
+开发集里有一次误诊。连接后来恢复了，助手却在第一处连接报错就停止查证，把构建失败归为服务未就绪。手头的练习都像 build 73，重试耗尽后跳过集成测试。若一题试四次都能正确归类、拿到满分，这组采样就没有奖励差。有合适的备用题时，可以直接换池。若只改旧日志的措辞，还是练不到连接恢复后继续查证、定位实际失败的步骤。
+
+### 把要练的行为做成可执行的题
+
+沿用 [build 73 的诊断契约](task-contracts-and-quality-dimensions.md#把要求写成逐项可检查的契约)，另造一道 build 74 的训练题。增加可读的后续日志，再用相应判据给完整诊断打分。用 $(e,x,v)$ 表示一道可执行的训练实例。
+
+| 产物 | 在这道练习里负责什么 |
+|---|---|
+| 环境 $e$ | 提供只读的分页查询。首页记录第 20 行连接被拒，并标有下一页。读取下一页才看到第 21 行服务就绪、第 22 行集成测试开始，以及第 23 行 `test_order_total assertion failed: expected=1200 cents, actual=1000 cents`。 |
+| 任务 $x$ | 给出 build 74 和日志首页。要求交付一个主类别、支持它的日志引文和相称的下一步。证据不足时可以查后续页。 |
+| verifier (程序检查器) $v$ | 对照读取记录和答案，核对主类别为业务断言失败、引文确实来自本次读到的第 23 行、下一步建议核对 `test_order_total` 的断言或输入。三项都通过才给 1 分，否则给 0 分。 |
+
+在这个合成例里，旧题的四次满分 `[1,1,1,1]` 对应四个零优势。假设 build 74 的第 1、3 次试跑查完日志并按契约作答，第 2、4 次见到连接错误就停。新题得到 `[1,0,1,0]`，奖励均值和总体标准差均为 `0.5`。按[组内优势的同一算法](reward-based-reasoning-training.md#四条回答怎样变成组内优势？)，略去防除零的小常数后得到 `[+1,−1,+1,−1]`，继续查证和提前结束的轨迹有了方向相反的更新信号。
+
+若现成环境已能走到连接恢复后的分支，且检查器能区分查证和猜中，只需调整任务的初态、难度或采样比例。目标分支缺失时才补环境。若模型能做出两种行为却得同样的分，先用[检查器的反例测试](reward-based-reasoning-training.md#检查器判了什么，没判什么？)找出判分漏掉的条件。
+
+### 先复核题目，再用训练结果决定下一轮
+
+人工补一两道题时，可以直接试跑并修好判据。若每次续训后都要找出新的典型失误并补一批题，就把造题复核和模型更新接成循环。每轮要多付出试跑、复核和开发集评估的成本。
+
+- **内循环造题。** 从开发题的失败轨迹定训练目标，例如遇到首条连接错误后继续检查服务和测试。当轮据此实现 $(e,x,v)$，由当前待训模型试跑，再由独立于构建者的审阅者核查动作效果、评分和难度。build 74 的下一页缺了断言就修实现。若任务没让模型知道可以补查，先修题目规格。通过复核的实例冻结后送训。
+- **外循环续训。** 从当前 checkpoint (检查点) 出发，用接纳的实例按同一训练配方更新权重，再用开发题测目标行为。靠环境版本和任务 ID 对上本轮的训练目标、实际采到的轨迹和奖励、后续开发题表现。若训练已出现奖励差，新 checkpoint 在开发题上仍会见到连接报错就停，就查高分轨迹是否真做了补查。判分可信后，再决定要不要换更有代表性的练习或调整采样比例。
+
+~~~mermaid
+%%{init: {"theme": "neutral", "themeVariables": {"fontSize": "18px"}, "themeCSS": ".edgeLabel .background { opacity: 1 !important; }", "htmlLabels": false, "flowchart": {"nodeSpacing": 24, "rankSpacing": 28, "padding": 10, "wrappingWidth": 280}}}%%
+flowchart TD
+    accTitle: CI 诊断训练的造题与续训循环
+    accDescr: 从连接被拒后过早停止的开发轨迹提出训练目标。build 74 复核合格后送训。训练与开发反馈用于下一轮，冻结的候选单独进入最终验收。
+    trace["开发轨迹<br/>见连接被拒就停止"] --> plan["目标：查到实际失败的步骤"]
+    plan --> build["构造 build 74<br/>环境、任务与检查器"]
+    build --> review["当前模型试跑<br/>另一位审阅者复核"]
+    review -->|修实现| build
+    review -->|调规格或难度| plan
+    review -->|接纳并冻结实例| train["续训得到新 checkpoint"]
+    train --> feedback["检查奖励差<br/>复测开发题的查证行为"]
+    feedback -->|指导下轮| plan
+    train -.->|选定并冻结候选| holdout["最终留出题验收"]
+~~~
+
+图中的反馈来自实际训练和开发题。选定并冻结的 checkpoint 沿虚线进入[最终留出验收](holdout-acceptance-and-paired-statistics.md#训练信号不是泛化证据)，留出题的得分没有回到造题循环。
+
+### 实例：EnvOpt（arXiv v1，2026-11-30）
+
+基线 Codex-Vanilla 把训练和开发反馈交给 Codex，由它自由决定怎么造题。论文中的音频投递练习每次采样都得满分，Codex 下一批还用同样的难度和目录大小，训练采样仍全部满分。EnvOpt 在同一条训练循环里加入可追溯的行为记录、试跑后的独立复核，以及关联训练目标、实际用题和开发题结果的版本记录。Codex 搭配 GPT-6 Astra 负责规划，构建环境和复核交给不同的 GPT-5.5 智能体，每个候选环境最多评审三轮。训练服务固定用 [Group Relative Policy Optimization (GRPO，组相对策略优化)](reward-based-reasoning-training.md#四条回答怎样变成组内优势？) 更新 Qwen，每题采样八条轨迹，权重和优化器状态跨轮延续。每套基准各做 10 轮，每轮目标是生成 96 道训练题。
+
+先把每个基准各轮的训练任务合计，计算同题尝试出现奖励差的任务占比，再对三个基准等权平均。自由造题得到 21.4%，EnvOpt 得到 58.5%。要知道这些权重在新题上表现怎样，再看最终留出集。以 Qwen3-4B-Instruct-2507 为例，在 τ²-Bench、BFCL-v4 多轮和 AppWorld 上的等权平均通过率，自由造题为 20.34%，一次生成并冻结 1,000 道训练题为 22.10%，逐轮构建与修订的 EnvOpt 为 38.30%。每种配方都用自己的同一个最终 checkpoint 在同一留出集评估三次。要估计换训练种子后的波动，需独立重训。
+
+Qwen3-30B-A3B-Instruct 在 AppWorld 上用固定环境得 34.52%，EnvOpt 得 31.35%。固定题池已经有学习信号、相关开发题也还在改善时，可以先保留它。固定环境与 EnvOpt 的名义任务量接近。要量出反馈驱动修订本身的收益，还需让两组共用同样的构建和审查流程，计入造题、试跑、训练和评估的总开销。论文测的是有可执行环境和自动检查器的工具任务。
 
 ## 改进整个 harness
 
@@ -113,6 +162,8 @@ CodeContests 的对照固定生成模型、候选数和测试流程，最多给 
 
 > [!info] 实例：子 Agent 是否并回主循环（Anthropic，2026-10-22）
 > 如果诊断者每一步都要对照原日志，而子 Agent 的摘要经常漏掉时间戳，可以试着把查日志并回主循环。保留子 Agent 还是合并，要在同一批任务上比较完成质量、时延与上下文开销。见[什么时候拆出子智能体](../actions/multi-stage-orchestration.md#什么时候拆出子智能体)。
+
+若只想知道同一模型在当次任务里需要多少过程引导，可以像 Freehand 一样用固定的候选配置逐题比较，见[换成更强的模型后，哪些运行预设可以撤掉？](../actions/coding-agent-harness.md#换成更强的模型后，哪些运行预设可以撤掉？)。
 
 ### 实例：EvoLink-Bench v1 怎样测跨任务更新？
 
@@ -187,6 +238,7 @@ L2 测学到的办法能否用在新任务上。助手先做几道需要同一�
 | world model 预测 | E1 | 安排实测顺序；不进入发布结论 |
 | SkillsBench / SkillDiff | 基准测量 | 用任务结果检查改写成效 |
 | A-RSI | 训练日志信号 | 训练调度，不是发布门禁；不依赖模型自评 |
+| EnvOpt | 环境版本、实际奖励、开发题表现与最终留出分数 | 构造下一轮可练、可判分的任务，冻结检查点后独立验收 |
 | Harness² / Harness-S | 外部基准 | 多组件只组合有配对对照的变化；Probe 限权限与费用 |
 | EvoLink-Bench | 任务流对照、状态快照和探针 | 设计评估对照，分别测保留状态、开放更新和新任务表现 |
 | GitSwarm | 轨迹与声明图计数 | 复用分三种口径统计 |
@@ -202,6 +254,7 @@ L2 测学到的办法能否用在新任务上。助手先做几道需要同一�
 > - **程序库、评估级联与预算。** Novikov et al., [*AlphaEvolve* v1](https://arxiv.org/html/2506.13131v1)，2025-06-16，§§2.1–2.6、3.1–3.3；Google DeepMind [博客](https://deepmind.google/blog/alphaevolve-a-gemini-powered-coding-agent-for-designing-advanced-algorithms/)，2025-05-14；Google Cloud [Use AlphaEvolve](https://docs.cloud.google.com/gemini/enterprise/docs/alphaevolve/developer-guide/use-alphaevolve)，2026-11-23 更新：baseline、评估器与硬约束由使用者定义。
 > - **无反馈重写与内容标记。** Guo et al., [*How Feedback-Free Self-Evolution Reshapes Agent Skills: A Systematic Study* v1](https://arxiv.org/abs/2611.25534v1)，2026-11-19，§§2–4：六个模型、三个基准；SkillsBench 30 轮重写平均降 14.6 个百分点，SkillDiff 平均升 4.8 个百分点。作者[仓库](https://github.com/LitaoGuo/How-Self-Evolution-Reshapes-Skills)含脚本和数据。
 > - **按训练信号更换任务池。** [*A-RSI: Adaptive Task Refresh for Zero-Data Multimodal Self-Improvement* v1](https://arxiv.org/html/2610.38568v1)，2026-10-28，§§3.1–3.4、5.3、6、Appendix 14、27；截至 2026-11-12 仅见 v1，[项目页](https://seerray-lab.github.io/A-RSI/)标记代码即将发布。Qwen 配置每窗 100 次更新；每次刷新从预生成 reservoir 换入 400 题并保留权重；每个续训窗口无论是否换池都重置优化器和学习率调度器。四个模型自评 AUC 约 0.50；控制器读训练日志，不读验证/测试分数。
+> - **可执行训练实例、两层循环、组内奖励差及固定环境对照**（“数据与环境怎样随训练演进？”）。Huang 等，arXiv v1，2026-11-30，§3 式 1–3、§4 图 2 与式 7、§5 表 1 与图 4b、附录 A、B.2 图 8、C.2、D.1–D.3。v2（2026-12-03）的机制、表 1 与留出划分一致。build 74 和四次试跑是本节的合成教学例。[EnvOpt: Closed-Loop Environment Optimization for Agent Post-Training](https://arxiv.org/html/2611.41901v1)、[v2](https://arxiv.org/html/2611.41901v2)
 > - **冻结权重下的 harness 递归编辑。** [Harness² v1](https://arxiv.org/html/2610.14224v1)，2026-10-09，§§2.1、2.2.1、2.3、3.2、Appendices C、F：在线无真值验证器的编辑过程、外部基准评价、八种运行时组件、单步结果和对照定义。
 > - **兄弟 harness 救援与权重迁移。** [*Harness-S: Learning from Sibling Harnesses for Generalizable Agent Training* v1](https://arxiv.org/html/2611.04277v1)，2026-11-03，§§3.1–3.4、4.1–4.7、Appendices A–C、F、G；Appendix G 成本对照见正文折叠块。[官方仓库](https://github.com/DeepExperience/Harness-S)公开配方默认用本地 TF-IDF 余弦相似度找最近 5 条验证任务、按其平均成功率路由，关闭 profile 校准与 LLM voting；论文的 Top-8 指被路由的 sibling 数。仓库报告 CPU 契约检查完成、便携 GPU 启动器尚未完成端到端训练，不构成论文结果的复现。
 > - **子 Agent 合并的工程经验。** Anthropic, [*Building agents: When to fold subagents into your main agent loop*](https://claude.com/resources/articles/building-agents-when-to-fold-subagents-into-your-main-agent-loop)，2026-10-22。

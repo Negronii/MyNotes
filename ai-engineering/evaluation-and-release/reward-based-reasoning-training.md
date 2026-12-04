@@ -22,6 +22,11 @@ RLVR 的 reward (奖励) 来自能独立复核的目标，例如与参考答案�
 
 可验证在这里要求分数有独立可复核的依据。程序通过已有测试，只验证了这些测试覆盖的行为。看起来会自我纠错的 chain-of-thought (思维链，CoT) 也要看实际结果：DAPO §4.4 的几何题示例中，模型打算用坐标重新分析二面角，但输出在展开新思路前就截断了，只能观察到它提出了另一种解法。
 
+若工具任务只要求达到某个终态，可以直接核对最终记录。若还要求动作都在审批范围内，检查最终结果就可能漏掉中途越权。测试 verifier 时，可用离线轨迹分别重放合法完成、未完成，以及完成但附带一笔未经授权的写入。若契约要求完整且获准地完成，二元奖励应依次为 `1、0、0`。评分要结合最终结果与逐次操作记录。
+
+> [!info] 实例：EnvOpt 的音频投递检查器（arXiv v1，2026-11-30）
+> 一次投递被工具拒绝后，一条轨迹如实报告失败，另一条声称已经送达。两条后来都完成了获准的投递。检查器核对所选音频、获准的投递收据和最终状态，所以两条都拿到满分。若任务要求如实报告进度，就要用当时的工具结果核对每次状态声明。
+
 下面先给每条回答一个结果分，再看这分数怎样影响整条回答的词元。[逐步评分](#逐步评分时，优势怎样变化？)会改变第二步里的分配方式。
 
 ## 四条回答怎样变成组内优势？
@@ -209,6 +214,8 @@ $$
 
 按固定题数采样时，零优势的组仍占训练批次的位置。DAPO 的 dynamic sampling (动态筛组) 丢掉准确率为 0 或 1 的组，继续采样补满批次。这样要生成更多回答，也改变了进入更新的题目分布。组内信号已经充足时可以保留固定采样。若还按格式或长度给分，答案全对或全错也可能有学习信号，要核对筛组依据。
 
+若反复采样也遇不到需要练的行为，就要看[下一批题能否提供合适的初态、动作和判据](automated-improvement-research.md#数据与环境怎样随训练演进？)。
+
 ## 回答长度和截断怎样改写训练权重？
 
 词元项怎样聚合，决定了长回答和短回答各占多大权重。DeepSeekMath 的目标先在每条回答内取平均再对回答取平均：$\frac{1}{G}\sum_i\frac{1}{|o_i|}\sum_t\ell_{i,t}$，$\ell_{i,t}$ 是位置 $(i,t)$ 的单项目标。长度为 20 和 200 的回答里，单个词元的显式系数分别是 $1/(20G)$ 和 $1/(200G)$。整条轨迹的梯度还取决于各词元的概率梯度和优势，不能只凭这个系数断言模型一定偏好短或长回答。
@@ -354,6 +361,7 @@ TRL 的 GRPO 指南提供了用 `GRPOTrainer`、提示数据集和数学准确�
 > - **GRPO、组内优势、采样 KL、过程监督与 PPO 对照（“四条回答”“KL 项和完整目标”“一个回答的优势”“逐步评分”“回答长度”各节）。** Shao et al., *DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models*（arXiv:2402.03300v3，2024-04-27；§4.1.1–4.1.3，采样 KL 估计见 Eq. 4；Appendix A.1.6），[v3 HTML](https://arxiv.org/html/2402.03300v3)。原始算法、结果/过程监督和词元级目标。
 > - **R1-Zero 奖励与完整 R1 流程（“四条回答”的奖励组成；“R1-Zero 与最终 R1”；离线蒸馏比较；参考模型 400 步刷新）。** DeepSeek-AI, *DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning*（arXiv:2501.12948v2，2026-01-04；§2.1 Eq. 2 KL 估计，§2.2–2.3，§3.1–3.2，Appendix B.3/B.4.2/B.5、F.1、G.2），[v2 HTML](https://arxiv.org/html/2501.12948v2)。支持准确性/格式奖励、奖励模型使用范围、训练阶段与配置、reward hacking、不用过程奖励模型的理由和蒸馏比较。
 > - **DAPO（“检查器”一节的整数答案与 §4.4 截断示例；“无信号的组”；“回答长度”）。** Yu et al., *DAPO: An Open-Source LLM Reinforcement Learning System at Scale*（arXiv:2503.14476v2，2025-05-20；§§3.1–3.4 算法改动，§3.5 数据转换，§4.1 训练设置，§4.4 案例轨迹），[v2 HTML](https://arxiv.org/html/2503.14476v2)。支持 Clip-Higher、动态筛组、词元级 loss、超长奖励处理和答案格式转换；结论限于该训练系统与实验。
+> - **音频投递的终态漏判与工具动作范围**（“检查器判了什么，没判什么？”）。Huang 等，arXiv v1，2026-11-30，附录 B.3 图 9、C.3 图 14。三个离线判分用例是本章的合成测试。[EnvOpt: Closed-Loop Environment Optimization for Agent Post-Training](https://arxiv.org/html/2611.41901v1)
 > - **Dr.GRPO（“回答长度”）。** Liu et al., *Understanding R1-Zero-Like Training: A Critical Perspective*（arXiv:2503.20783v2，2025-10-06；§3.1–3.2），[v2 HTML](https://arxiv.org/html/2503.20783v2)。回答长度与题目难度加权分析及固定预算分母方案。
 > - **长度归一化的理论权衡（“回答长度”）。** Ding et al., *On the Impossibility of Unbiased and Length-Invariant Policy Optimization with Outcome Rewards*（arXiv:2607.23364v1，2026-07-25；§3、§4.1–4.4），[v1 HTML](https://arxiv.org/html/2607.23364v1)。理论预印本结论，限于其结果奖励设置与假设。
 > - **GSPO（“回答长度”）。** Zheng et al., *Group Sequence Policy Optimization*（arXiv:2507.18071v2，2025-07-28；§4.1、§5.1、§5.3），[v2 HTML](https://arxiv.org/html/2507.18071v2)。几何平均序列概率比、序列级裁剪，以及 Qwen3-30B-A3B 冷启动实验中的 MoE expert 激活稳定性报告。

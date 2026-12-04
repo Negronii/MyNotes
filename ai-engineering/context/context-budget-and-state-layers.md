@@ -136,6 +136,11 @@ flowchart LR
 >
 > 在 OfficeQA Pro v2 的 32K 硬输入预算下，GPT-6.1 Sol 的通过率由 21% 升至 56%，相差 35 个百分点。每次按全部 90 题计分，含执行错误，再对重复试验取平均。跨预算汇总，Sol 至少有 19% 的压缩随后发生归档回查。Opus 5.5 在部分紧预算档落后于规则组，MLE-bench Lite 的差异主要出现在最紧预算档。对照测的是触发时机、保留范围、用量提示和回查的合并效果。
 
+> [!info]- 实例：Freehand 直接编辑工作上下文（arXiv v1，2026-12-01）
+> NOOA 用摘要替换一段历史事件。若旧工具输出只剩一两行有用，比如 `c1` 的断言，模型也可以只修剪那条输出。Freehand 把下一轮要用的消息历史写到 `transcript.json`，让模型直接编辑。每轮反馈当前输入词元数、累计用量和费用。harness 把当轮的工具结果附到编辑后的历史上，遇到无效编辑则回退。证据原件和授权仍按[应用侧的记录规则](#六类状态由谁持有)保存。
+>
+> 论文在同一循环内撤去历史编辑和用量反馈，改为达到 90% 窗口时自动压缩，并加回看图工具。GPT-6-astra 在 Agents’ Last Exam 上的单题平均推理费由 1.92 增至 2.28 美元，得分差的 90% 置信区间为 −2.0 至 +2.6 个百分点，落在等效检验的 ±3 个百分点内。费用变化对应整组改动。怎样在生产任务里做对照，见[运行预设的验收](../actions/coding-agent-harness.md#用四格实验决定是否上线)。
+
 > [!info]- 实例：编码榜单能说明什么（Artificial Analysis，Coding Agent Index v2.1，2026-11-24）
 > 只在默认 agent harness (智能体运行框架) 上测一个模型，无法看出换框架后的表现。这个榜单让同一模型在多个 harness 上跑同一组任务。
 >
@@ -258,6 +263,7 @@ worker 交回的结论，主流程要对照原证据自己判断，而不是直�
 > - **token 演算**（“按 tokenizer 算一遍预算”）。用 OpenAI [`tiktoken` 0.12.0 和 `cl100k_base`](https://github.com/openai/tiktoken/tree/0.12.0) 对示例文本逐段计数。预算为 145，含工具说明合计 142，加无关历史后为 152。2026-12-03 复算。
 > - **上下文工程与提示工程的边界、按需维护信息**（“上下文工程管的是‘这一轮看什么’”“把原件放在上下文之外”）：Anthropic，[Effective context engineering for AI agents](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents)，2025-09-29，§§1–4；是组织的工程经验，不是通用实验结论。
 > - **运行中压缩的两种策略、归档回查及各模型和任务的结果**（“何时压缩正在进行的任务，谁决定保留什么？”）。Devoto et al.，arXiv v1，2026-11-25，§§2–6、8，图 3–4 的任务对照、图 6 的归档回查计量。源码 commit `545de83` 将摘要正文与 `children_tags`、回查提示分别保存。[Letting Models Manage Their Own Context: Where We Stand](https://arxiv.org/html/2611.34147v1)、[NOOA `event_manager.py`](https://github.com/NVIDIA-NeMo/labs-OO-Agents/blob/545de8353f952e2ca11bec0610daafe980d8e151/src/nooa/runtime/event_manager.py#L755-L769)
+> - **可编辑历史、用量反馈和阈值压缩对照**（“Freehand 直接编辑工作上下文”）。Zeng 等，arXiv v1，2026-12-01，§3、§5.2、附录 B、E 表 6、G.4 表 12。Agents’ Last Exam 的 90% 得分差区间用于等效检验。[Freehand: The Bitter Lesson Comes to Agent Harnesses](https://arxiv.org/html/2612.02442v1)
 > - **工具请求和结果配齐后再选切点、在同一检查点验收续跑**（“何时压缩正在进行的任务，谁决定保留什么？”）：Anthropic，[Compaction that keeps recent turns](https://platform.claude.com/docs/en/build-with-claude/compaction-keep-recent-turns)，2026-12-01 核对，“Choose which turns to keep”；Chen et al.，[CompAct-Bench](https://arxiv.org/html/2611.25673v1)，arXiv v1，§2.2、图 1，固定检查点环境、执行者与剩余动作数。把原历史和补回证据作为诊断对照是本节的工程用法。
 > - **模型与 harness 配对得分，首轮工具定义回放**（编码榜单实例）：Artificial Analysis，Coding Agent Index v2.1，[2026-11-24 首发排名图](https://x.com/ArtificialAnlys/status/2125069731103453556)、[官方分数表](https://artificialanalysis.ai/agents/coding-agents/comparisons/claude-code-vs-codex#models)、[评分方法的 Harness Comparisons](https://artificialanalysis.ai/methodology/coding-agents-benchmarking#harness-comparisons)及[同日首轮回放](https://x.com/ArtificialAnlys/status/2125069743229125092)。
 > - **长输入的位置效应**（“窗口变长，不等于每条都用得好”）：Liu et al.，[Lost in the Middle: How Language Models Use Long Contexts](https://arxiv.org/abs/2307.03172v3)，TACL 2024 / arXiv v3，§§3–4；限于研究中的模型与多文档/键值任务。

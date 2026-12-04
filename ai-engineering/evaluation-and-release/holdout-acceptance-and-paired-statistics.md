@@ -164,6 +164,8 @@ B 通过离线门槛，保持冻结并登记 A 为回滚目标。现在拿到的
 
 例如用 verifier (程序检查器) 只核对最终数学答案时，可以在独立新题上继续用它估计答对率。若交付还要求推理步骤正确、解释清晰或安全，则为这些要求另外取证。奖励怎样进入参数更新，见[可验证奖励怎样训练推理能力](reward-based-reasoning-training.md)。
 
+若多道题共享场景初态或由同一模板生成，就按任务族整组划分，免得造题时看过与验收题近似的变体。EnvOpt 沿用 AppWorld 的官方场景划分，同一场景下的题只进入开发或最终验收中的一侧。每轮可改训练用的检查器，最终仍用事先固定的共同判据比较新旧权重。见[训练反馈如何进入下一轮造题](automated-improvement-research.md#数据与环境怎样随训练演进？)。
+
 ## 公共基准的边界与污染
 
 上面的验收集都来自自己的任务。公共基准只有在任务、输入输出协议和计分规则都接近目标问题时，才适合做受控比较。
@@ -183,6 +185,7 @@ B 通过离线门槛，保持冻结并登记 A 为回滚目标。现在拿到的
 > - **Wilson 区间公式及其相对正态近似区间的优点。** NIST/SEMATECH e-Handbook of Statistical Methods, [§7.2.4.1 Confidence intervals](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm)：给出 Wilson 上下限公式，说明其效果不强烈依赖 n 与 p、下界不会为负，而常用的 p̂±z√(p̂(1−p̂)/n) 可能给出不可能的下界。
 > - **McNemar 精确检验。** statsmodels, [`mcnemar`](https://www.statsmodels.org/stable/generated/statsmodels.stats.contingency_tables.mcnemar.html)：exact 模式按不一致配对的二项分布计算。
 > - **任务流中的依赖与探针。** Chen et al.，arXiv v1，2026-11-25，§4.2、图 6、§§5.5–5.6、图 10、12。按共享依赖切分和重采样、仅在指定学习回合开放评分反馈，是本章的独立验收设计。[EvoLink-Bench](https://arxiv.org/html/2611.34400v1)
+> - **训练反馈与场景级留出**（“训练信号不是泛化证据”）。Huang 等，arXiv v1，2026-11-30，§5.1、附录 D.1 表 2，AppWorld 沿用官方场景划分。共同冻结判据是本章的验收规则。[EnvOpt: Closed-Loop Environment Optimization for Agent Post-Training](https://arxiv.org/html/2611.41901v1)
 > - **能力集与回归集、pass@k 与 pass^k、非确定性。** Anthropic, [*Demystifying evals for AI agents*](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)，2026-01-09 发布，2026-11-25 复核，“Capability evals and regression evals”“How to think about non-determinism”：pass@k 为 k 次中至少一次成功，pass^k 为 k 次全部成功，后者对面向客户的 Agent 尤其重要。
 > - **重复运行与排名稳定性。** Gonzalez et al., [*Do Repetitions Matter? Strengthening Reliability in LLM Evaluations*](https://arxiv.org/abs/2509.24086v1)，2025-09-28 v1：在 AI4Math、八个模型、每题三次运行的设置下报告单次运行与三次聚合之间的排名波动；不给出可通用的重复次数。
 > - **综合基准。** Liang et al., [*Holistic Evaluation of Language Models*](https://arxiv.org/abs/2211.09110)。

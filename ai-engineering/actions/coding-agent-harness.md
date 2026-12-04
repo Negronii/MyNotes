@@ -1,6 +1,6 @@
 # 模型选到 shell 或文件工具后，由谁决定能否执行？
 
-一处小修复可以让模型给补丁，由开发者核对文件、应用修改并跑测试。若应用要接手这套流程，就要在运行命令前检查它能读写哪里，运行后把结果安排给下一轮，并在中断时查清发生了什么。代码智能体的 agent harness (智能体运行框架) 管理这段流程。它扩展了[写入授权的第五关](authorization-gates-for-actions.md#第五关：由谁在什么环境里执行？)，把执行者和执行环境具体到本机进程。
+一处小修复可以让模型给补丁，由开发者核对文件、应用修改并跑测试。若应用要接手这套流程，就要在运行命令前检查它能读写哪里，运行后把结果安排给下一轮，并在中断时查清发生了什么。代码智能体的 agent harness (智能体运行框架) 管理这段流程。它扩展了[写入授权的第五关](authorization-gates-for-actions.md#第五关：由谁在什么环境里执行？)，把执行者和执行环境具体到本机进程。厘清这些职责后，再判断模型升级时哪些解题步骤可以交给模型选择。
 
 ## 案例：修复一个空名称校验
 
@@ -188,6 +188,42 @@ class T(unittest.TestCase):
 
 同一系列报告追踪了两种接续方式，Sonnet 4.5 换会话继续，Opus 4.5 在同一会话配合 compaction (上下文压缩)继续。作者又用 Opus 4.6 做浏览器数字音频工作站，试着去掉 sprint (分段开发)。第一轮实现用时 2 小时 7 分钟，独立验收仍发现无法在时间轴上拖动片段。这个例子提醒评估时要把是否分段、是否独立验收分别放到同一任务上比较。
 
+## 换成更强的模型后，哪些运行预设可以撤掉？
+
+常见编码 harness 已经让模型根据工具结果继续判断，也会预先规定解题步骤、工具用法或压缩时机，帮助模型少漏步骤、少超出窗口。以 `validator.py` 为例，要求单独规划可以提醒模型检查三个用例。若模型已能读懂验收要求，规划轮就可能只复述题意。若还要求读完实现、等模型响应后再读测试，两份互不依赖的材料就多占一轮。换成长测试，短间隔轮询也可能反复得到同一个「仍在运行」。
+
+**对目标任务上表现最好的模型，先试由应用执行固定步骤、由单主循环处理开放判断。** 若证据位置和步骤已知，就直接用代码执行。若下一步要看新证据，且模型能据此选择、动作可隔离、结果可独立核验，就让模型在预算内继续。修复夹具时，模型选择查证和修改的顺序，应用在交付前固定跑三个用例并核对 diff。
+
+| 现网观察 | 可以试的改动 | 何时保留原做法 |
+|---|---|---|
+| 单独规划只复述任务，分工来回传递同一份证据 | 撤掉固定规划轮，低频手册按需读取，共享证据的调查并回主循环。 | 撤掉后仍会漏步骤，或确有独立调查、隔离或交接的需要。见[先画依赖，再定结构](multi-stage-orchestration.md#先画依赖，再定结构)。 |
+| 多轮读取互不依赖，或等待长命令时反复空查 | 批量读取，只回传相关片段。让模型在总时限内选等待时间，由运行时通知完成或失败。 | 一次只查一个来源就够，或工具需单独限制参数、权限及副作用。 |
+| 固定切点常压掉马上要用的证据，压完又回查 | 公开窗口用量和剩余预算，让模型提议压缩或回查，应用核对必要证据和消息配对。 | 规则压缩已达标，或模型来不及在硬上限前发起压缩。见[压缩策略与规则兜底](../context/context-budget-and-state-layers.md#何时压缩正在进行的任务，谁决定保留什么？)。 |
+| 自查提醒重复了可执行的验收 | 由应用按原契约直接检查产物、测试或接收方状态。 | 自动检查覆盖不了关键行为时，保留独立审阅或人工验收。 |
+
+应用逐次验权，强制沙箱边界、总时限、费用上限与停止条件。外部写入走[受控的接口](authorization-gates-for-actions.md)，需要审批时凭获批版本发出。授权、证据原件、写入意图和回执由应用持久保存，供[中断后恢复](../runs/run-identity-and-authoritative-state.md#哪些记录能证明运行到了哪一步？)。
+
+### 用四格实验决定是否上线
+
+1. **用现网配置做对照。** 要知道升级是否改变了预设的作用，让旧、新模型在开发集上各跑现网和精简两版。若模型已经选定，只需比较该模型下的两个配置。每个模型固定端点与推理档，两版共用任务初态、授权范围、预算和评分规则。固定流程、开放调查、长任务和有外部写入的任务分别看结果。同题交错重复执行，[统计时按题归组](../evaluation-and-release/holdout-acceptance-and-paired-statistics.md#统计单位是独立任务)。在四格实验里，先算每个模型的「精简版减现网」，再估计两种模型的分差之差及其区间。
+2. **逐项追查回归，再冻结要部署的组合。** 对照轨迹看失败是漏了步骤、丢了证据，还是多了无用调用。每次只改一项，例如等待方式或压缩策略。另测撤权、取消后结果晚到、断线恢复和写超时后的对账。选定组合后走[独立留出验收](../evaluation-and-release/choosing-what-to-change.md#完整的验收流水线)。
+3. **先过门槛，再比每个成功任务的完整成本。** 事先定关键任务的成功率底线和允许退化，固定权限及重复写入的硬约束，再定峰值端到端时延的第 95 百分位 (p95) 和费用上限。在达标的组合里，选[每个成功任务完整成本](../evaluation-and-release/model-selection-and-unit-cost.md#每份成功报告的完整成本)最低的，计入所有尝试、验证和人工。用[容量回放和受控小流量](../evaluation-and-release/deployment-rollout-and-rollback.md#上线分两段、七个阶段)测实际负载。外部写入先在隔离环境复放。某类任务过不了门槛，或结果还无法排除超过容许的退化，就沿用该类任务已验收的预设。
+
+### 实例：Freehand（arXiv v1，2026-12-01）
+
+Freehand 保留单智能体循环，把过程提示换成约 200 个英文词的核心运行说明，用一个可设置单次超时的 `bash` 让模型按任务合批执行，再提供[可编辑的工作上下文和用量反馈](../context/context-budget-and-state-layers.md#何时压缩正在进行的任务，谁决定保留什么？)。论文用容器或虚拟机隔离各框架。本地版 v0.1.1 的 shell 按启动者权限运行，部署方要另外提供隔离。
+
+论文对三种高推理档模型的 11 个「模型 × 基准」组合做等权平均。Freehand 比各自原厂 harness 平均高 5.1 个百分点（95% 置信区间 3.3–7.0），按 API 标价估算的平均单题推理费从 7.34 降到 3.73 美元。部分基线的费用只计入了记录到的用量。在 GPT-6-astra 的两套题上，成组加回 Codex 的提示与工具，两套的推理费都显著上升。提示、工具和固定分工各自有多少作用，仍需在已调过的现网配置上逐项比较。
+
+Freehand 在 Terminal-Bench 4 的同一批 63 题上每种配置跑五轮。最后一列是换成 Freehand 后的通过率变化。
+
+| 模型 | Claude Code 通过率 | Freehand 通过率 | 分差（百分点） |
+|---|---:|---:|---:|
+| Claude Sonnet 5.5 | 41.6% | 34.9% | −6.7 |
+| Claude Opus 5.5 | 54.9% | 61.9% | +7.0 |
+
+从 Sonnet 换到 Opus，精简配置的分差改善了 `7.0 − (−6.7) = 13.7` 个百分点（95% 置信区间 4.1–23.5）。同一基准每题只判通过或失败，可以用平均单题推理费除以通过率。GPT-6-astra 配 Codex 为 `5.88 ÷ 0.546 ≈ 10.77` 美元，配 Freehand 为 `3.12 ÷ 0.571 ≈ 5.46` 美元。这笔账只计推理费，生产选型还要补上工具、设施与人工等支出。
+
 ## 实例：Codex hooks 怎样介入工具生命周期？
 
 回到本地夹具。沙箱可限制哪些目录和网络可访问，项目还可能要求识别“这条命令会推送”，同时允许同类工具跑正常测试。逐条问人开销较大，可以用 hook 按事件自动检查实际参数。这个检查需要配置匹配规则、超时和失败处理。下面用 Codex CLI 0.167.0 演示。
@@ -292,6 +328,8 @@ Codex 据此在工具运行前阻断这次调用。这是 Codex 的 hook 输出 
 > - **核心收操作、发事件与 App Server 协议**（同节 Codex 实例）。Codex CLI 0.167.0，commit `086ccc8` 的 [`SessionIo`](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/core/src/session/mod.rs#L442-L450)、[`submission_loop`](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/core/src/session/handlers.rs#L459-L520)和 [`run_turn`](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/core/src/session/turn.rs#L482-L609)；[Codex App Server](https://developers.openai.com/codex/app-server)，2026-12-01 核对，Lifecycle overview、Approvals。
 > - **Codex 本地沙箱的操作系统隔离设计**（实例 callout 最后一段）。OpenAI，[Inside the Codex sandbox](https://openai.com/index/inside-the-codex-sandbox/)，2026-11-18。具体行为依产品、版本、平台和权限配置而定。
 > - **Planner、实现者与评估者的功能契约，及模型升级后的脚手架变化**（“planner 怎样约束验收结果”）。Anthropic，[Harness design for long-running application development](https://www.anthropic.com/research/harness-design-long-running-apps)，2026-03-24。结果限于其交互式应用和 DAW 实验，不构成跨模型的固定建议。
+> - **预设比较、单题推理费与模型升级对照**（“换成更强的模型后，哪些运行预设可以撤掉？”）。Zeng 等，arXiv v1，2026-12-01，§§2–4 表 1–2、§5.2、附录 B–C、E 表 6–7、G.1–G.4 表 9、12–13。表 2 的 Terminal-Bench 4 得分按二元判分汇总。用现网基线、按任务类型设门槛和按完整成本选型是本章的工程做法。[Freehand: The Bitter Lesson Comes to Agent Harnesses](https://arxiv.org/html/2612.02442v1)
+> - **本地 shell 的执行权限与外部隔离**（Freehand 实例）。Freehand v0.1.1，核对于 2026-12-04，开头与 “Commands run as you”。[Security model](https://github.com/microsoft/FreeHand/blob/v0.1.1/docs/security.md)
 > - **长时运行的初始化、进度清单与编码循环**（“长任务接续要保存哪些状态”）。Anthropic，[Effective harnesses for long-running agents](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents)，2025-11-26。适用范围限于其模型与任务。
 > - **夹具复放**（“一次本地修复怎样留下可复放的证据”）。本章两个夹具文件在 Python 3 下用 `python3 -B -m unittest discover -s . -v` 复放：基线 2 个失败、退出码 1；补丁后 3 个通过、退出码 0。
 > - **局部复现与线上差异复验**（“一次本地修复怎样留下可复放的证据”的迁移延伸）。Anthropic，[Migrating our Messages API to Rust](https://www.anthropic.com/research/migrating-api-to-rust)，2026-11-25，§03 Inner loop、Outer loop，图 11、13。

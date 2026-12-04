@@ -2951,6 +2951,11 @@ flowchart LR
 >
 > 在 OfficeQA Pro v2 的 32K 硬输入预算下，GPT-6.1 Sol 的通过率由 21% 升至 56%，相差 35 个百分点。每次按全部 90 题计分，含执行错误，再对重复试验取平均。跨预算汇总，Sol 至少有 19% 的压缩随后发生归档回查。Opus 5.5 在部分紧预算档落后于规则组，MLE-bench Lite 的差异主要出现在最紧预算档。对照测的是触发时机、保留范围、用量提示和回查的合并效果。
 
+> [!info]- 实例：Freehand 直接编辑工作上下文（arXiv v1，2026-12-01）
+> NOOA 用摘要替换一段历史事件。若旧工具输出只剩一两行有用，比如 `c1` 的断言，模型也可以只修剪那条输出。Freehand 把下一轮要用的消息历史写到 `transcript.json`，让模型直接编辑。每轮反馈当前输入词元数、累计用量和费用。harness 把当轮的工具结果附到编辑后的历史上，遇到无效编辑则回退。证据原件和授权仍按[应用侧的记录规则](#%E5%85%AD%E7%B1%BB%E7%8A%B6%E6%80%81%E7%94%B1%E8%B0%81%E6%8C%81%E6%9C%89)保存。
+>
+> 论文在同一循环内撤去历史编辑和用量反馈，改为达到 90% 窗口时自动压缩，并加回看图工具。GPT-6-astra 在 Agents’ Last Exam 上的单题平均推理费由 1.92 增至 2.28 美元，得分差的 90% 置信区间为 −2.0 至 +2.6 个百分点，落在等效检验的 ±3 个百分点内。费用变化对应整组改动。怎样在生产任务里做对照，见[运行预设的验收](#%E7%94%A8%E5%9B%9B%E6%A0%BC%E5%AE%9E%E9%AA%8C%E5%86%B3%E5%AE%9A%E6%98%AF%E5%90%A6%E4%B8%8A%E7%BA%BF)。
+
 > [!info]- 实例：编码榜单能说明什么（Artificial Analysis，Coding Agent Index v2.1，2026-11-24）
 > 只在默认 agent harness (智能体运行框架) 上测一个模型，无法看出换框架后的表现。这个榜单让同一模型在多个 harness 上跑同一组任务。
 >
@@ -3073,6 +3078,7 @@ worker 交回的结论，主流程要对照原证据自己判断，而不是直�
 > - **token 演算**（“按 tokenizer 算一遍预算”）。用 OpenAI [`tiktoken` 0.12.0 和 `cl100k_base`](https://github.com/openai/tiktoken/tree/0.12.0) 对示例文本逐段计数。预算为 145，含工具说明合计 142，加无关历史后为 152。2026-12-03 复算。
 > - **上下文工程与提示工程的边界、按需维护信息**（“上下文工程管的是‘这一轮看什么’”“把原件放在上下文之外”）：Anthropic，[Effective context engineering for AI agents](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents)，2025-09-29，§§1–4；是组织的工程经验，不是通用实验结论。
 > - **运行中压缩的两种策略、归档回查及各模型和任务的结果**（“何时压缩正在进行的任务，谁决定保留什么？”）。Devoto et al.，arXiv v1，2026-11-25，§§2–6、8，图 3–4 的任务对照、图 6 的归档回查计量。源码 commit `545de83` 将摘要正文与 `children_tags`、回查提示分别保存。[Letting Models Manage Their Own Context: Where We Stand](https://arxiv.org/html/2611.34147v1)、[NOOA `event_manager.py`](https://github.com/NVIDIA-NeMo/labs-OO-Agents/blob/545de8353f952e2ca11bec0610daafe980d8e151/src/nooa/runtime/event_manager.py#L755-L769)
+> - **可编辑历史、用量反馈和阈值压缩对照**（“Freehand 直接编辑工作上下文”）。Zeng 等，arXiv v1，2026-12-01，§3、§5.2、附录 B、E 表 6、G.4 表 12。Agents’ Last Exam 的 90% 得分差区间用于等效检验。[Freehand: The Bitter Lesson Comes to Agent Harnesses](https://arxiv.org/html/2612.02442v1)
 > - **工具请求和结果配齐后再选切点、在同一检查点验收续跑**（“何时压缩正在进行的任务，谁决定保留什么？”）：Anthropic，[Compaction that keeps recent turns](https://platform.claude.com/docs/en/build-with-claude/compaction-keep-recent-turns)，2026-12-01 核对，“Choose which turns to keep”；Chen et al.，[CompAct-Bench](https://arxiv.org/html/2611.25673v1)，arXiv v1，§2.2、图 1，固定检查点环境、执行者与剩余动作数。把原历史和补回证据作为诊断对照是本节的工程用法。
 > - **模型与 harness 配对得分，首轮工具定义回放**（编码榜单实例）：Artificial Analysis，Coding Agent Index v2.1，[2026-11-24 首发排名图](https://x.com/ArtificialAnlys/status/2125069731103453556)、[官方分数表](https://artificialanalysis.ai/agents/coding-agents/comparisons/claude-code-vs-codex#models)、[评分方法的 Harness Comparisons](https://artificialanalysis.ai/methodology/coding-agents-benchmarking#harness-comparisons)及[同日首轮回放](https://x.com/ArtificialAnlys/status/2125069743229125092)。
 > - **长输入的位置效应**（“窗口变长，不等于每条都用得好”）：Liu et al.，[Lost in the Middle: How Language Models Use Long Contexts](https://arxiv.org/abs/2307.03172v3)，TACL 2024 / arXiv v3，§§3–4；限于研究中的模型与多文档/键值任务。
@@ -4198,6 +4204,8 @@ $$
 
 即使交出了部分控制权，应用仍固定必须成立的状态转换和校验。哪些步骤交给固定图、哪些留给主循环，见[先画依赖，再定结构](#%E5%85%88%E7%94%BB%E4%BE%9D%E8%B5%96%EF%BC%8C%E5%86%8D%E5%AE%9A%E7%BB%93%E6%9E%84)。
 
+换模型后，沿用 build 42 的任务契约和授权范围，就能重测开放调查还需要多少过程引导，见[怎样验收精简的运行配置](#%E7%94%A8%E5%9B%9B%E6%A0%BC%E5%AE%9E%E9%AA%8C%E5%86%B3%E5%AE%9A%E6%98%AF%E5%90%A6%E4%B8%8A%E7%BA%BF)。
+
 ### ReAct 循环：真实观察成为下一轮的输入
 
 如果材料已经给全，模型可以用 chain-of-thought (思维链，CoT) 串起线索来作答。缺证据时，光靠分步推理可能把记错的事实当作前提。ReAct (Reasoning and Acting，推理与行动)让模型根据已有材料决定要查什么，由应用取回结果，再让模型根据新结果继续判断。代价是多次工具往返，查到无关材料时也可能反复走偏。
@@ -4987,7 +4995,7 @@ flowchart TD
 > - **运行暂停、可序列化的审批状态与续跑**（第四关的 Agents SDK 实例）。OpenAI，[Guardrails and human review](https://developers.openai.com/api/docs/guides/agents/guardrails-approvals)，2026-11-12 核对；[Agents SDK for Python: Human-in-the-loop](https://openai.github.io/openai-agents-python/human_in_the_loop/)，`needs_approval`、`RunState` 与恢复流程。
 ## 23. 模型选到 shell 或文件工具后，由谁决定能否执行？
 
-一处小修复可以让模型给补丁，由开发者核对文件、应用修改并跑测试。若应用要接手这套流程，就要在运行命令前检查它能读写哪里，运行后把结果安排给下一轮，并在中断时查清发生了什么。代码智能体的 agent harness (智能体运行框架) 管理这段流程。它扩展了[写入授权的第五关](#%E7%AC%AC%E4%BA%94%E5%85%B3%EF%BC%9A%E7%94%B1%E8%B0%81%E5%9C%A8%E4%BB%80%E4%B9%88%E7%8E%AF%E5%A2%83%E9%87%8C%E6%89%A7%E8%A1%8C%EF%BC%9F)，把执行者和执行环境具体到本机进程。
+一处小修复可以让模型给补丁，由开发者核对文件、应用修改并跑测试。若应用要接手这套流程，就要在运行命令前检查它能读写哪里，运行后把结果安排给下一轮，并在中断时查清发生了什么。代码智能体的 agent harness (智能体运行框架) 管理这段流程。它扩展了[写入授权的第五关](#%E7%AC%AC%E4%BA%94%E5%85%B3%EF%BC%9A%E7%94%B1%E8%B0%81%E5%9C%A8%E4%BB%80%E4%B9%88%E7%8E%AF%E5%A2%83%E9%87%8C%E6%89%A7%E8%A1%8C%EF%BC%9F)，把执行者和执行环境具体到本机进程。厘清这些职责后，再判断模型升级时哪些解题步骤可以交给模型选择。
 
 ### 案例：修复一个空名称校验
 
@@ -5175,6 +5183,42 @@ class T(unittest.TestCase):
 
 同一系列报告追踪了两种接续方式，Sonnet 4.5 换会话继续，Opus 4.5 在同一会话配合 compaction (上下文压缩)继续。作者又用 Opus 4.6 做浏览器数字音频工作站，试着去掉 sprint (分段开发)。第一轮实现用时 2 小时 7 分钟，独立验收仍发现无法在时间轴上拖动片段。这个例子提醒评估时要把是否分段、是否独立验收分别放到同一任务上比较。
 
+### 换成更强的模型后，哪些运行预设可以撤掉？
+
+常见编码 harness 已经让模型根据工具结果继续判断，也会预先规定解题步骤、工具用法或压缩时机，帮助模型少漏步骤、少超出窗口。以 `validator.py` 为例，要求单独规划可以提醒模型检查三个用例。若模型已能读懂验收要求，规划轮就可能只复述题意。若还要求读完实现、等模型响应后再读测试，两份互不依赖的材料就多占一轮。换成长测试，短间隔轮询也可能反复得到同一个「仍在运行」。
+
+**对目标任务上表现最好的模型，先试由应用执行固定步骤、由单主循环处理开放判断。** 若证据位置和步骤已知，就直接用代码执行。若下一步要看新证据，且模型能据此选择、动作可隔离、结果可独立核验，就让模型在预算内继续。修复夹具时，模型选择查证和修改的顺序，应用在交付前固定跑三个用例并核对 diff。
+
+| 现网观察 | 可以试的改动 | 何时保留原做法 |
+|---|---|---|
+| 单独规划只复述任务，分工来回传递同一份证据 | 撤掉固定规划轮，低频手册按需读取，共享证据的调查并回主循环。 | 撤掉后仍会漏步骤，或确有独立调查、隔离或交接的需要。见[先画依赖，再定结构](#%E5%85%88%E7%94%BB%E4%BE%9D%E8%B5%96%EF%BC%8C%E5%86%8D%E5%AE%9A%E7%BB%93%E6%9E%84)。 |
+| 多轮读取互不依赖，或等待长命令时反复空查 | 批量读取，只回传相关片段。让模型在总时限内选等待时间，由运行时通知完成或失败。 | 一次只查一个来源就够，或工具需单独限制参数、权限及副作用。 |
+| 固定切点常压掉马上要用的证据，压完又回查 | 公开窗口用量和剩余预算，让模型提议压缩或回查，应用核对必要证据和消息配对。 | 规则压缩已达标，或模型来不及在硬上限前发起压缩。见[压缩策略与规则兜底](#%E4%BD%95%E6%97%B6%E5%8E%8B%E7%BC%A9%E6%AD%A3%E5%9C%A8%E8%BF%9B%E8%A1%8C%E7%9A%84%E4%BB%BB%E5%8A%A1%EF%BC%8C%E8%B0%81%E5%86%B3%E5%AE%9A%E4%BF%9D%E7%95%99%E4%BB%80%E4%B9%88%EF%BC%9F)。 |
+| 自查提醒重复了可执行的验收 | 由应用按原契约直接检查产物、测试或接收方状态。 | 自动检查覆盖不了关键行为时，保留独立审阅或人工验收。 |
+
+应用逐次验权，强制沙箱边界、总时限、费用上限与停止条件。外部写入走[受控的接口](#22.%20%E6%A8%A1%E5%9E%8B%E6%8F%90%E5%87%BA%20create_issue%20%E5%90%8E%EF%BC%8C%E5%BA%94%E7%94%A8%E8%A6%81%E8%BF%87%E5%93%AA%E5%87%A0%E9%81%93%E5%85%B3%E6%89%8D%E8%83%BD%E6%94%BE%E8%A1%8C%EF%BC%9F)，需要审批时凭获批版本发出。授权、证据原件、写入意图和回执由应用持久保存，供[中断后恢复](#%E5%93%AA%E4%BA%9B%E8%AE%B0%E5%BD%95%E8%83%BD%E8%AF%81%E6%98%8E%E8%BF%90%E8%A1%8C%E5%88%B0%E4%BA%86%E5%93%AA%E4%B8%80%E6%AD%A5%EF%BC%9F)。
+
+#### 用四格实验决定是否上线
+
+1. **用现网配置做对照。** 要知道升级是否改变了预设的作用，让旧、新模型在开发集上各跑现网和精简两版。若模型已经选定，只需比较该模型下的两个配置。每个模型固定端点与推理档，两版共用任务初态、授权范围、预算和评分规则。固定流程、开放调查、长任务和有外部写入的任务分别看结果。同题交错重复执行，[统计时按题归组](#%E7%BB%9F%E8%AE%A1%E5%8D%95%E4%BD%8D%E6%98%AF%E7%8B%AC%E7%AB%8B%E4%BB%BB%E5%8A%A1)。在四格实验里，先算每个模型的「精简版减现网」，再估计两种模型的分差之差及其区间。
+2. **逐项追查回归，再冻结要部署的组合。** 对照轨迹看失败是漏了步骤、丢了证据，还是多了无用调用。每次只改一项，例如等待方式或压缩策略。另测撤权、取消后结果晚到、断线恢复和写超时后的对账。选定组合后走[独立留出验收](#%E5%AE%8C%E6%95%B4%E7%9A%84%E9%AA%8C%E6%94%B6%E6%B5%81%E6%B0%B4%E7%BA%BF)。
+3. **先过门槛，再比每个成功任务的完整成本。** 事先定关键任务的成功率底线和允许退化，固定权限及重复写入的硬约束，再定峰值端到端时延的第 95 百分位 (p95) 和费用上限。在达标的组合里，选[每个成功任务完整成本](#%E6%AF%8F%E4%BB%BD%E6%88%90%E5%8A%9F%E6%8A%A5%E5%91%8A%E7%9A%84%E5%AE%8C%E6%95%B4%E6%88%90%E6%9C%AC)最低的，计入所有尝试、验证和人工。用[容量回放和受控小流量](#%E4%B8%8A%E7%BA%BF%E5%88%86%E4%B8%A4%E6%AE%B5%E3%80%81%E4%B8%83%E4%B8%AA%E9%98%B6%E6%AE%B5)测实际负载。外部写入先在隔离环境复放。某类任务过不了门槛，或结果还无法排除超过容许的退化，就沿用该类任务已验收的预设。
+
+#### 实例：Freehand（arXiv v1，2026-12-01）
+
+Freehand 保留单智能体循环，把过程提示换成约 200 个英文词的核心运行说明，用一个可设置单次超时的 `bash` 让模型按任务合批执行，再提供[可编辑的工作上下文和用量反馈](#%E4%BD%95%E6%97%B6%E5%8E%8B%E7%BC%A9%E6%AD%A3%E5%9C%A8%E8%BF%9B%E8%A1%8C%E7%9A%84%E4%BB%BB%E5%8A%A1%EF%BC%8C%E8%B0%81%E5%86%B3%E5%AE%9A%E4%BF%9D%E7%95%99%E4%BB%80%E4%B9%88%EF%BC%9F)。论文用容器或虚拟机隔离各框架。本地版 v0.1.1 的 shell 按启动者权限运行，部署方要另外提供隔离。
+
+论文对三种高推理档模型的 11 个「模型 × 基准」组合做等权平均。Freehand 比各自原厂 harness 平均高 5.1 个百分点（95% 置信区间 3.3–7.0），按 API 标价估算的平均单题推理费从 7.34 降到 3.73 美元。部分基线的费用只计入了记录到的用量。在 GPT-6-astra 的两套题上，成组加回 Codex 的提示与工具，两套的推理费都显著上升。提示、工具和固定分工各自有多少作用，仍需在已调过的现网配置上逐项比较。
+
+Freehand 在 Terminal-Bench 4 的同一批 63 题上每种配置跑五轮。最后一列是换成 Freehand 后的通过率变化。
+
+| 模型 | Claude Code 通过率 | Freehand 通过率 | 分差（百分点） |
+|---|---:|---:|---:|
+| Claude Sonnet 5.5 | 41.6% | 34.9% | −6.7 |
+| Claude Opus 5.5 | 54.9% | 61.9% | +7.0 |
+
+从 Sonnet 换到 Opus，精简配置的分差改善了 `7.0 − (−6.7) = 13.7` 个百分点（95% 置信区间 4.1–23.5）。同一基准每题只判通过或失败，可以用平均单题推理费除以通过率。GPT-6-astra 配 Codex 为 `5.88 ÷ 0.546 ≈ 10.77` 美元，配 Freehand 为 `3.12 ÷ 0.571 ≈ 5.46` 美元。这笔账只计推理费，生产选型还要补上工具、设施与人工等支出。
+
 ### 实例：Codex hooks 怎样介入工具生命周期？
 
 回到本地夹具。沙箱可限制哪些目录和网络可访问，项目还可能要求识别“这条命令会推送”，同时允许同类工具跑正常测试。逐条问人开销较大，可以用 hook 按事件自动检查实际参数。这个检查需要配置匹配规则、超时和失败处理。下面用 Codex CLI 0.167.0 演示。
@@ -5279,6 +5323,8 @@ Codex 据此在工具运行前阻断这次调用。这是 Codex 的 hook 输出 
 > - **核心收操作、发事件与 App Server 协议**（同节 Codex 实例）。Codex CLI 0.167.0，commit `086ccc8` 的 [`SessionIo`](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/core/src/session/mod.rs#L442-L450)、[`submission_loop`](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/core/src/session/handlers.rs#L459-L520)和 [`run_turn`](https://github.com/openai/codex/blob/086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a/codex-rs/core/src/session/turn.rs#L482-L609)；[Codex App Server](https://developers.openai.com/codex/app-server)，2026-12-01 核对，Lifecycle overview、Approvals。
 > - **Codex 本地沙箱的操作系统隔离设计**（实例 callout 最后一段）。OpenAI，[Inside the Codex sandbox](https://openai.com/index/inside-the-codex-sandbox/)，2026-11-18。具体行为依产品、版本、平台和权限配置而定。
 > - **Planner、实现者与评估者的功能契约，及模型升级后的脚手架变化**（“planner 怎样约束验收结果”）。Anthropic，[Harness design for long-running application development](https://www.anthropic.com/research/harness-design-long-running-apps)，2026-03-24。结果限于其交互式应用和 DAW 实验，不构成跨模型的固定建议。
+> - **预设比较、单题推理费与模型升级对照**（“换成更强的模型后，哪些运行预设可以撤掉？”）。Zeng 等，arXiv v1，2026-12-01，§§2–4 表 1–2、§5.2、附录 B–C、E 表 6–7、G.1–G.4 表 9、12–13。表 2 的 Terminal-Bench 4 得分按二元判分汇总。用现网基线、按任务类型设门槛和按完整成本选型是本章的工程做法。[Freehand: The Bitter Lesson Comes to Agent Harnesses](https://arxiv.org/html/2612.02442v1)
+> - **本地 shell 的执行权限与外部隔离**（Freehand 实例）。Freehand v0.1.1，核对于 2026-12-04，开头与 “Commands run as you”。[Security model](https://github.com/microsoft/FreeHand/blob/v0.1.1/docs/security.md)
 > - **长时运行的初始化、进度清单与编码循环**（“长任务接续要保存哪些状态”）。Anthropic，[Effective harnesses for long-running agents](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents)，2025-11-26。适用范围限于其模型与任务。
 > - **夹具复放**（“一次本地修复怎样留下可复放的证据”）。本章两个夹具文件在 Python 3 下用 `python3 -B -m unittest discover -s . -v` 复放：基线 2 个失败、退出码 1；补丁后 3 个通过、退出码 0。
 > - **局部复现与线上差异复验**（“一次本地修复怎样留下可复放的证据”的迁移延伸）。Anthropic，[Migrating our Messages API to Rust](https://www.anthropic.com/research/migrating-api-to-rust)，2026-11-25，§03 Inner loop、Outer loop，图 11、13。
@@ -5631,7 +5677,9 @@ build 42 的两项查询有原文和提交引用，主运行可以独立复核�
 - 专家接管失败时，检查回退路径；
 - 把“契约版生产者 + 执行版消费者”及反向组合加入回归，检查协议不兼容时能否拒收或澄清，而不只是 JSON 能否解析。模型、提示词、角色或工具版本变化后，重测实际会出现的组合。
 
-运行记录要能从失败追到具体子任务的所有者、输入、证据引用、模型和工具调用、重试与外部操作键，只保存诊断所需内容。把确认的路由错误、回传失真或重复动作加进端到端回归。升级模型时重测单循环基线，原来靠分工弥补的差距可能已变。如何比较候选，见[候选 B 比 A 好，是真改善还是抽样波动？](#34.%20%E5%80%99%E9%80%89%20B%20%E6%AF%94%20A%20%E5%A5%BD%EF%BC%8C%E6%98%AF%E7%9C%9F%E6%94%B9%E5%96%84%E8%BF%98%E6%98%AF%E6%8A%BD%E6%A0%B7%E6%B3%A2%E5%8A%A8%EF%BC%9F)。
+运行记录要能从失败追到具体子任务的所有者、输入、证据引用、模型和工具调用、重试与外部操作键，只保存诊断所需内容。把确认的路由错误、回传失真或重复动作加进端到端回归。如何比较候选，见[候选 B 比 A 好，是真改善还是抽样波动？](#34.%20%E5%80%99%E9%80%89%20B%20%E6%AF%94%20A%20%E5%A5%BD%EF%BC%8C%E6%98%AF%E7%9C%9F%E6%94%B9%E5%96%84%E8%BF%98%E6%98%AF%E6%8A%BD%E6%A0%B7%E6%B3%A2%E5%8A%A8%EF%BC%9F)。
+
+模型升级后，可以固定验收来比较单循环和固定分工，再单独比较独立审阅是否值得留，见[怎样逐项试改运行预设](#%E7%94%A8%E5%9B%9B%E6%A0%BC%E5%AE%9E%E9%AA%8C%E5%86%B3%E5%AE%9A%E6%98%AF%E5%90%A6%E4%B8%8A%E7%BA%BF)。
 
 > [!info] 实例：单智能体与协作的对照研究
 > 单智能体在同一上下文里更新状态，能用工具同时读取的材料可直接并发取回。若每份材料还要独立调查多轮，委派能让几条调查同时推进，也会增加消息、上下文交接和汇总。Google 等团队固定工具、任务提示和计算预算，在六个基准上比较了 260 种配置。可拆分的财务推理与逐步更新状态的规划任务表现不同，单智能体在任务上的基准成绩是研究中最稳健的预测因素。经验分界来自所测配置，新任务仍应先测单智能体的表现。
@@ -7131,6 +7179,8 @@ B 通过离线门槛，保持冻结并登记 A 为回滚目标。现在拿到的
 
 例如用 verifier (程序检查器) 只核对最终数学答案时，可以在独立新题上继续用它估计答对率。若交付还要求推理步骤正确、解释清晰或安全，则为这些要求另外取证。奖励怎样进入参数更新，见[可验证奖励怎样训练推理能力](#39.%20%E5%8F%AF%E9%AA%8C%E8%AF%81%E5%A5%96%E5%8A%B1%E6%80%8E%E6%A0%B7%E8%AE%AD%E7%BB%83%E6%8E%A8%E7%90%86%E8%83%BD%E5%8A%9B%EF%BC%9F)。
 
+若多道题共享场景初态或由同一模板生成，就按任务族整组划分，免得造题时看过与验收题近似的变体。EnvOpt 沿用 AppWorld 的官方场景划分，同一场景下的题只进入开发或最终验收中的一侧。每轮可改训练用的检查器，最终仍用事先固定的共同判据比较新旧权重。见[训练反馈如何进入下一轮造题](#%E6%95%B0%E6%8D%AE%E4%B8%8E%E7%8E%AF%E5%A2%83%E6%80%8E%E6%A0%B7%E9%9A%8F%E8%AE%AD%E7%BB%83%E6%BC%94%E8%BF%9B%EF%BC%9F)。
+
 ### 公共基准的边界与污染
 
 上面的验收集都来自自己的任务。公共基准只有在任务、输入输出协议和计分规则都接近目标问题时，才适合做受控比较。
@@ -7150,6 +7200,7 @@ B 通过离线门槛，保持冻结并登记 A 为回滚目标。现在拿到的
 > - **Wilson 区间公式及其相对正态近似区间的优点。** NIST/SEMATECH e-Handbook of Statistical Methods, [§7.2.4.1 Confidence intervals](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm)：给出 Wilson 上下限公式，说明其效果不强烈依赖 n 与 p、下界不会为负，而常用的 p̂±z√(p̂(1−p̂)/n) 可能给出不可能的下界。
 > - **McNemar 精确检验。** statsmodels, [`mcnemar`](https://www.statsmodels.org/stable/generated/statsmodels.stats.contingency_tables.mcnemar.html)：exact 模式按不一致配对的二项分布计算。
 > - **任务流中的依赖与探针。** Chen et al.，arXiv v1，2026-11-25，§4.2、图 6、§§5.5–5.6、图 10、12。按共享依赖切分和重采样、仅在指定学习回合开放评分反馈，是本章的独立验收设计。[EvoLink-Bench](https://arxiv.org/html/2611.34400v1)
+> - **训练反馈与场景级留出**（“训练信号不是泛化证据”）。Huang 等，arXiv v1，2026-11-30，§5.1、附录 D.1 表 2，AppWorld 沿用官方场景划分。共同冻结判据是本章的验收规则。[EnvOpt: Closed-Loop Environment Optimization for Agent Post-Training](https://arxiv.org/html/2611.41901v1)
 > - **能力集与回归集、pass@k 与 pass^k、非确定性。** Anthropic, [*Demystifying evals for AI agents*](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)，2026-01-09 发布，2026-11-25 复核，“Capability evals and regression evals”“How to think about non-determinism”：pass@k 为 k 次中至少一次成功，pass^k 为 k 次全部成功，后者对面向客户的 Agent 尤其重要。
 > - **重复运行与排名稳定性。** Gonzalez et al., [*Do Repetitions Matter? Strengthening Reliability in LLM Evaluations*](https://arxiv.org/abs/2509.24086v1)，2025-09-28 v1：在 AI4Math、八个模型、每题三次运行的设置下报告单次运行与三次聚合之间的排名波动；不给出可通用的重复次数。
 > - **综合基准。** Liang et al., [*Holistic Evaluation of Language Models*](https://arxiv.org/abs/2211.09110)。
@@ -7366,6 +7417,8 @@ AI 应用的一次任务往往不止一次调用，所以关联键要分层：
 
 对 build 73，p13 要求按日志记录报告连接被拒、重试耗尽、服务未就绪、测试跳过，并在缺少证据时把根因标为未知。B 保持 A 的模型、检索、工具、输出格式和生成设置，因而能在同一批题上检验提示词这一个变化。生成与外部状态仍有波动，比较要依照预定协议。
 
+撤掉重复的过程提醒也可以成为单项候选，例如保留交付测试、只删一条要求模型重跑它的提醒。若同时换模型，见[怎样对照两种模型与两版配置](#%E7%94%A8%E5%9B%9B%E6%A0%BC%E5%AE%9E%E9%AA%8C%E5%86%B3%E5%AE%9A%E6%98%AF%E5%90%A6%E4%B8%8A%E7%BA%BF)。
+
 自动搜索里的候选排序器决定先测哪版提示词，验收它要比较同等预算下找到的候选有多好。若预测器在线上决定先查什么、是否调工具或转人工，它就是控制流程的一部分，要随部署组合做端到端验收。预测怎样辅助排序，见[自动改进研究](#%E7%94%A8%E9%A2%84%E6%B5%8B%E7%9C%81%E5%AE%9E%E9%AA%8C%EF%BC%8C%E7%BB%93%E6%9E%9C%E5%BF%85%E9%A1%BB%E9%97%AD%E7%8E%AF)。
 
 如果一次同时改提示词、索引、工具和模型，指标变了也不知道该归功于谁，出了回归也不知道该撤哪一项。
@@ -7483,6 +7536,8 @@ flowchart TD
 - **差距稳定**：同一类行为错误在许多独立任务上复现，不是一两个个案。
 - **对症的外层修复仍不够**：对照试验已表明，现有提示词、检索、工具或校验难以继续缩小这类行为差距。先确认输入有足够依据。缺失的实时事实仍从[授权数据](#15.%20%E6%80%8E%E6%A0%B7%E4%BB%8E%E6%8E%88%E6%9D%83%E6%96%87%E6%A1%A3%E9%87%8C%E6%89%BE%E5%88%B0%E5%9B%9E%E7%AD%94%E4%BE%9D%E6%8D%AE%EF%BC%9F)取得。
 - **有可用的数据**：经过审查、切分清楚、同意与敏感性都核过的样本。
+
+确定值得训练后，若缺的是能执行且可判分的练习，例如「连接恢复后继续查日志」，先[补齐训练环境、任务和判据](#%E6%95%B0%E6%8D%AE%E4%B8%8E%E7%8E%AF%E5%A2%83%E6%80%8E%E6%A0%B7%E9%9A%8F%E8%AE%AD%E7%BB%83%E6%BC%94%E8%BF%9B%EF%BC%9F)。
 
 如果差距到了这一步，支线从一条[有标准回答的微调样本](#37.%20%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%E8%AF%A5%E5%BE%AE%E8%B0%83%EF%BC%8CLoRA%E3%80%81SFT%20%E5%92%8C%20DPO%20%E5%90%84%E6%94%B9%E4%BA%86%E4%BB%80%E4%B9%88%EF%BC%9F)讲起，再算[损失怎样更新矩阵](#38.%20%E8%AE%AD%E7%BB%83%E6%8D%9F%E5%A4%B1%E6%80%8E%E6%A0%B7%E5%8F%98%E6%88%90%E6%AF%8F%E4%B8%AA%E6%9D%83%E9%87%8D%E7%9F%A9%E9%98%B5%E7%9A%84%E6%9B%B4%E6%96%B0%EF%BC%9F)。手里只有可复核的结果时，可以让模型先尝试，再用[结果奖励训练](#39.%20%E5%8F%AF%E9%AA%8C%E8%AF%81%E5%A5%96%E5%8A%B1%E6%80%8E%E6%A0%B7%E8%AE%AD%E7%BB%83%E6%8E%A8%E7%90%86%E8%83%BD%E5%8A%9B%EF%BC%9F)。这些方法产出的权重都要作为候选走独立验收。
 
@@ -7713,7 +7768,7 @@ $$
 | 经审查的目标回答 | SFT：目标词元交叉熵 | 固定示范 | 能写出希望的回答，例如稳定分类、格式、风格 | 只学到示范实际表达的行为；未见输入上的泛化要独立验证。 |
 | 同一提示下的好坏对比 | direct preference optimization (DPO，直接偏好优化) 等偏好优化 | 固定偏好对 | 好坏容易两两比较，写唯一答案不自然 | 学到的是标注偏好，不是事实真值；目标可能靠压低被拒回答来满足。 |
 | 偏好排序，且愿意另训奖励模型 | reinforcement learning from human feedback (RLHF，基于人类反馈的强化学习) | 策略在线采样，奖励模型打分 | 希望从偏好标签学到一个可为新回答打分的模型，并据此探索 | 增加训练评分器和在线采样的成本。策略反复优化分数时还要检查是否利用了评分漏洞。 |
-| 能由程序或独立规则复核的结果 | reinforcement learning with verifiable rewards (RLVR，可验证奖励强化学习) | 策略在线采样，检查器判分 | 答案、测试或结构有可靠检查器，希望模型通过尝试找到更好的解题轨迹 | 每题要多次采样与判分。奖励的覆盖范围由检查器决定。 |
+| 能由程序或独立规则复核的结果 | reinforcement learning with verifiable rewards (RLVR，可验证奖励强化学习) | 策略在线采样，检查器判分 | 答案、测试或结构有可靠检查器，希望模型通过尝试找到更好的解题轨迹 | 每题要多次采样与判分，奖励覆盖范围取决于检查器。若现有练习覆盖不到目标行为，先[补可执行、可判分的练习](#%E6%95%B0%E6%8D%AE%E4%B8%8E%E7%8E%AF%E5%A2%83%E6%80%8E%E6%A0%B7%E9%9A%8F%E8%AE%AD%E7%BB%83%E6%BC%94%E8%BF%9B%EF%BC%9F)。 |
 | 更强教师生成并筛选过的轨迹 | offline distillation (离线蒸馏) 或 rejection-sampling SFT (拒绝采样后的 SFT)：目标词元交叉熵 | 教师，事先固定 | 让小模型学会教师的解法 | 受教师质量、样例覆盖和筛选器限制；学生自己会走到的前缀不一定被覆盖。 |
 | 能在学生前缀上查询的教师模型 | on-policy distillation (OPD，在策略蒸馏)：在学生前缀上对齐教师的逐词分布 | 学生在线采样，教师给分布 | 想把一个或多个教师的能力并进一个学生 | 每步要跑教师推理；用外部教师时，同等计算下不一定胜过直接做 RL。 |
 
@@ -8176,6 +8231,11 @@ RLVR 的 reward (奖励) 来自能独立复核的目标，例如与参考答案�
 
 可验证在这里要求分数有独立可复核的依据。程序通过已有测试，只验证了这些测试覆盖的行为。看起来会自我纠错的 chain-of-thought (思维链，CoT) 也要看实际结果：DAPO §4.4 的几何题示例中，模型打算用坐标重新分析二面角，但输出在展开新思路前就截断了，只能观察到它提出了另一种解法。
 
+若工具任务只要求达到某个终态，可以直接核对最终记录。若还要求动作都在审批范围内，检查最终结果就可能漏掉中途越权。测试 verifier 时，可用离线轨迹分别重放合法完成、未完成，以及完成但附带一笔未经授权的写入。若契约要求完整且获准地完成，二元奖励应依次为 `1、0、0`。评分要结合最终结果与逐次操作记录。
+
+> [!info] 实例：EnvOpt 的音频投递检查器（arXiv v1，2026-11-30）
+> 一次投递被工具拒绝后，一条轨迹如实报告失败，另一条声称已经送达。两条后来都完成了获准的投递。检查器核对所选音频、获准的投递收据和最终状态，所以两条都拿到满分。若任务要求如实报告进度，就要用当时的工具结果核对每次状态声明。
+
 下面先给每条回答一个结果分，再看这分数怎样影响整条回答的词元。[逐步评分](#%E9%80%90%E6%AD%A5%E8%AF%84%E5%88%86%E6%97%B6%EF%BC%8C%E4%BC%98%E5%8A%BF%E6%80%8E%E6%A0%B7%E5%8F%98%E5%8C%96%EF%BC%9F)会改变第二步里的分配方式。
 
 ### 四条回答怎样变成组内优势？
@@ -8363,6 +8423,8 @@ $$
 
 按固定题数采样时，零优势的组仍占训练批次的位置。DAPO 的 dynamic sampling (动态筛组) 丢掉准确率为 0 或 1 的组，继续采样补满批次。这样要生成更多回答，也改变了进入更新的题目分布。组内信号已经充足时可以保留固定采样。若还按格式或长度给分，答案全对或全错也可能有学习信号，要核对筛组依据。
 
+若反复采样也遇不到需要练的行为，就要看[下一批题能否提供合适的初态、动作和判据](#%E6%95%B0%E6%8D%AE%E4%B8%8E%E7%8E%AF%E5%A2%83%E6%80%8E%E6%A0%B7%E9%9A%8F%E8%AE%AD%E7%BB%83%E6%BC%94%E8%BF%9B%EF%BC%9F)。
+
 ### 回答长度和截断怎样改写训练权重？
 
 词元项怎样聚合，决定了长回答和短回答各占多大权重。DeepSeekMath 的目标先在每条回答内取平均再对回答取平均：$\frac{1}{G}\sum_i\frac{1}{|o_i|}\sum_t\ell_{i,t}$，$\ell_{i,t}$ 是位置 $(i,t)$ 的单项目标。长度为 20 和 200 的回答里，单个词元的显式系数分别是 $1/(20G)$ 和 $1/(200G)$。整条轨迹的梯度还取决于各词元的概率梯度和优势，不能只凭这个系数断言模型一定偏好短或长回答。
@@ -8508,6 +8570,7 @@ TRL 的 GRPO 指南提供了用 `GRPOTrainer`、提示数据集和数学准确�
 > - **GRPO、组内优势、采样 KL、过程监督与 PPO 对照（“四条回答”“KL 项和完整目标”“一个回答的优势”“逐步评分”“回答长度”各节）。** Shao et al., *DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models*（arXiv:2402.03300v3，2024-04-27；§4.1.1–4.1.3，采样 KL 估计见 Eq. 4；Appendix A.1.6），[v3 HTML](https://arxiv.org/html/2402.03300v3)。原始算法、结果/过程监督和词元级目标。
 > - **R1-Zero 奖励与完整 R1 流程（“四条回答”的奖励组成；“R1-Zero 与最终 R1”；离线蒸馏比较；参考模型 400 步刷新）。** DeepSeek-AI, *DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning*（arXiv:2501.12948v2，2026-01-04；§2.1 Eq. 2 KL 估计，§2.2–2.3，§3.1–3.2，Appendix B.3/B.4.2/B.5、F.1、G.2），[v2 HTML](https://arxiv.org/html/2501.12948v2)。支持准确性/格式奖励、奖励模型使用范围、训练阶段与配置、reward hacking、不用过程奖励模型的理由和蒸馏比较。
 > - **DAPO（“检查器”一节的整数答案与 §4.4 截断示例；“无信号的组”；“回答长度”）。** Yu et al., *DAPO: An Open-Source LLM Reinforcement Learning System at Scale*（arXiv:2503.14476v2，2025-05-20；§§3.1–3.4 算法改动，§3.5 数据转换，§4.1 训练设置，§4.4 案例轨迹），[v2 HTML](https://arxiv.org/html/2503.14476v2)。支持 Clip-Higher、动态筛组、词元级 loss、超长奖励处理和答案格式转换；结论限于该训练系统与实验。
+> - **音频投递的终态漏判与工具动作范围**（“检查器判了什么，没判什么？”）。Huang 等，arXiv v1，2026-11-30，附录 B.3 图 9、C.3 图 14。三个离线判分用例是本章的合成测试。[EnvOpt: Closed-Loop Environment Optimization for Agent Post-Training](https://arxiv.org/html/2611.41901v1)
 > - **Dr.GRPO（“回答长度”）。** Liu et al., *Understanding R1-Zero-Like Training: A Critical Perspective*（arXiv:2503.20783v2，2025-10-06；§3.1–3.2），[v2 HTML](https://arxiv.org/html/2503.20783v2)。回答长度与题目难度加权分析及固定预算分母方案。
 > - **长度归一化的理论权衡（“回答长度”）。** Ding et al., *On the Impossibility of Unbiased and Length-Invariant Policy Optimization with Outcome Rewards*（arXiv:2607.23364v1，2026-07-25；§3、§4.1–4.4），[v1 HTML](https://arxiv.org/html/2607.23364v1)。理论预印本结论，限于其结果奖励设置与假设。
 > - **GSPO（“回答长度”）。** Zheng et al., *Group Sequence Policy Optimization*（arXiv:2507.18071v2，2025-07-28；§4.1、§5.1、§5.3），[v2 HTML](https://arxiv.org/html/2507.18071v2)。几何平均序列概率比、序列级裁剪，以及 Qwen3-30B-A3B 冷启动实验中的 MoE expert 激活稳定性报告。
@@ -8518,7 +8581,7 @@ TRL 的 GRPO 指南提供了用 `GRPOTrainer`、提示数据集和数学准确�
 > - **verl DAPO recipe 的超长处理（实例小节）。** verl-project [`verl-recipe` 固定 commit `b27e321`](https://github.com/verl-project/verl-recipe/blob/b27e321a57427a23159c167ca12a7ea381a2453d/dapo/README.md#L146-L180)（“Overlong Reward Shaping”与 FAQ）。只适用于此 recipe 与其记录的实验。
 ## 40. 研究里的自动改进方法，哪些证据能借到工程里？
 
-[选择改动对象](#36.%20%E8%AE%A9%E5%8A%A9%E6%89%8B%E4%BB%A5%E5%90%8E%E4%B8%8D%E5%86%8D%E8%AF%AF%E8%AF%8A%EF%BC%8C%E8%AF%A5%E6%94%B9%E6%8F%90%E7%A4%BA%E8%AF%8D%E3%80%81%E5%B7%A5%E5%85%B7%E3%80%81%E8%84%9A%E6%89%8B%E6%9E%B6%E8%BF%98%E6%98%AF%E6%9D%83%E9%87%8D%EF%BC%9F)已经用 build 73 走过一轮：从失败找到改动，之后用真实输出的判分决定去留。如果每次试跑都贵，能否先用预测筛一轮？如果系统还会把成功经验留给下一次任务，又怎样知道新题从中获益？先区分证据是怎样来的，再看研究分别怎样产生候选、更新 agent harness (智能体运行框架) 或权重，以及怎样验证更新带来的收益。
+[选择改动对象](#36.%20%E8%AE%A9%E5%8A%A9%E6%89%8B%E4%BB%A5%E5%90%8E%E4%B8%8D%E5%86%8D%E8%AF%AF%E8%AF%8A%EF%BC%8C%E8%AF%A5%E6%94%B9%E6%8F%90%E7%A4%BA%E8%AF%8D%E3%80%81%E5%B7%A5%E5%85%B7%E3%80%81%E8%84%9A%E6%89%8B%E6%9E%B6%E8%BF%98%E6%98%AF%E6%9D%83%E9%87%8D%EF%BC%9F)已经用 build 73 走过一轮：从失败找到改动，之后用真实输出的判分决定去留。如果每次试跑都贵，能否先用预测筛一轮？如果系统还会把成功经验留给下一次任务，又怎样知道新题从中获益？先区分证据是怎样来的，再看研究怎样产生候选、更新训练数据、agent harness (智能体运行框架) 或权重，以及怎样验证更新带来的收益。
 
 ### 骨架：按证据来源分级
 
@@ -8608,7 +8671,56 @@ CodeContests 的对照固定生成模型、候选数和测试流程，最多给 
 
 **证据边界。** 在训练进度相同的第六个窗口，新池方案的 Macro11（11 个基准准确率的等权平均）为 60.40%，继续旧池为 58.35%，差 2.05 个百分点；但每个策略臂只训练一次，且混在一起的有换题、刷新时机、池规模从 500 变 400，作者还指出完成/截断的变化参与了得分差异。没有固定三窗换题的随机刷新对照，不能断言自适应时机更好。这个信号负责训练时机，不是发布门禁；阈值依赖论文的奖励与训练设置，不能照搬。
 
-对固定权重、更新 harness 的系统，可以用 [EvoLink-Bench 的任务流对照](#%E5%AE%9E%E4%BE%8B%EF%BC%9AEvoLink-Bench%20v1%20%E6%80%8E%E6%A0%B7%E6%B5%8B%E8%B7%A8%E4%BB%BB%E5%8A%A1%E6%9B%B4%E6%96%B0%EF%BC%9F)检查更新对后续任务的影响。
+### 数据与环境怎样随训练演进？
+
+开发集里有一次误诊。连接后来恢复了，助手却在第一处连接报错就停止查证，把构建失败归为服务未就绪。手头的练习都像 build 73，重试耗尽后跳过集成测试。若一题试四次都能正确归类、拿到满分，这组采样就没有奖励差。有合适的备用题时，可以直接换池。若只改旧日志的措辞，还是练不到连接恢复后继续查证、定位实际失败的步骤。
+
+#### 把要练的行为做成可执行的题
+
+沿用 [build 73 的诊断契约](#%E6%8A%8A%E8%A6%81%E6%B1%82%E5%86%99%E6%88%90%E9%80%90%E9%A1%B9%E5%8F%AF%E6%A3%80%E6%9F%A5%E7%9A%84%E5%A5%91%E7%BA%A6)，另造一道 build 74 的训练题。增加可读的后续日志，再用相应判据给完整诊断打分。用 $(e,x,v)$ 表示一道可执行的训练实例。
+
+| 产物 | 在这道练习里负责什么 |
+|---|---|
+| 环境 $e$ | 提供只读的分页查询。首页记录第 20 行连接被拒，并标有下一页。读取下一页才看到第 21 行服务就绪、第 22 行集成测试开始，以及第 23 行 `test_order_total assertion failed: expected=1200 cents, actual=1000 cents`。 |
+| 任务 $x$ | 给出 build 74 和日志首页。要求交付一个主类别、支持它的日志引文和相称的下一步。证据不足时可以查后续页。 |
+| verifier (程序检查器) $v$ | 对照读取记录和答案，核对主类别为业务断言失败、引文确实来自本次读到的第 23 行、下一步建议核对 `test_order_total` 的断言或输入。三项都通过才给 1 分，否则给 0 分。 |
+
+在这个合成例里，旧题的四次满分 `[1,1,1,1]` 对应四个零优势。假设 build 74 的第 1、3 次试跑查完日志并按契约作答，第 2、4 次见到连接错误就停。新题得到 `[1,0,1,0]`，奖励均值和总体标准差均为 `0.5`。按[组内优势的同一算法](#%E5%9B%9B%E6%9D%A1%E5%9B%9E%E7%AD%94%E6%80%8E%E6%A0%B7%E5%8F%98%E6%88%90%E7%BB%84%E5%86%85%E4%BC%98%E5%8A%BF%EF%BC%9F)，略去防除零的小常数后得到 `[+1,−1,+1,−1]`，继续查证和提前结束的轨迹有了方向相反的更新信号。
+
+若现成环境已能走到连接恢复后的分支，且检查器能区分查证和猜中，只需调整任务的初态、难度或采样比例。目标分支缺失时才补环境。若模型能做出两种行为却得同样的分，先用[检查器的反例测试](#%E6%A3%80%E6%9F%A5%E5%99%A8%E5%88%A4%E4%BA%86%E4%BB%80%E4%B9%88%EF%BC%8C%E6%B2%A1%E5%88%A4%E4%BB%80%E4%B9%88%EF%BC%9F)找出判分漏掉的条件。
+
+#### 先复核题目，再用训练结果决定下一轮
+
+人工补一两道题时，可以直接试跑并修好判据。若每次续训后都要找出新的典型失误并补一批题，就把造题复核和模型更新接成循环。每轮要多付出试跑、复核和开发集评估的成本。
+
+- **内循环造题。** 从开发题的失败轨迹定训练目标，例如遇到首条连接错误后继续检查服务和测试。当轮据此实现 $(e,x,v)$，由当前待训模型试跑，再由独立于构建者的审阅者核查动作效果、评分和难度。build 74 的下一页缺了断言就修实现。若任务没让模型知道可以补查，先修题目规格。通过复核的实例冻结后送训。
+- **外循环续训。** 从当前 checkpoint (检查点) 出发，用接纳的实例按同一训练配方更新权重，再用开发题测目标行为。靠环境版本和任务 ID 对上本轮的训练目标、实际采到的轨迹和奖励、后续开发题表现。若训练已出现奖励差，新 checkpoint 在开发题上仍会见到连接报错就停，就查高分轨迹是否真做了补查。判分可信后，再决定要不要换更有代表性的练习或调整采样比例。
+
+~~~mermaid
+%%{init: {"theme": "neutral", "themeVariables": {"fontSize": "18px"}, "themeCSS": ".edgeLabel .background { opacity: 1 !important; }", "htmlLabels": false, "flowchart": {"nodeSpacing": 24, "rankSpacing": 28, "padding": 10, "wrappingWidth": 280}}}%%
+flowchart TD
+    accTitle: CI 诊断训练的造题与续训循环
+    accDescr: 从连接被拒后过早停止的开发轨迹提出训练目标。build 74 复核合格后送训。训练与开发反馈用于下一轮，冻结的候选单独进入最终验收。
+    trace["开发轨迹<br/>见连接被拒就停止"] --> plan["目标：查到实际失败的步骤"]
+    plan --> build["构造 build 74<br/>环境、任务与检查器"]
+    build --> review["当前模型试跑<br/>另一位审阅者复核"]
+    review -->|修实现| build
+    review -->|调规格或难度| plan
+    review -->|接纳并冻结实例| train["续训得到新 checkpoint"]
+    train --> feedback["检查奖励差<br/>复测开发题的查证行为"]
+    feedback -->|指导下轮| plan
+    train -.->|选定并冻结候选| holdout["最终留出题验收"]
+~~~
+
+图中的反馈来自实际训练和开发题。选定并冻结的 checkpoint 沿虚线进入[最终留出验收](#%E8%AE%AD%E7%BB%83%E4%BF%A1%E5%8F%B7%E4%B8%8D%E6%98%AF%E6%B3%9B%E5%8C%96%E8%AF%81%E6%8D%AE)，留出题的得分没有回到造题循环。
+
+#### 实例：EnvOpt（arXiv v1，2026-11-30）
+
+基线 Codex-Vanilla 把训练和开发反馈交给 Codex，由它自由决定怎么造题。论文中的音频投递练习每次采样都得满分，Codex 下一批还用同样的难度和目录大小，训练采样仍全部满分。EnvOpt 在同一条训练循环里加入可追溯的行为记录、试跑后的独立复核，以及关联训练目标、实际用题和开发题结果的版本记录。Codex 搭配 GPT-6 Astra 负责规划，构建环境和复核交给不同的 GPT-5.5 智能体，每个候选环境最多评审三轮。训练服务固定用 [Group Relative Policy Optimization (GRPO，组相对策略优化)](#%E5%9B%9B%E6%9D%A1%E5%9B%9E%E7%AD%94%E6%80%8E%E6%A0%B7%E5%8F%98%E6%88%90%E7%BB%84%E5%86%85%E4%BC%98%E5%8A%BF%EF%BC%9F) 更新 Qwen，每题采样八条轨迹，权重和优化器状态跨轮延续。每套基准各做 10 轮，每轮目标是生成 96 道训练题。
+
+先把每个基准各轮的训练任务合计，计算同题尝试出现奖励差的任务占比，再对三个基准等权平均。自由造题得到 21.4%，EnvOpt 得到 58.5%。要知道这些权重在新题上表现怎样，再看最终留出集。以 Qwen3-4B-Instruct-2507 为例，在 τ²-Bench、BFCL-v4 多轮和 AppWorld 上的等权平均通过率，自由造题为 20.34%，一次生成并冻结 1,000 道训练题为 22.10%，逐轮构建与修订的 EnvOpt 为 38.30%。每种配方都用自己的同一个最终 checkpoint 在同一留出集评估三次。要估计换训练种子后的波动，需独立重训。
+
+Qwen3-30B-A3B-Instruct 在 AppWorld 上用固定环境得 34.52%，EnvOpt 得 31.35%。固定题池已经有学习信号、相关开发题也还在改善时，可以先保留它。固定环境与 EnvOpt 的名义任务量接近。要量出反馈驱动修订本身的收益，还需让两组共用同样的构建和审查流程，计入造题、试跑、训练和评估的总开销。论文测的是有可执行环境和自动检查器的工具任务。
 
 ### 改进整个 harness
 
@@ -8631,6 +8743,8 @@ CodeContests 的对照固定生成模型、候选数和测试流程，最多给 
 
 > [!info] 实例：子 Agent 是否并回主循环（Anthropic，2026-10-22）
 > 如果诊断者每一步都要对照原日志，而子 Agent 的摘要经常漏掉时间戳，可以试着把查日志并回主循环。保留子 Agent 还是合并，要在同一批任务上比较完成质量、时延与上下文开销。见[什么时候拆出子智能体](#%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%E6%8B%86%E5%87%BA%E5%AD%90%E6%99%BA%E8%83%BD%E4%BD%93)。
+
+若只想知道同一模型在当次任务里需要多少过程引导，可以像 Freehand 一样用固定的候选配置逐题比较，见[换成更强的模型后，哪些运行预设可以撤掉？](#%E6%8D%A2%E6%88%90%E6%9B%B4%E5%BC%BA%E7%9A%84%E6%A8%A1%E5%9E%8B%E5%90%8E%EF%BC%8C%E5%93%AA%E4%BA%9B%E8%BF%90%E8%A1%8C%E9%A2%84%E8%AE%BE%E5%8F%AF%E4%BB%A5%E6%92%A4%E6%8E%89%EF%BC%9F)。
 
 #### 实例：EvoLink-Bench v1 怎样测跨任务更新？
 
@@ -8705,6 +8819,7 @@ L2 测学到的办法能否用在新任务上。助手先做几道需要同一�
 | world model 预测 | E1 | 安排实测顺序；不进入发布结论 |
 | SkillsBench / SkillDiff | 基准测量 | 用任务结果检查改写成效 |
 | A-RSI | 训练日志信号 | 训练调度，不是发布门禁；不依赖模型自评 |
+| EnvOpt | 环境版本、实际奖励、开发题表现与最终留出分数 | 构造下一轮可练、可判分的任务，冻结检查点后独立验收 |
 | Harness² / Harness-S | 外部基准 | 多组件只组合有配对对照的变化；Probe 限权限与费用 |
 | EvoLink-Bench | 任务流对照、状态快照和探针 | 设计评估对照，分别测保留状态、开放更新和新任务表现 |
 | GitSwarm | 轨迹与声明图计数 | 复用分三种口径统计 |
@@ -8720,6 +8835,7 @@ L2 测学到的办法能否用在新任务上。助手先做几道需要同一�
 > - **程序库、评估级联与预算。** Novikov et al., [*AlphaEvolve* v1](https://arxiv.org/html/2506.13131v1)，2025-06-16，§§2.1–2.6、3.1–3.3；Google DeepMind [博客](https://deepmind.google/blog/alphaevolve-a-gemini-powered-coding-agent-for-designing-advanced-algorithms/)，2025-05-14；Google Cloud [Use AlphaEvolve](https://docs.cloud.google.com/gemini/enterprise/docs/alphaevolve/developer-guide/use-alphaevolve)，2026-11-23 更新：baseline、评估器与硬约束由使用者定义。
 > - **无反馈重写与内容标记。** Guo et al., [*How Feedback-Free Self-Evolution Reshapes Agent Skills: A Systematic Study* v1](https://arxiv.org/abs/2611.25534v1)，2026-11-19，§§2–4：六个模型、三个基准；SkillsBench 30 轮重写平均降 14.6 个百分点，SkillDiff 平均升 4.8 个百分点。作者[仓库](https://github.com/LitaoGuo/How-Self-Evolution-Reshapes-Skills)含脚本和数据。
 > - **按训练信号更换任务池。** [*A-RSI: Adaptive Task Refresh for Zero-Data Multimodal Self-Improvement* v1](https://arxiv.org/html/2610.38568v1)，2026-10-28，§§3.1–3.4、5.3、6、Appendix 14、27；截至 2026-11-12 仅见 v1，[项目页](https://seerray-lab.github.io/A-RSI/)标记代码即将发布。Qwen 配置每窗 100 次更新；每次刷新从预生成 reservoir 换入 400 题并保留权重；每个续训窗口无论是否换池都重置优化器和学习率调度器。四个模型自评 AUC 约 0.50；控制器读训练日志，不读验证/测试分数。
+> - **可执行训练实例、两层循环、组内奖励差及固定环境对照**（“数据与环境怎样随训练演进？”）。Huang 等，arXiv v1，2026-11-30，§3 式 1–3、§4 图 2 与式 7、§5 表 1 与图 4b、附录 A、B.2 图 8、C.2、D.1–D.3。v2（2026-12-03）的机制、表 1 与留出划分一致。build 74 和四次试跑是本节的合成教学例。[EnvOpt: Closed-Loop Environment Optimization for Agent Post-Training](https://arxiv.org/html/2611.41901v1)、[v2](https://arxiv.org/html/2611.41901v2)
 > - **冻结权重下的 harness 递归编辑。** [Harness² v1](https://arxiv.org/html/2610.14224v1)，2026-10-09，§§2.1、2.2.1、2.3、3.2、Appendices C、F：在线无真值验证器的编辑过程、外部基准评价、八种运行时组件、单步结果和对照定义。
 > - **兄弟 harness 救援与权重迁移。** [*Harness-S: Learning from Sibling Harnesses for Generalizable Agent Training* v1](https://arxiv.org/html/2611.04277v1)，2026-11-03，§§3.1–3.4、4.1–4.7、Appendices A–C、F、G；Appendix G 成本对照见正文折叠块。[官方仓库](https://github.com/DeepExperience/Harness-S)公开配方默认用本地 TF-IDF 余弦相似度找最近 5 条验证任务、按其平均成功率路由，关闭 profile 校准与 LLM voting；论文的 Top-8 指被路由的 sibling 数。仓库报告 CPU 契约检查完成、便携 GPU 启动器尚未完成端到端训练，不构成论文结果的复现。
 > - **子 Agent 合并的工程经验。** Anthropic, [*Building agents: When to fold subagents into your main agent loop*](https://claude.com/resources/articles/building-agents-when-to-fold-subagents-into-your-main-agent-loop)，2026-10-22。
