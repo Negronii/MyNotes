@@ -272,7 +272,11 @@ oldest[0] === records[1];            // true：只是新顺序，行对象仍共
 
 ## 展平：flat 与旧写法的空位差异
 
-只有一层、且输入很小的稠密数组，用 `[].concat(...items)` 就能拼接。输入像下例那样有空位或多层时，外层展开会把空位变成 `undefined`，`concat` 又会保留里面的空位，而且一次只展一层。`flat(depth)` 返回展平后的新数组，由调用者选层数，默认一层。它跳过被访问层级中的空位。它只展平数组，不处理 `Set`。`flat(Infinity)` 不检测循环，深度仍要受控。
+只有一层、且输入很小的稠密数组，用 `[].concat(...items)` 就能拼接。`flat(depth)` 返回展平后的新数组，由调用者选层数，默认一层；可展开的元素必须是数组。`flat(Infinity)` 不检测循环，深度仍要受控。
+
+下图把两个空位放在不同的嵌套层，比较展开后拼接、`flat` 和按索引递归会留下哪些元素。
+
+![外层和内层各有一个空位，三种展平写法分别留下 undefined 和空位、只留下 1、留下两个 undefined 和 1](resources/sparse-array-flattening.svg)
 
 ~~~javascript
 const sparseNested = [, [, 1]];
@@ -282,9 +286,7 @@ sparseNested.flat(Infinity);    // [1]
 [1, [2, [3]], 4].flat(Infinity); // [1, 2, 3, 4]
 ~~~
 
-第一行结果可以拆成两步。`...sparseNested` 先交出两个实参 `undefined` 和 `[, 1]`，然后 `concat` 追加第一个值、拼接第二个数组，保留其中索引 `0` 的空位。`flat(Infinity)` 则在两层都跳过空位，只交出 `1`。
-
-另一种旧写法是递归循环。两层都按索引读取时，两个空位都会变成 `undefined`。嵌套极深时，递归还可能耗尽调用栈。
+`flat` 只跳过它访问的层中的空位。下面的递归循环会读取每层的所有索引，即使该索引没有元素；嵌套极深时还可能耗尽调用栈。
 
 ~~~javascript
 function flattenNested(items) {

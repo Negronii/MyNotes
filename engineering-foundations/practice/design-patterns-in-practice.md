@@ -181,7 +181,39 @@ console.log(validateDraftNode({ ...image, type: 'video' }));             // ['�
 
 **2. 文档内容靠不可变更新保护。** 复制列表只固定了接收者，不保护文档。每次提交都复制并冻结文档、节点、属性和子节点数组，画布和检查器只能读。`Object.freeze` 是浅冻结：示例的属性值只有字符串和数字，所以冻结到 `props` 为止；属性里若有嵌套对象，要逐层冻结或采用其他不可变约定。
 
-**3. 通知期间拒绝同步重入提交。** 假设画布收到 r17 时立刻请求再提交一次。若允许这次嵌套提交，检查器会先收到新产生的 r18。等内层通知结束，外层通知才继续把 r17 发给检查器，界面就会退回 r17。示例用 `#notifying` 拒绝这类同步提交，并在 `finally` 里恢复接收命令。
+**3. 通知期间拒绝同步重入提交。** 下图假设允许同步重入，画布只在收到 r17 时再提交一次。检查器每次都按收到的修订刷新，因此会先显示 r18，再退回 r17。
+
+~~~mermaid
+---
+config:
+  theme: neutral
+  sequence:
+    width: 112
+    actorMargin: 55
+    actorFontSize: 16
+    messageFontSize: 16
+    noteFontSize: 16
+    mirrorActors: false
+---
+sequenceDiagram
+    accTitle: 放开同步重入时的修订倒退
+    accDescr: 外层通知给画布发 r17 后暂停。画布请求嵌套提交 r18，检查器先收到 r18。内层返回后，原来的通知继续，把 r17 发给检查器。
+    participant O as 文档所有者
+    participant C as 画布
+    participant I as 检查器
+    Note over O: 已提交 r17
+    O->>C: 通知 r17
+    C->>O: r17 的回调内同步提交
+    Note over O: 已提交 r18<br/>r17 的分发等待回调返回
+    O->>C: 内层通知 r18
+    O->>I: 内层通知 r18
+    O-->>C: 内层提交返回
+    C-->>O: r17 的画布回调返回
+    O->>I: 外层继续通知 r17
+    Note over I: 显示从 r18 退回 r17
+~~~
+
+示例用 `#notifying` 拒绝这类同步提交，并在 `finally` 里恢复接收命令。
 
 **4. 监听器抛错会中断本轮。** 如果画布抛错，调用者收到异常，检查器尚未收到通知，此时 `owner.current` 已经是 r17。调用者需要辨认故障出在提交之后的通知阶段，重试时才能避免再插一次。若要求视图彼此不受影响，可以逐个捕获监听器异常，并约定怎样报告或重试。
 

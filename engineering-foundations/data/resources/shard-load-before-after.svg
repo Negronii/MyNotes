@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="482" viewBox="0 0 740 482" role="img" aria-labelledby="title desc">
+  <title id="title">搬走 acct-17 前后各节点的写入负载</title>
+  <desc id="desc">A 和 C 均保持 700 work/s。B 原为 1600，由 acct-17 的 1000 和其他账户的 600 组成，超 1200 的安全目标 400。搬迁后 B 为 600，D 为 1000。搬迁前后总量均为 3000 work/s。</desc>
+  <defs>
+    <style>
+      text { font-family: "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", Arial, sans-serif; font-size: 16px; fill: #203247; }
+      .muted { fill: #54677a; }
+      .small { font-size: 14px; }
+      .heading { font-size: 18px; font-weight: 650; }
+      .strong { font-weight: 650; }
+      .blue { fill: #235d90; }
+      .green { fill: #246c4e; }
+      .amber { fill: #86521e; }
+      .red { fill: #a23638; }
+    </style>
+  </defs>
+  <rect width="100%" height="100%" rx="12" fill="#fff"/>
+  <rect x="29" y="20" width="18" height="13" rx="2" fill="#235d90" stroke="#235d90"/>
+  <text x="54" y="32" class="small muted">其他账户</text>
+  <rect x="157" y="20" width="18" height="13" rx="2" fill="#e6a448" stroke="#b57729"/>
+  <text x="182" y="32" class="small amber">acct-17</text>
+  <text x="708" y="32" text-anchor="end" class="small muted">写入工作量（work/s）</text>
+  <text x="483.0" y="61" class="small red">每节点安全目标 1,200</text>
+  <path d="M115 74V437" fill="none" stroke="#dae3eb" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="115.0" y="459" text-anchor="middle" class="small muted">0</text>
+  <path d="M235 74V437" fill="none" stroke="#dae3eb" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="235.0" y="459" text-anchor="middle" class="small muted">400</text>
+  <path d="M355 74V437" fill="none" stroke="#dae3eb" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="355.0" y="459" text-anchor="middle" class="small muted">800</text>
+  <path d="M475 74V437" fill="none" stroke="#dae3eb" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="475.0" y="459" text-anchor="middle" class="small muted">1,200</text>
+  <path d="M595 74V437" fill="none" stroke="#dae3eb" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="595.0" y="459" text-anchor="middle" class="small muted">1,600</text>
+  <path d="M26 245H713" fill="none" stroke="#dae3eb" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="27" y="92" class="heading">搬迁前</text>
+  <text x="709" y="92" text-anchor="end" class="small muted">合计 3,000</text>
+  <text x="66" y="125" text-anchor="middle" class="strong">A</text>
+  <rect x="115" y="107" width="210.0" height="23" rx="2" fill="#235d90" stroke="none"/>
+  <text x="335.0" y="124" class="small muted">700</text>
+  <text x="66" y="159" text-anchor="middle" class="strong">B</text>
+  <rect x="115" y="141" width="180.0" height="23" rx="2" fill="#235d90" stroke="none"/>
+  <rect x="295.0" y="141" width="300.0" height="23" rx="2" fill="#e6a448" stroke="none"/>
+  <text style="fill:white" x="285.0" y="158" text-anchor="end" class="small">600</text>
+  <text x="445.0" y="158" text-anchor="middle" class="small">1,000</text>
+  <text x="605.0" y="158" class="strong red">1,600 · 超目标</text>
+  <text x="66" y="193" text-anchor="middle" class="strong">C</text>
+  <rect x="115" y="175" width="210.0" height="23" rx="2" fill="#235d90" stroke="none"/>
+  <text x="335.0" y="192" class="small muted">700</text>
+  <text x="66" y="227" text-anchor="middle" class="strong">D</text>
+  <text x="125.0" y="226" class="small muted">尚未加入</text>
+  <text x="27" y="278" class="heading">搬到 D 后</text>
+  <text x="709" y="278" text-anchor="end" class="small muted">合计 3,000</text>
+  <text x="66" y="311" text-anchor="middle" class="strong">A</text>
+  <rect x="115" y="293" width="210.0" height="23" rx="2" fill="#235d90" stroke="none"/>
+  <text x="335.0" y="310" class="small muted">700</text>
+  <text x="66" y="345" text-anchor="middle" class="strong">B</text>
+  <rect x="115" y="327" width="180.0" height="23" rx="2" fill="#235d90" stroke="none"/>
+  <text x="305.0" y="344" class="small muted">600</text>
+  <text x="66" y="379" text-anchor="middle" class="strong">C</text>
+  <rect x="115" y="361" width="210.0" height="23" rx="2" fill="#235d90" stroke="none"/>
+  <text x="335.0" y="378" class="small muted">700</text>
+  <text x="66" y="413" text-anchor="middle" class="strong">D</text>
+  <rect x="115.0" y="395" width="300.0" height="23" rx="2" fill="#e6a448" stroke="none"/>
+  <text x="425.0" y="412" class="small muted">1,000</text>
+  <path d="M475 72V437" fill="none" stroke="#a23638" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 4"/>
+</svg>

@@ -17,25 +17,24 @@
 
 ![合成报表项目的模块依赖关系](resources/build-tools-module-dependencies.svg)
 
-列表要调用 `formatRow`，所以输出的 JavaScript 需要保留它的实现。`rows.ts` 里的 `Column` 只用于类型标注，转换时擦除。`report.svg` 则要等构建器处理 `report.css` 时，才能从 `url()` 中发现。
+`package.json` 里的脚本启动构建工具。Vite 默认从项目根目录的 HTML 找入口，本例给 Webpack 显式设置 `entry: "./index.html"`。resolver (模块解析器)根据导入方和导入语句定位文件，例如从 `main.ts` 所在目录找 `./rows.ts`。转换时擦除仅用于类型标注的 `Column`，而列表用到的 `formatRow` 会进入 JavaScript 产物。
 
-构建器从入口出发扩展这张图，再把图变成文件：
+下图接着这张源码依赖图，追踪构建器怎样把依赖交付成文件，以及浏览器何时请求这些文件。
 
-1. **确定入口。** `package.json` 里的脚本启动构建工具，工具从 `index.html` 开始读取源码。Vite 默认用项目根目录的 HTML，本例给 Webpack 显式设置 `entry: "./index.html"`。
-2. **递归发现依赖。** resolver (模块解析器)先按导入方和导入语句定位文件，例如从 `main.ts` 所在目录找 `./rows.ts`。工具读取并转换定位到的文件，再从转换结果找导入和资源引用，把新发现的文件加入待处理队列。于是扫到 `report.css` 时，队列里又多了 `report.svg`。
-3. **优化并分块。** 依赖找齐后，tree shaking (摇树优化)尝试移除无用代码。code splitting (代码分割)把要一起交付的模块分成 chunk (代码分块)，本例把列表用的代码放在初始 chunk，把编辑器留在异步 chunk。实际分组还受 Webpack `optimization.splitChunks` 等规则影响。
-4. **生成文件并改写引用。** 构建器给每个产物定下文件名，把源文件引用改成产物之间的引用。也可以额外写一份 manifest (构建清单)，供集成工具查询某个源码入口对应哪些生成文件。哈希文件名怎样支撑缓存见[发布新版本时，怎样让缓存和还开着的旧页面都不出错？](hashed-release-and-caching.md)。
-5. **部署并运行。** 把产物放到页面实际请求的 public path (公开路径)下。浏览器按 HTML 请求初始 JS 和 CSS，再沿它们的引用取得图标和编辑器。
+~~~mermaid
+%%{init: {"flowchart": {"rankSpacing": 30, "nodeSpacing": 42, "wrappingWidth": 360}}}%%
+flowchart TD
+  I["1 · 从 index.html 找入口 main.ts"]
+  I --> D["2 · 解析和转换文件<br/>追踪 import 和 CSS url()，递归处理新依赖"]
+  D --> C["3 · 摇树优化并分块<br/>列表进初始 chunk，编辑器进异步 chunk"]
+  C --> O["4 · 写出 HTML、JS、CSS 和图标<br/>将引用改为产物 URL"]
+  O --> P["5 · 把产物部署到 /reports/"]
+  P -->|"打开生成的 HTML"| L["加载初始 JS 和 CSS"]
+  L -->|"CSS 中的 url()"| G["请求图标"]
+  L -->|"点编辑时运行 import()"| E["按需加载编辑器 chunk"]
+~~~
 
-构建时发现的关系和浏览器运行时的请求是两件事：
-
-| 源码或入口 | 构建时发现的关系 | 浏览器何时请求生成文件 |
-|---|---|---|
-| `index.html` | Vite 默认入口；Webpack 显式指定 | 取得页面 HTML 时 |
-| `src/main.ts` | HTML 的 module script 引入 | 页面启动时加载生成的初始 JS |
-| `src/rows.ts`、`src/report.css` | `main.ts` 静态导入 | 跟随初始 JS 与 CSS 加载 |
-| `src/report.svg` | CSS 解析发现的 `url()` | 本例从 CSS 取得图标的 URL 后请求 |
-| `src/editor.ts` | 点击处理器里的动态 `import()` | 本例第一次打开编辑抽屉时 |
+tree shaking (摇树优化)尝试移除无用代码。code splitting (代码分割)将要一起交付的模块分成 chunk (代码分块)，实际分组还受 Webpack `optimization.splitChunks` 等规则影响。部署时，产物要放在页面实际请求的 public path (公开路径)下；manifest (构建清单)可额外记录每个源码入口对应的产物，供集成工具读取。哈希文件名怎样支撑缓存见[发布新版本时，怎样让缓存和还开着的旧页面都不出错？](hashed-release-and-caching.md)。
 
 ## 动态 import() 为什么在构建期就是一条异步边？
 

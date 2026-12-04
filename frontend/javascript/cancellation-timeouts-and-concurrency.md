@@ -74,7 +74,7 @@ function timeLimit(fn, millis) {
 > - 函数同步抛错时，立即构造一个拒绝的 `work`，竞速通过 Promise 处理器传播它并清掉计时器。
 > - 函数同步占用 80 ms，再返回一个已履行的 Promise。80 ms 里计时器无法抢占 JavaScript；同步代码让出后，`work` 的处理器是微任务，先于已到期的计时器任务运行，所以这次调用成功。50 ms 不是硬实时截止线。
 
-如果超时后还要停止 Fetch，可以设一个计时器，到期调用 `controller.abort()`，请求先结束则清理计时器。只需要超时信号时，可直接把 `AbortSignal.timeout(50)` 传给 Fetch，超时原因是名为 `TimeoutError` 的 `DOMException`。这里的 50 ms 按活动时间计，例如文档进入往返缓存时会暂停计时。需要主动中止或指定中止原因时，仍应保留自己的控制器。
+如果超时后还要停止 Fetch，可以设一个计时器，到期调用 `controller.abort()`，请求先结束则清理计时器。只需要超时信号时，可直接把 `AbortSignal.timeout(50)` 传给 Fetch，超时原因是名为 `TimeoutError` 的 `DOMException`。这里的 50 ms 按活动时间计，例如文档进入 back/forward cache (前进/后退缓存，BFCache) 时会暂停计时。需要主动中止或指定中止原因时，仍应保留自己的控制器。
 
 > [!info] TypeScript 的 this 参数不改变运行时调用
 > 显式 `this` 参数描述接收者，传参列表仍由 `Args` 表示。如果 `Result` 是原函数的返回类型，包装后得到 `Promise<Awaited<Result>>`：普通值变成履行值，原函数返回 Promise 时则采用它的结果。`Awaited` 的类型含义见[工具类型一章](./typescript-generics-and-utility-types.md#常用工具类型速查)。

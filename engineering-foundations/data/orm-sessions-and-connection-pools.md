@@ -127,7 +127,7 @@ def load_report(principal_id: str, requested_account_id: str, report_id: int):
 **事后定位的步骤：**
 
 1. 在 B 所在的**同一进程、同一个池**里，找出 B 等待期间处于借出状态、尚未归还的所有连接，包括 B 开始等待之前就已借出的连接。
-2. 按持有者的 ID 查应用 trace (链路追踪)，看它借出后在执行 SQL、等远端，还是做其他工作。
+2. 按持有者的 ID 查应用 trace (追踪)，看它持有连接期间是在执行 SQL、等待远端，还是做其他工作。
 3. 用 backend PID 对照故障当时采集的 `pg_stat_activity`。这张视图显示当前活动，故障结束后再查无法重建当时的等待。
 
 | 观察 | 判断 | 下一步 |

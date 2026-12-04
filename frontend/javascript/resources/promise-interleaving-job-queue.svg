@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="546" viewBox="0 0 740 546" role="img" aria-labelledby="title desc">
+  <title id="title">两个 Promise 链交替取出和排入微任务作业</title>
+  <desc id="desc">初始队列是输出 0 和输出 1。输出 0 排入采用，输出 1 排入输出 2；采用排入转发 4，输出 2 排入输出 3；转发 4 使输出 4 入队时，输出 3 已经在队首。之后输出 3、4、5、6。</desc>
+  <defs>
+    <marker id="shift" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0L8 4L0 8Z" fill="#7d93a8"/>
+    </marker>
+    <rect id="queued" width="140" height="32" rx="4" fill="#f2f5f9" stroke="#a4b4c5"/>
+    <rect id="added" width="140" height="32" rx="4" fill="#e7f0fb" stroke="#537eaa" stroke-width="1.7"/>
+  </defs>
+  <rect width="740" height="546" fill="#fff"/>
+  <g font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" fill="#20374d">
+    <text x="24" y="27" font-weight="600">本步执行的动作</text>
+    <text x="468" y="27" font-weight="600" text-anchor="middle">队首 · 下一个执行</text>
+    <text x="644" y="27" font-weight="600" text-anchor="middle">队尾</text>
+    <path d="M24 38H716" stroke="#dce5ee"/>
+    <g fill="none" stroke="#7d93a8" stroke-width="1.4" marker-end="url(#shift)">
+      <path d="M574 70L542 116"/>
+      <path d="M574 116L542 162"/>
+      <path d="M574 162L542 208"/>
+      <path d="M574 208L542 254"/>
+      <path d="M574 254L542 300"/>
+      <path d="M574 300L542 346"/>
+      <path d="M574 346L542 392"/>
+    </g>
+    <g>
+      <text x="24" y="76">同步注册两条链</text>
+      <text x="24" y="122">输出 0，返回 Promise.resolve(4)</text>
+      <text x="24" y="168">输出 1，安排下一个处理器</text>
+      <text x="24" y="214">采用：调用返回的 Promise 的 then</text>
+      <text x="24" y="260">输出 2，安排下一个处理器</text>
+      <text x="24" y="306">转发 4：履行第一条链的下游 Promise</text>
+      <text x="24" y="352">输出 3，安排下一个处理器</text>
+      <text x="24" y="398">输出 4，第一条链结束</text>
+      <text x="24" y="444">输出 5，安排下一个处理器</text>
+      <text x="24" y="490">输出 6，第二条链结束</text>
+    </g>
+    <g text-anchor="middle">
+      <g transform="translate(0 54)">
+        <use href="#added" x="398"/><text x="468" y="22">输出 0</text>
+        <use href="#added" x="574"/><text x="644" y="22">输出 1</text>
+      </g>
+      <g transform="translate(0 100)">
+        <use href="#queued" x="398"/><text x="468" y="22">输出 1</text>
+        <use href="#added" x="574"/><text x="644" y="22">采用</text>
+      </g>
+      <g transform="translate(0 146)">
+        <use href="#queued" x="398"/><text x="468" y="22">采用</text>
+        <use href="#added" x="574"/><text x="644" y="22">输出 2</text>
+      </g>
+      <g transform="translate(0 192)">
+        <use href="#queued" x="398"/><text x="468" y="22">输出 2</text>
+        <use href="#added" x="574"/><text x="644" y="22">转发 4</text>
+      </g>
+      <g transform="translate(0 238)">
+        <use href="#queued" x="398"/><text x="468" y="22">转发 4</text>
+        <use href="#added" x="574"/><text x="644" y="22">输出 3</text>
+      </g>
+      <g transform="translate(0 284)">
+        <use href="#queued" x="398"/><text x="468" y="22">输出 3</text>
+        <use href="#added" x="574"/><text x="644" y="22">输出 4</text>
+      </g>
+      <g transform="translate(0 330)">
+        <use href="#queued" x="398"/><text x="468" y="22">输出 4</text>
+        <use href="#added" x="574"/><text x="644" y="22">输出 5</text>
+      </g>
+      <g transform="translate(0 376)">
+        <use href="#queued" x="398"/><text x="468" y="22">输出 5</text>
+      </g>
+      <g transform="translate(0 422)">
+        <use href="#added" x="398"/><text x="468" y="22">输出 6</text>
+      </g>
+      <g transform="translate(0 468)">
+        <rect x="398" width="140" height="32" rx="4" fill="#fff" stroke="#a4b4c5" stroke-dasharray="4 4"/>
+        <text x="468" y="22">队列为空</text>
+      </g>
+    </g>
+    <rect x="398" y="517" width="25" height="15" rx="3" fill="#e7f0fb" stroke="#537eaa" stroke-width="1.7"/>
+    <text x="434" y="530" font-size="14">本步新入队，箭头跟随留在队列里的作业</text>
+  </g>
+</svg>

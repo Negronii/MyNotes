@@ -47,11 +47,11 @@
 
 ### 四、动作执行到一半出事，怎样既不丢结果也不重复？
 
-应用持久保存运行身份和待投递的任务。领取任务的进程按租约推进，持久化时还要核对执行编号。调用受限额和截止时间约束。退款发出后若超时，先按原操作查支付方。只有原参数、当前授权和对方的去重窗口等条件都符合约定，才考虑同键重发。客户重连时按原运行读回状态。
+应用持久保存运行和可补投的唤醒。最终送达依赖发布器持续补投和消息代理恢复接收。接手时旧进程可能仍在工作，只有持有有效租约和当前执行代次的 worker 能提交状态。模型调用受限额和截止时间约束。退款发出后若超时，先按原操作查支付方。只有原参数、当前授权和对方的去重保证等条件都符合约定，才考虑同键重发。客户重连时按原运行读回状态。
 
 - [一次 AI 运行断线或崩溃后，凭什么恢复？](runs/run-identity-and-authoritative-state.md)
 - [怎样让一次模型 API 调用在限额、失败和截止时间内有界？](runs/bounded-model-api-calls.md)
-- [请求受理后，怎样保证任务最终被执行且不被两个 worker 同时推进？](runs/accepting-queuing-and-claiming-runs.md)
+- [AI 运行怎样持久受理、补投唤醒，并在接手时守住状态推进权？](runs/accepting-queuing-and-claiming-runs.md)
 - [退款请求超时后，怎样查清结果而不重复退款？](runs/external-writes-and-reconciliation.md)
   - 支线：[LangGraph 能恢复什么，又不替应用记住什么？](runs/langgraph-recovery-boundaries.md)
   - 支线：[用户撤权或令牌失效后，进行中的写入怎样安全恢复？](runs/revocation-and-reauthorization.md)
@@ -59,7 +59,7 @@
 
 ### 五、改动怎样证明值得保留并上线？
 
-先写清怎样判一份回答合格，再用同一批独立的验收任务比较候选和当前版本。线上按任务找回输入、动作与结果，用可核对的失败决定改哪一层。把成功率、时延和每个成功任务的费用一起比较，按已验收的版本组合逐步放量。回退后仍需核查或更正已经交付的结果。
+先写清怎样判一份回答合格，再用同一批独立的验收任务比较候选和当前版本。线上按任务找回输入、动作与结果，用可核对的失败决定改哪一层。月报候选甲以每份成功报告为成本单位，选型结果只到合成预筛。CI 候选 B 按每个符合评估条件的诊断请求核验推理费用，已通过独立验收。放量章沿用 B，说明怎样核验容量和生产准入，以及小流量期间怎样决定放量和止损。回退后仍需核查或更正已经交付的结果。
 
 - [“回答得好”怎样写成可检查的任务契约？](evaluation-and-release/task-contracts-and-quality-dimensions.md)
 - [候选 B 比 A 好，是真改善还是抽样波动？](evaluation-and-release/holdout-acceptance-and-paired-statistics.md)
@@ -123,7 +123,7 @@
 
 - [一次 AI 运行断线或崩溃后，凭什么恢复？](runs/run-identity-and-authoritative-state.md)
 - [怎样让一次模型 API 调用在限额、失败和截止时间内有界？](runs/bounded-model-api-calls.md)
-- [请求受理后，怎样保证任务最终被执行且不被两个 worker 同时推进？](runs/accepting-queuing-and-claiming-runs.md)
+- [AI 运行怎样持久受理、补投唤醒，并在接手时守住状态推进权？](runs/accepting-queuing-and-claiming-runs.md)
 - [退款请求超时后，怎样查清结果而不重复退款？](runs/external-writes-and-reconciliation.md)
 - [LangGraph 能恢复什么，又不替应用记住什么？](runs/langgraph-recovery-boundaries.md)
 - [用户撤权或令牌失效后，进行中的写入怎样安全恢复？](runs/revocation-and-reauthorization.md)

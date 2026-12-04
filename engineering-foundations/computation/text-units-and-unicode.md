@@ -137,20 +137,13 @@ function longestConsecutive(value) {
 
 每条边用一个码点，😀 只走一条边。本例把存入的键和查询前缀分别做 NFC，再比较码点序列。于是 `café` 与 `cafe\u0301` 会写入同一个键，枚举给出规范化后的形式。这项规则也会改变前缀命中。查询 `cafe` 做 NFC 后仍以 e 结尾，存入的 `cafe\u0301` 变成以 U+00E9 结尾的 `café`，所以匹配结果是空列表。本例还区分大小写与重音。要改变匹配规则，应在插入和查找两侧一起改。
 
-每个节点有一张“码点 → 子节点”的 Map 和一个 terminal (键结束) 标记。依次插入下列键后的路径：
+每个节点有一张“码点 → 子节点”的 Map 和一个 terminal (键结束) 标记。下图按 `re`、`report`、`reporter`、`review` 的顺序插入四个键，展示哪些边可以共用，以及 `keysWithPrefix('re', 3)` 会在哪儿停下。
 
-| 插入键 | NFC 后的码点路径 | 完整键标记 |
-|---|---|---|
-| `re` | r → e | e 节点 |
-| `report` | 共享 r → e，再接 p → o → r → t | t 节点 |
-| `reporter` | 共享 `report`，再接 e → r | 最后的 r |
-| `review` | 共享 r → e，再接 v → i → e → w | w 节点 |
-| `café`，再 `cafe\u0301` | NFC 后都走 c → a → f → é | 第二次写入覆盖第一次的值 |
-| `😀report` | 😀 → r → e → p → o → r → t | t 节点 |
+![四个键共享 r 和 e 的边；从 re 节点先访问完整键 re，再沿 p 分支输出 report、reporter，达到上限后跳过 v 分支](resources/trie-shared-prefix.svg)
 
-只有 terminal 为 true 才是完整键；“路径存在”不等于“这段前缀本身是键”。所以 `re` 既是完整键，又有通向 `report` 和 `review` 的分支。
+完整键必须落在带 terminal 标记的节点上，所以路径存在的 `rep` 只是前缀。图外的 `café` 和 `cafe\u0301` 经 NFC 后走同一条 `c → a → f → é`，后一次写入覆盖前一次的值。`😀report` 从根走一条标为 😀 的边，再沿后续码点前进。
 
-枚举从前缀节点做前序 DFS。先看当前节点是否为完整键，再按 `Map` 的插入顺序沿子边走下去，因此输出顺序跟插入子边的先后有关。栈里的每一帧保存下一个待处理的子边，`path` 只记前缀之后走过的码点。走一条边就追加一个码点，返回上一节点时删掉它。按上表顺序，`keysWithPrefix('re', 3)` 先输出 `re`，沿 p 分支输出 `report`、`reporter`，在进入 v 分支的 `review` 前就达到上限。栈帧怎样恢复遍历见[显式栈](queues-stacks-and-empty-states.md#显式栈怎样代替递归？)。
+枚举从前缀节点做前序 DFS。先检查当前节点的 terminal 标记，再按 `Map` 的插入顺序遍历子边，因此输出顺序取决于子边的插入顺序。每帧保存下一个待处理的子边，`path` 只记前缀之后走过的码点，前进时追加，回到上一节点时移除。栈帧怎样恢复遍历见[显式栈](queues-stacks-and-empty-states.md#显式栈怎样代替递归？)。
 
 > [!example]- 可运行：码点 Trie
 > ~~~javascript
@@ -260,7 +253,7 @@ function longestConsecutive(value) {
 | 按规范化后码点序列的字典序排列的数组 | 同前缀的键连续，用 `lower_bound(前缀)` 找起点，顺序输出到不再匹配为止 | 插入要维持有序，比较与前缀检查要用同一份规范化序列 |
 | Trie | 沿前缀直接定位，共享前缀只存一次 | 每个节点和子边 Map 都占内存；只有前缀查询足够频繁才值得 |
 
-例如只看表中的四个 re 键，`lower_bound('rep')` 落在 `report`，读完 `reporter` 后遇到 `review` 就停。这个连续区间依赖逐码点字典序。界面若需要按语言习惯排列，可以在取出匹配项后再按所选 collation (排序规则) 排。如何找区间起点见[边界查找](ordered-search-and-two-pointers.md#边界查找：lower_bound%20与%20upper_bound)。
+例如只看图中以 `re` 开头的四个键，`lower_bound('rep')` 落在 `report`，读完 `reporter` 后遇到 `review` 就停。这个连续区间依赖逐码点字典序。界面若需要按语言习惯排列，可以在取出匹配项后再按所选 collation (排序规则) 排。如何找区间起点见[边界查找](ordered-search-and-two-pointers.md#边界查找：lower_bound%20与%20upper_bound)。
 
 > [!info]- 数字显示：从精确数值生成界面文本
 > 这里的任务是把数值转换成给人看的字符串。用 `Intl.NumberFormat` 指定 locale，`1234.5` 在 `en-US` 显示为 `1,234.5`，在 `de-DE` 显示为 `1.234,5`。机器交换数值应另用约定的格式。

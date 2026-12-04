@@ -138,13 +138,42 @@ CPython 3.11.13 输出 `cleanup done, cancellation swallowed`、`timeout scope e
 
 `asyncio.timeout(0.01)` 把取消回调的触发时间设在约 10 ms 后。如果作用域内直接调用 `time.sleep(0.05)`，这一条线程先被占住约 50 ms。回调到期后仍要等事件循环恢复调度。
 
-重放时，在前一个脚本中加上 `import time`，把第二个超时块里的 `await propagate()` 换成 `time.sleep(0.05)`，然后分别执行下面三种后续操作。表中是 CPython 3.11.13 默认事件循环的结果。
+重放时，在前一个脚本中加上 `import time`，把第二个超时块里的 `await propagate()` 换成 `time.sleep(0.05)`。阻塞结束后，直接退出 `async with` 块，或在块内执行图中的 `await` 再退出。下图对照 CPython 3.11.13 默认事件循环中 Task 与超时回调的执行顺序。
 
-| `time.sleep(0.05)` 之后 | 接下来谁先运行 | 观察到的结果 |
-| --- | --- | --- |
-| 直接离开作用域 | 当前 Task 继续执行，退出作用域时移除还没执行的超时回调 | 正常退出 |
-| `await asyncio.sleep(0)` | Task 让出一轮并先进入就绪队列，已到期的超时回调随后才加到队尾。Task 恢复时先退出作用域 | 正常退出 |
-| `await asyncio.sleep(0.001)` | Task 等待一个新的、晚于超时的计时器。超时回调先运行并请求取消 | 作用域外收到 `TimeoutError` |
+~~~mermaid
+---
+config:
+  theme: neutral
+  sequence:
+    width: 132
+    actorMargin: 58
+    actorFontSize: 16
+    messageFontSize: 16
+    noteFontSize: 16
+    mirrorActors: false
+---
+sequenceDiagram
+    accTitle: 同步阻塞结束后的超时回调顺序
+    accDescr: 在 CPython 3.11.13 默认事件循环中，同步阻塞结束后直接退出或执行 sleep(0)，都能先离开超时块。执行 sleep(0.001) 时，已到期的回调先运行，取消传出后抛出 TimeoutError。
+    participant T as 当前 Task
+    participant L as 事件循环
+    Note over T,L: 约 10 ms 时超时回调到期<br/>Task 同步阻塞约 50 ms，循环还未执行回调
+    alt 直接离开作用域
+        T->>L: 退出时取消已到期的超时回调
+        Note over T: 正常退出
+    else await asyncio.sleep(0)
+        T->>L: 把 Task 的恢复回调加入就绪队列
+        L->>L: 到期的超时回调排到它后面
+        L-->>T: 先恢复 Task
+        T->>L: 退出时取消后面的超时回调
+        Note over T: 正常退出
+    else await asyncio.sleep(0.001)
+        T->>L: 登记新计时器后挂起
+        L->>L: 先执行已到期的超时回调
+        L-->>T: 请求取消，恢复后抛入 CancelledError
+        Note over T: 作用域外收到 TimeoutError
+    end
+~~~
 
 这个对照区分了让出线程和让超时回调先运行。阻塞调用要靠它自己的截止时间或取消机制约束，和 [Node 的同步回调挡住计时器](node-event-loop-and-microtasks.md#长同步回调对计时器做了什么？)是同一个问题。
 

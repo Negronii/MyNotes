@@ -55,7 +55,7 @@
 
 ### 四、服务之间怎样交换请求，并在失败和过载下保持正确？
 
-先看一次读写请求怎样带上身份，服务怎样决定能否访问、能否复用缓存、怎样避免覆盖别人的更新。再跟着一次导出，从持久受理到后台领取、消息确认、结果查询。用同一操作身份找回超时的提交，按任务记录判断能否重试或取消，并在容量不足时尽早拒绝新工作。
+先看一次读写请求怎样带上身份，服务怎样决定能否访问、能否复用缓存、怎样避免覆盖别人的更新。再用原操作身份找回一次超时的导出。任务和可补投的唤醒意图一起入库，最终送达依赖中继持续重试和消息代理恢复接收。接手时新旧 worker 可能短暂同时工作，数据库裁定谁有权推进持久状态。最后核对发布、消费和结果各自的证据，按任务记录决定能否重试或取消，并在容量不足时尽早拒绝新工作。
 
 - [一次 HTTP 请求怎样从浏览器到达服务，又带回什么？](services/http-semantics-and-transport.md)
 - [一份 HTTP 响应什么时候可以直接复用，什么时候必须回源确认？](services/http-caching-and-conditional-requests.md)
@@ -65,9 +65,9 @@
 - [两个客户端同时修改同一资源时，API 怎样防止互相覆盖？](services/conditional-updates-and-etags.md)
   - 支线：[服务端要持续推送更新时，怎样选通道，断线后又怎样接上？](services/real-time-channels-and-resume.md)
 - [写请求超时后，怎样查清结果并安全重试？](services/deadlines-retries-and-unknown-outcomes.md)
-- [耗时任务怎样被持久受理，并保证一定会被唤醒？](services/durable-job-acceptance-and-outbox.md)
-  - 支线：[收到一条 webhook 回调时，怎样确认它真实、未被重放，并可靠地受理？](services/webhook-delivery-and-verification.md)
-- [怎样保证一个任务同一时刻只由一个 worker 推进？](services/job-claims-leases-and-fencing.md)
+- [耗时任务怎样持久受理，唤醒消息怎样补投？](services/durable-job-acceptance-and-outbox.md)
+  - 支线：[收到 webhook 时，怎样验证来源、识别重复投递并可靠受理？](services/webhook-delivery-and-verification.md)
+- [怎样领取任务，并防止旧 worker 改写持久状态？](services/job-claims-leases-and-fencing.md)
 - [发布确认、消费者确认和业务完成各证明什么？](services/queue-delivery-and-acknowledgement.md)
   - 支线：[怎样用 Kafka 分区保序、推进偏移，并在再均衡后安全接手？](services/kafka-partitions-and-offsets.md)
 - [任务失败、被取消或 worker 失联后，怎样收尾而不重复也不留孤儿？](services/job-retries-cancellation-and-cleanup.md)
@@ -101,14 +101,17 @@
 |---|---|---|---|
 | `acct-17`、`user-17`、报表 42（`Service health`） | 账户、主体、报表；全领域共用 | 全部 | 各主线首个用到的章 |
 | 1,024 条事件；`e07`/`e03`/`e11`/`e18`；目标 `(09:02, e08)` | 报表 42 的事件页，按 `(occurred_at, event_id)` 排序 | 一 | computation/invariants-and-cost-models |
-| `job-demo-731` attempt 1；每页 100 行、最多 12 页；三行 CSV 回放 100/600 ms，deadline 1 s | worker 进程里的一次导出执行（领取与确认当作已给定）；API 进程把三行 CSV 直接流给响应 | 二 | runtime/processes-threads-and-async-io |
+| `job-demo-731` attempt 1，每页 100 行、最多 12 页 | worker 进程里已领取的一次导出执行和读页预算 | 二 | [案例：一次导出要等什么、算什么](runtime/processes-threads-and-async-io.md#案例：一次导出要等什么、算什么) |
+| 三行 CSV，每行间隔 100 或 600 ms，排空预算 1 s | API 进程在请求内流出 CSV，用不同速度回放停机 | 二 | [关停代码怎样组织？](runtime/graceful-shutdown.md#关停代码怎样组织？) |
 | `jobs/job-demo-731/attempt-1/report-42.csv.gz` | 结果的最终路径，按 job 和 attempt 区分；临时文件关闭后 `rename` 到这里 | 二 | runtime/stream-backpressure-and-partial-output |
 | `SKU-7`（`available` = 1，变体 2）；`reserve-demo-208`；`fingerprint-A`；请求 A、B | 最后一件库存的预留；A 是首次尝试，B 可能是同一请求的并发重放，二者共用幂等键和请求指纹 | 三 | data/conditional-writes-and-idempotent-records |
 | `SKU-8` | B 复用 `reserve-demo-208` 却改请求的无货 SKU，与 A 不竞争同一库存行 | 三 | data/conditional-writes-and-idempotent-records |
 | 报表 40、41（`Weekly digest`、`Monthly overview`） | `acct-17` 的普通报表，与 42 一起演示偏移分页漏项和键集分页 | 三 | data/keyset-pagination-and-snapshots |
 | `report:v1:acct-17:42:zh-CN`；版本 v3/v4 | 缓存章的语言变体表示 | 三 | data/caching-and-staleness |
 | 库 B/7 → D/8、候选 C8、决策 K8、屏障位置 L；`op-9` | 把 `acct-17` 搬到新分片；`op-9` 是与冻结事务争同一所有权行的业务写 | 三 | data/sharding-and-hot-keys、data/shard-migration-and-ownership-transfer |
-| `reports.example.test`、`api.reports.example.test`、`idp.identity.test`、`legacy.example.test`；`reports-bff-client`；`idp-user-4821` | 页面与 BFF、API、IdP、不可信的同站旧子域；OIDC client 与 IdP 主体（映射到 `user-17`） | 四 | services/http-semantics-and-transport（IdP 相关在 services/sessions-and-browser-boundaries） |
+| `reports.example.test`、`api.reports.example.test` | 页面与 BFF、报表 API | 四 | [账户报表服务里的一次读取](services/http-semantics-and-transport.md#案例：账户报表服务里的一次读取) |
+| `idp.identity.test`、`reports-bff-client`、`idp-user-4821` | IdP、OIDC client 与 IdP 主体（绑定到 `user-17`） | 四 | [登录涉及的四种凭据](services/sessions-and-browser-boundaries.md#登录涉及的四种凭据) · [验证 ID Token 并绑定本地账户](services/sessions-and-browser-boundaries.md#验证%20ID%20Token%20并绑定本地账户) |
+| `legacy.example.test` | 与报表页面同站的不可信旧子域 | 四 | [origin 与 site：同站子域不可信](services/sessions-and-browser-boundaries.md#origin%20与%20site：同站子域不可信) |
 | `user-17`（`acct-17` 的 `analyst`）；`user-29`（`acct-29` 的 `viewer`） | `analyst` 有 `report:read` 与 `report:export`，`viewer` 只有 `report:read`；`user-29` 是跨账户猜 ID 的已认证主体 | 四、五 | services/per-request-authorization；主线五在 practice/debugging-and-code-review |
 | 报表 73（`acct-29`，`Usage summary`） | `user-29` 自己账户的报表；`viewer` 请求导出它得到 `403` | 四 | services/per-request-authorization |
 | 报表 43 | 不存在的对照报表；跨账户读取 42 要返回与它相同的通用 `404` | 四、五 | services/per-request-authorization；主线五在 practice/debugging-and-code-review |
@@ -175,9 +178,9 @@
 - [两个客户端同时修改同一资源时，API 怎样防止互相覆盖？](services/conditional-updates-and-etags.md)
 - [服务端要持续推送更新时，怎样选通道，断线后又怎样接上？](services/real-time-channels-and-resume.md)
 - [写请求超时后，怎样查清结果并安全重试？](services/deadlines-retries-and-unknown-outcomes.md)
-- [耗时任务怎样被持久受理，并保证一定会被唤醒？](services/durable-job-acceptance-and-outbox.md)
-- [收到一条 webhook 回调时，怎样确认它真实、未被重放，并可靠地受理？](services/webhook-delivery-and-verification.md)
-- [怎样保证一个任务同一时刻只由一个 worker 推进？](services/job-claims-leases-and-fencing.md)
+- [耗时任务怎样持久受理，唤醒消息怎样补投？](services/durable-job-acceptance-and-outbox.md)
+- [收到 webhook 时，怎样验证来源、识别重复投递并可靠受理？](services/webhook-delivery-and-verification.md)
+- [怎样领取任务，并防止旧 worker 改写持久状态？](services/job-claims-leases-and-fencing.md)
 - [发布确认、消费者确认和业务完成各证明什么？](services/queue-delivery-and-acknowledgement.md)
 - [怎样用 Kafka 分区保序、推进偏移，并在再均衡后安全接手？](services/kafka-partitions-and-offsets.md)
 - [任务失败、被取消或 worker 失联后，怎样收尾而不重复也不留孤儿？](services/job-retries-cancellation-and-cleanup.md)

@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="493" viewBox="0 0 740 493" role="img" aria-labelledby="title desc">
+  <title id="title">惰性 Dijkstra 让旧的堆项留到弹出时淘汰</title>
+  <desc id="desc">S 到 A 权 1，S 到 B 权 4；A 到 T 权 6，B 到 T 权 1，T 到 S 权 2，T 到 Z 权 1。A 先发现 T:7，B 改善为 T:5 时保留过期的 T:7。定型 T:5 后发现 Z:6。先定型 Z，再弹出并跳过 T:7。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#7891a7"/></marker>
+    <marker id="arrow-blue" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#235d90"/></marker>
+    <style>
+      text { font-family: "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", Arial, sans-serif; font-size: 16px; fill: #203247; }
+      .muted { fill: #54677a; }
+      .small { font-size: 14px; }
+      .heading { font-size: 18px; font-weight: 650; }
+      .strong { font-weight: 650; }
+      .blue { fill: #235d90; }
+      .green { fill: #246c4e; }
+      .amber { fill: #86521e; }
+      .red { fill: #a23638; }
+    </style>
+  </defs>
+  <rect width="100%" height="100%" rx="12" fill="#fff"/>
+  <text x="26" y="29" class="small muted">数字表示路段耗时</text>
+  <text x="710" y="29" text-anchor="end" class="small blue">蓝色粗箭头标出最短路线</text>
+  <path d="M115 96L226 67" fill="none" stroke="#7891a7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <text x="163" y="69" text-anchor="middle" class="muted">1</text>
+  <path d="M115 107L226 135" fill="none" stroke="#235d90" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <text x="165" y="143" text-anchor="middle" class="strong blue">4</text>
+  <path d="M267 66L396 97" fill="none" stroke="#7891a7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <text x="337" y="73" text-anchor="middle" class="muted">6</text>
+  <path d="M268 135L396 107" fill="none" stroke="#235d90" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <text x="337" y="147" text-anchor="middle" class="strong blue">1</text>
+  <path d="M438 102H573" fill="none" stroke="#235d90" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <text x="508" y="93" text-anchor="middle" class="strong blue">1</text>
+  <path d="M409 121C388 212 124 212 103 123" fill="none" stroke="#7891a7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <text x="255" y="182" text-anchor="middle" class="muted">2</text>
+  <circle cx="95" cy="102" r="18" fill="#e8f3fc" stroke="#235d90" stroke-width="1.75"/>
+  <text x="95" y="108" text-anchor="middle" class="heading">S</text>
+  <circle cx="248" cy="61" r="18" fill="white" stroke="#7891a7" stroke-width="1.75"/>
+  <text x="248" y="67" text-anchor="middle" class="heading">A</text>
+  <circle cx="248" cy="140" r="18" fill="#e8f3fc" stroke="#235d90" stroke-width="1.75"/>
+  <text x="248" y="146" text-anchor="middle" class="heading">B</text>
+  <circle cx="417" cy="102" r="18" fill="#e8f3fc" stroke="#235d90" stroke-width="1.75"/>
+  <text x="417" y="108" text-anchor="middle" class="heading">T</text>
+  <circle cx="596" cy="102" r="18" fill="#e8f3fc" stroke="#235d90" stroke-width="1.75"/>
+  <text x="596" y="108" text-anchor="middle" class="heading">Z</text>
+  <path d="M26 207H714" fill="none" stroke="#dae3eb" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="26" y="233" class="small muted">弹出</text>
+  <text x="151" y="233" class="small muted">距离表及定型</text>
+  <text x="490" y="233" class="small muted">剩余堆项（最小项在左）</text>
+  <text x="26" y="266" class="strong">S:0</text>
+  <text x="151" y="266">定型 S，加入 A:1、B:4</text>
+  <rect x="490" y="247" width="95" height="25" rx="5" fill="white" stroke="#dae3eb"/>
+  <text x="537.5" y="265" text-anchor="middle" class="small">A:1</text>
+  <rect x="595" y="247" width="95" height="25" rx="5" fill="white" stroke="#dae3eb"/>
+  <text x="642.5" y="265" text-anchor="middle" class="small">B:4</text>
+  <text x="26" y="300" class="strong">A:1</text>
+  <text x="151" y="300">定型 A，T 的距离暂为 1 + 6 = 7</text>
+  <rect x="490" y="281" width="95" height="25" rx="5" fill="white" stroke="#dae3eb"/>
+  <text x="537.5" y="299" text-anchor="middle" class="small">B:4</text>
+  <rect x="595" y="281" width="95" height="25" rx="5" fill="white" stroke="#dae3eb"/>
+  <text x="642.5" y="299" text-anchor="middle" class="small">T:7</text>
+  <rect x="20" y="313" width="700" height="31" rx="4" fill="#e8f3fc" stroke="none"/>
+  <text x="26" y="334" class="strong">B:4</text>
+  <text x="151" y="334">定型 B，T 改为 4 + 1 = 5</text>
+  <rect x="490" y="315" width="95" height="25" rx="5" fill="white" stroke="#dae3eb"/>
+  <text x="537.5" y="333" text-anchor="middle" class="small">T:5</text>
+  <rect x="595" y="315" width="95" height="25" rx="5" fill="#fceeed" stroke="#a23638" stroke-dasharray="4 2"/>
+  <text x="642.5" y="333" text-anchor="middle" class="small red">T:7 过期</text>
+  <text x="26" y="368" class="strong">T:5</text>
+  <text x="151" y="368">定型 T，Z 的距离暂为 5 + 1 = 6</text>
+  <rect x="490" y="349" width="95" height="25" rx="5" fill="white" stroke="#dae3eb"/>
+  <text x="537.5" y="367" text-anchor="middle" class="small">Z:6</text>
+  <rect x="595" y="349" width="95" height="25" rx="5" fill="#fceeed" stroke="#a23638" stroke-dasharray="4 2"/>
+  <text x="642.5" y="367" text-anchor="middle" class="small red">T:7 过期</text>
+  <text x="26" y="402" class="strong">Z:6</text>
+  <text x="151" y="402">定型 Z</text>
+  <rect x="490" y="383" width="95" height="25" rx="5" fill="#fceeed" stroke="#a23638" stroke-dasharray="4 2"/>
+  <text x="537.5" y="401" text-anchor="middle" class="small red">T:7 过期</text>
+  <rect x="20" y="415" width="700" height="31" rx="4" fill="#fceeed" stroke="none"/>
+  <text x="26" y="436" class="strong red">T:7</text>
+  <text x="151" y="436" class="red">7 与当前距离 5 不同，跳过</text>
+  <text x="490" y="436" class="muted">已清空</text>
+  <text x="26" y="474" class="strong">最终距离   S = 0，A = 1，B = 4，T = 5，Z = 6</text>
+</svg>

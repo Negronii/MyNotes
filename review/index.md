@@ -35,20 +35,22 @@
 2. **原生实现怎样修改 DOM。** 点击从文字或图标冒泡到工具栏，监听器找到按钮、读出 `oldest`，再移动原来的两个行节点并更新按钮的选中状态。浏览器在后续渲染机会更新画面。若布局已失效，处理器里读取几何值可能迫使它同步计算。[事件委托](../frontend/browser/dom-events.md#事件委托：在父级处理一组子控件) · [移动已有节点](../frontend/browser/dom-queries-and-updates.md#移动已有节点：把报表重排成%20April、May) · [读取必须返回当前值](../frontend/browser/rendering-pipeline-and-forced-layout.md#读取必须返回当前值)
 3. **React 实现怎样得到同一结果。** 从同一个点击出发，处理器排入排序和请求编号，React 先用当前两行算出新顺序，再提交 DOM 改动。浏览器择机绘制，Effect 在提交后同步选择到服务端。用户连点时，按请求编号拒绝旧结果；采用查询缓存时，结果留在对应账户和排序的缓存里。[一次点击走过哪几步](../frontend/ui-state/react-update-model.md#一次点击走过哪几步) · [用请求编号和清理标记守住结果](../frontend/ui-state/react-update-model.md#用请求编号和清理标记守住结果) · [异步结果按身份归属](../frontend/ui-state/server-state-and-optimistic-updates.md#异步结果按身份归属)
 
-要让分享链接与浏览器后退恢复同一排序，读[让排序跟随地址栏与前进后退](../frontend/browser/navigation-history-and-url-state.md#让排序跟随地址栏与前进后退)。要查慢在哪里，先[把交互拆成等待、处理与呈现](../frontend/delivery/performance-metrics-and-diagnosis.md#一次慢交互怎样拆成三段？)。在 [50,000 条记录的排序实验](../frontend/delivery/performance-metrics-and-diagnosis.md#50,000%20行排序实验：慢在哪里，怎样修？)里，屏幕只挂载 50 行。主要成本是比较器反复解析日期，预先解析后，这组测试的第 75 百分位交互延迟从 832 毫秒降到 128 毫秒。若热点在组件，查[重复渲染](../frontend/delivery/react-rendering-optimization.md)和[怎样让输入保持即时](../frontend/ui-state/urgent-and-deferred-updates.md)。若成本随挂载行数增长，查[分页和虚拟化](../frontend/delivery/long-lists-pagination-and-virtualization.md)。
+要让分享链接与浏览器后退恢复同一排序，读[让排序跟随地址栏与前进后退](../frontend/browser/navigation-history-and-url-state.md#让排序跟随地址栏与前进后退)。要查慢在哪里，先[把交互拆成等待、处理与呈现](../frontend/delivery/performance-metrics-and-diagnosis.md#一次慢交互怎样拆成三段？)。实验排序 50,000 条记录，DOM 只写入排序后的前 50 行。主要成本是比较器反复解析日期，预先解析后，这组测试的第 75 百分位交互延迟从 832 毫秒降到 128 毫秒。[50,000 条记录的排序实验](../frontend/delivery/performance-metrics-and-diagnosis.md#50,000%20行排序实验：慢在哪里，怎样修？)
+
+若热点在组件，查[重复渲染](../frontend/delivery/react-rendering-optimization.md)和[怎样让输入保持即时](../frontend/ui-state/urgent-and-deferred-updates.md)。若成本随挂载行数增长，查[分页和虚拟化](../frontend/delivery/long-lists-pagination-and-virtualization.md)。
 
 ## 请求超时后怎样确认退款结果
 
 退款助手为订单 `O-73` 发送 20 美元的退款请求，等回执时超时，客户的页面也断线了。应用要先查支付方有没有受理，再让客户回到原来的记录。
 
-1. **找回同一笔操作。** 运行 `run-o73-1` 发出请求前，已保存获批方案、退款操作 `R-204`、支付方用来去重的键 `K-R204` 和发送意图。没收到回执时，把这笔操作记为结果待核实，继续沿它的身份查证。[退款助手的一笔退款停在了哪里？](../ai-engineering/runs/run-identity-and-authoritative-state.md#退款助手的一笔退款停在了哪里？)
+1. **找回同一笔操作。** 发出请求前，应用已保存获批方案、退款操作 `R-204`、支付方用来去重的键 `K-R204` 和发送意图。回执超时后，运行 `run-o73-1` 进入 `effect_unknown`，沿用 `R-204` 对账。[退款运行会经过哪些状态？](../ai-engineering/runs/run-identity-and-authoritative-state.md#退款运行会经过哪些状态？)
 2. **按原操作只读对账。** 查到候选 `re_demo_204` 后，核对支付账户、原支付、金额、币种和操作编号，再绑定结果。读到 `pending` 时告诉客户支付方正在处理。读到 `succeeded`，才保存最终答复和完成状态。查不清时保留未知，只有满足对方的去重窗口、原参数和当前权限等条件才考虑同键重放。[只读对账怎样找到那笔退款？](../ai-engineering/runs/external-writes-and-reconciliation.md#只读对账怎样找到那笔退款？) · [提供方状态怎样映射回运行？](../ai-engineering/runs/external-writes-and-reconciliation.md#提供方状态怎样映射回运行？) · [同键重放要满足哪些前提？](../ai-engineering/runs/external-writes-and-reconciliation.md#同键重放要满足哪些前提？)
 3. **在原运行上恢复页面。** 重连时重新授权，读取保存的状态。有原卡片且服务端仍保留后续事件时，从已应用的第 10 条之后续读，第 11 条更新原卡片，第 12、13 条交付答复和完成状态。记录不全时，重新取状态与游标一致的快照。若连受理回执都丢了，可用原提交键找回运行。[重连后怎样回到同一个运行？](../ai-engineering/runs/disconnect-cancel-and-user-input.md#重连后怎样回到同一个运行？) · [连受理回执都丢了，怎样找回运行？](../ai-engineering/runs/disconnect-cancel-and-user-input.md#连受理回执都丢了，怎样找回运行？)
 
 同样的机制也用在导出任务和实时推送中。
 
-- **超时找回已受理的导出。** 同一个键 `export-demo-415` 在有效期内重放同样的请求，可取回 `job-demo-731`。数据库内的库存预留演示怎样把扣减与去重记录放进同一事务。后台导出则先提交任务与待发记录，按任务结果判断做到哪一步。[导出请求在响应途中丢失](../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#案例：导出请求在响应途中丢失) · [响应丢失时，记录怎样认出原操作？](../engineering-foundations/data/conditional-writes-and-idempotent-records.md#响应丢失时，记录怎样认出原操作？) · [202 之前必须提交什么？](../engineering-foundations/services/durable-job-acceptance-and-outbox.md#202%20之前必须提交什么？) · [三个事实，由三个不同的组件观察](../engineering-foundations/services/queue-delivery-and-acknowledgement.md#三个事实，由三个不同的组件观察)
-- **断线后续读推送。** 报表页从游标 103 订阅，收到 104 后显示版本 10。重连从 104 之后续读，收到 105 才显示版本 11 的完成状态。聊天界面还用工具调用 ID 更新原卡片。[快照和订阅怎样衔接在同一日志位置](../engineering-foundations/services/real-time-channels-and-resume.md#快照和订阅怎样衔接在同一日志位置) · [从游标 103 到事件 105](../frontend/ui-state/streaming-updates-and-resume.md#一次完整的续读：从游标%20103%20到事件%20105) · [怎样应用重放事件而不重复消息或工具卡？](../frontend/ui-state/streaming-ai-chat.md#怎样应用重放事件而不重复消息或工具卡？)
+- **超时找回已受理的导出。** 去重保护覆盖所有仍可能提交的请求副本时，沿用键 `export-demo-415` 和原参数重放，可以找回 `job-demo-731`。数据库内的库存预留演示怎样把扣减与去重记录放进同一事务。后台导出先提交任务与待发记录，按任务结果判断做到哪一步。[去重要覆盖多长时间？](../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#去重要覆盖多长时间？) · [响应丢失时，记录怎样认出原操作？](../engineering-foundations/data/conditional-writes-and-idempotent-records.md#响应丢失时，记录怎样认出原操作？) · [202 之前必须提交什么？](../engineering-foundations/services/durable-job-acceptance-and-outbox.md#202%20之前必须提交什么？) · [三个事实，由三个不同的组件观察](../engineering-foundations/services/queue-delivery-and-acknowledgement.md#三个事实，由三个不同的组件观察)
+- **断线后续读推送。** 报表页断线时保留最后有效的版本 10，等收到更高版本的完整视图再更新。聊天界面还用工具调用 ID 更新原卡片。[快照和订阅怎样衔接在同一日志位置](../engineering-foundations/services/real-time-channels-and-resume.md#快照和订阅怎样衔接在同一日志位置) · [界面怎样接住事件 104 和 105？](../frontend/ui-state/streaming-updates-and-resume.md#界面怎样接住事件%20104%20和%20105？) · [怎样应用重放事件而不重复消息或工具卡？](../frontend/ui-state/streaming-ai-chat.md#怎样应用重放事件而不重复消息或工具卡？)
 
 ## 怎样证明改动可以上线
 

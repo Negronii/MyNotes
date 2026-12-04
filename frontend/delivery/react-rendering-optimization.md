@@ -6,7 +6,7 @@
 
 报表页保留 May、April 两行，新增“显示说明”按钮和每行的“标为已读”按钮。假设开关 `helpOpen` 由 `ReportBoard` 持有，`ReportBoard` 同时生成说明面板和报表行，也还没有给行设置缓存。点“显示说明”会更新父组件，列表虽没换数据，父组件仍会再次生成各行，React 也会调用行组件。
 
-render (渲染)是 React 调用组件函数，算出下一份界面描述。commit (提交)才把必要的变化写进 DOM，之后浏览器还要处理样式、布局和绘制。这里报表行可以重新计算，实际提交只改变说明面板和按钮文字。这两行用来推演更新范围，是否值得优化，要用目标数据录制各阶段耗时。React 更新的完整过程见[React 怎样把一次用户操作变成界面更新？](../ui-state/react-update-model.md)。
+React 在 render (渲染计算) 阶段调用组件函数，算出下一份界面描述，在 commit (提交) 阶段把必要的变化写进 DOM，随后由浏览器计算样式、布局和绘制。这里报表行可以重新计算，实际提交只改变说明面板和按钮文字。这两行用来推演更新范围，是否值得优化，要用目标数据录制各阶段耗时。[render、commit 和 paint 的分工](../ui-state/react-update-model.md#render、commit%20和%20paint%20是三件事)
 
 ## 先用浏览器 Performance 定位，什么时候再开 React Profiler？
 

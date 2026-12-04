@@ -213,7 +213,7 @@ A 因此要分开记两个数。`currentVersion` 是已显示版本，`pendingVe
 
 ### 提交结果不明时不广播
 
-B 只在服务端确认提交后才广播。本例的合成 API 约定：非 2xx 表示没有提交，B 显示错误、不广播。请求断线或成功响应体解析失败时，提交结果未知：B 不能报告失败，也不能盲目重试，而是显示“结果待确认”并 GET 对账。怎样让重试不重复提交（幂等键、操作状态查询），见[编辑表单怎样在别人同时修改时安全保存？](editing-sessions-and-conditional-writes.md#结果不明的写入)。
+B 只在服务端确认提交后才广播。按本例的合成 API 契约，收到非 2xx 表示服务端未提交，B 显示错误。请求断线或成功响应体解析失败时，B 显示“结果待确认”，并用 GET 核对报表当前状态。要核实原操作的结果或安全重放，需沿用原操作的身份。[超时之后怎样用幂等键找回原操作并查询状态](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#超时之后，调用方处于什么状态？) · [编辑表单怎样保留草稿并核对当前资源](editing-sessions-and-conditional-writes.md#结果不明的写入)
 
 反过来，即使 B 的广播失败，服务端已提交的 v11 依然有效，A 会在下一次对账时取回它。
 
@@ -363,11 +363,11 @@ B 只在服务端确认提交后才广播。本例的合成 API 约定：非 2xx
 > });
 > ~~~
 >
-> 初次连接、BFCache 恢复和结果未知后的强制对账都带 `requireFreshRead`：即使没有更高的目标版本，读取失败也显示通用的不可用提示。
+> 初次连接、`pageshow.persisted` 为真时的重连和结果未知后的对账都带 `requireFreshRead`。即使没有更高的目标版本，读取失败也显示通用的不可用提示。
 
 ## 页面离开和返回时，关闭通道并重新对账
 
-页面离开时，`pagehide` 关闭频道。若浏览器把这份文档保存在 back-forward cache (前进/后退缓存，BFCache) 里，恢复这份文档时 `pageshow.persisted` 为真。中间可能有广播错过，恢复时要重新接频道，再主动 GET 核对。切换到另一个标签页再切回来，与历史遍历恢复一份文档是不同的入口。
+页面离开时，`pagehide` 关闭频道。浏览器从 back/forward cache (前进/后退缓存，BFCache) 恢复旧文档时，`pageshow.persisted` 为真。离开期间可能错过广播，恢复时要重新接频道，再主动 GET 核对。这个恢复入口由浏览器历史遍历触发。[浏览器后退时怎样恢复旧页面](../browser/navigation-history-and-url-state.md#让排序跟随地址栏与前进后退)
 
 `pagehide` 只是尽力而为的清理时机，不能证明页面已经退出。浏览器可能冻结或直接丢弃后台页面，丢弃时脚本没有机会运行清理代码；重新加载时会走初始化路径，同样会主动读取。具体的冻结与丢弃策略由用户代理决定。
 
@@ -532,13 +532,28 @@ B 只在服务端确认提交后才广播。本例的合成 API 约定：非 2xx
 
 ## 跨源窗口：postMessage 的三道校验与握手
 
-前面的机制都只在同一个存储分区内有效。如果报表以 iframe 嵌在另一个来源的页面里，同源策略不允许两边直接读对方的页面对象；互相合作的父页和 iframe 可以用 `window.postMessage(data, targetOrigin)` 交换有限的消息。安全靠三道校验，第一道在发送方，后两道在接收方：
+前面的机制都只在同一个存储分区内有效。如果报表以 iframe 嵌在另一个来源的页面里，同源策略限制两边直接读对方的页面对象；互相合作的父页和 iframe 可以用 `window.postMessage(data, targetOrigin)` 交换有限的消息。
 
-1. **发送方限定 `targetOrigin`。** 浏览器只按协议、主机名和端口比较目标窗口的来源，写了路径也会被忽略；目标窗口已导航到别的来源时，消息被丢弃。不要用 `"*"` 发送不该公开的数据。
-2. **接收方检查 `event.origin` 和 `event.source`。** 来源要等于预期的精确来源，发送窗口要是预期的那个窗口（例如 `frame.contentWindow` 或 `window.parent`）。
-3. **接收方校验数据。** 只认允许的消息类型和字段。可信来源的页面也可能有 XSS，所以消息只能触发有限动作，不能当作授权凭证。
+发送者用精确的 `targetOrigin` 限定接收方。浏览器只按协议、主机名和端口比较来源，路径会被忽略。若目标窗口已导航到别的来源，消息会被丢弃。接收者把 `event.origin` 和约定的精确来源比较，用 `event.source` 核对消息来自预期窗口，再检查消息类型和字段。可信来源也可能有 XSS，本例只允许消息触发读取指定报表，服务端仍用子页自己的会话检查访问权限。
 
-还有一个时序问题：父页的消息可能早于子页的监听器到达。解决办法是握手。父页先装监听器、再设 iframe 的 `src`；子页先装监听器、再发 `ready`；父页收到来自该 iframe 的 `ready` 后才发命令。本例只交换报表 ID 和动作名，子页仍通过自己的服务端会话请求它有权访问的数据。
+父页的命令可能早于子页的监听器到达。下图追踪父子窗口如何用 `ready` 确认双方已就绪，再读取报表 42。
+
+~~~mermaid
+%%{init: {"sequence": {"mirrorActors": false, "actorMargin": 36}}}%%
+sequenceDiagram
+    participant P as 父页
+    participant I as 报表 iframe
+    participant S as 报表服务端
+    Note over P: 先装 message 监听器
+    P->>I: 设置 src 并挂载 iframe
+    Note over I: 先装 message 监听器
+    I->>P: ready，reportId = 42<br/>targetOrigin 设为父页来源
+    Note over P: 核对来源、窗口和数据
+    P->>I: refresh，reportId = 42<br/>targetOrigin 设为子页来源
+    Note over I: 核对来源、窗口和数据
+    I->>S: 用子页会话读取报表 42
+    S-->>I: 授权通过后返回快照
+~~~
 
 > [!example] 父页与报表 iframe 握手
 > `https://app.example` 与 `https://reports.example` 是合成来源，部署时换成实际允许的精确来源。父页的容器 `#report-slot` 已存在。
@@ -581,7 +596,7 @@ B 只在服务端确认提交后才广播。本例的合成 API 约定：非 2xx
 > );
 > ~~~
 >
-> 子页收到了校验通过的 `refresh`，就通过 `refreshEmbeddedReport()` 用自己的会话读取报表 42。这个命令只有 ID，响应是否更新画面由服务端快照决定。数据无法结构化克隆时，发送方会得到 `DataCloneError`。
+> 响应是否更新画面由服务端快照决定。数据无法结构化克隆时，发送方会得到 `DataCloneError`。
 
 ## 更新来自服务端时，换用推送通道
 

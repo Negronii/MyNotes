@@ -70,7 +70,7 @@ const concatOnly = { 0: "x", length: 1, [Symbol.isConcatSpreadable]: true };
 // [...concatOnly];     // TypeError：没有迭代器
 ~~~
 
-对象的浅复制用展开 `{ ...source }` 或 `Object.assign`：二者都复制自有可枚举属性，`Object.assign` 写入已有目标并可能触发 setter，展开在新对象上直接定义属性，细节见[读写一个属性时，JavaScript 沿什么规则查找、落在哪里？](objects-properties-and-prototypes.md#列举与复制属性：keys、entries、assign%20与展开)。
+对象展开 `{ ...source }` 和 `Object.assign` 都会浅复制自有可枚举属性。前者在新对象上直接定义属性，后者写入目标对象时可能触发 setter。[对象展开与 `Object.assign` 怎样复制属性](objects-properties-and-prototypes.md#列举与复制属性：keys、entries、assign%20与展开)
 
 浅复制够用的条件很明确：只改最外层，或者内层对象本来就不会被修改。不可变更新（每层改动都新建该层对象，未改的层沿用旧引用）就是有意利用这一点：它只复制改动路径上的节点，其余节点共享。
 
@@ -211,7 +211,11 @@ cloneErrorName({ format: () => "r-104" });   // "DataCloneError"：嵌套的函�
 
 ## 转移与共享：transfer 和 SharedArrayBuffer
 
-报表行的副本改变的是对象引用。若页面改用二进制数据，把一块缓冲区交给 Worker 时，还要决定新对象看到的是哪份字节。两边各需保留一份数据时用普通 `ArrayBuffer` 复制；只有 Worker 接着用时，可以用 transfer (转移)把字节交出去，省下一份复制的空间。原缓冲区随即进入 detached (已分离)状态，`byteLength` 变为 `0`。
+报表行的副本改变的是对象引用。若页面改用二进制数据，把缓冲区交给专用 Worker 时，还要决定新对象看到的是哪份字节。两边各需一份独立数据时复制普通 `ArrayBuffer`。只有 Worker 接着用时，可用 transfer (转移)省下一份复制，原缓冲区进入 detached (已分离)状态。双方要读到彼此持续写入的值，则可用 `SharedArrayBuffer` (共享数组缓冲区)。
+
+下图对照交接后两边各能访问哪些字节。复制和转移各从一个 8 字节的普通缓冲区开始，共享用下文的 1 字节缓冲区演示。
+
+![复制得到两块独立字节，转移使原缓冲区分离，共享让两个包装对象指向同一块字节](resources/buffer-copy-transfer-share.svg)
 
 ~~~javascript
 const buffer = new ArrayBuffer(8);
@@ -220,7 +224,7 @@ transferred.buffer.byteLength; // 8
 buffer.byteLength;             // 0：原 buffer 已分离
 ~~~
 
-页面和 Worker 若各自处理一份固定数据，复制即可。若两边都要读对方持续写入的同一块缓冲区，转移后只有一方持有字节，复制则要反复发送才会看到新值。`SharedArrayBuffer` (共享数组缓冲区)允许两边持有各自的包装对象，同时读写同一块字节。在浏览器中克隆它要求页面处于 cross-origin isolated (跨源隔离)状态，读写双方也要约定何时读写。要保留独立快照，仍把字节复制到普通 `ArrayBuffer`。
+在浏览器中结构化克隆 `SharedArrayBuffer` 要求页面处于 cross-origin isolated (跨源隔离)状态，读写双方也要约定何时读写。要为共享数据保留独立快照，仍把字节复制到普通 `ArrayBuffer`。
 
 ~~~javascript
 const sharedBuffer = new SharedArrayBuffer(1);
@@ -239,7 +243,7 @@ copiedByte[0];               // 7：共享缓冲区继续变化
 independentByte[0];          // 42：复制出的快照不随之变化
 ~~~
 
-两个 `Uint8Array` 都是看缓冲区字节的视图，`independentByte.set(sourceByte)` 才把值写入另一块缓冲区。其他线程若在复制期间仍然修改原字节，要由读写双方协调，才能保证多字节快照对应同一时刻。`TypedArray.prototype.set()` 在两端元素类型相同时按字节复制，同为 Number 类或同为 BigInt 类但类型不同时逐元素转换。Number 类与 BigInt 类之间复制会抛 `TypeError`。
+`sourceByte` 和 `copiedByte` 是同一份字节的两个视图。`independentByte.set(sourceByte)` 把这些值写进另一块缓冲区。其他线程若在复制期间仍然修改原字节，要由读写双方协调，才能保证多字节快照对应同一时刻。`TypedArray.prototype.set()` 在两端元素类型相同时按字节复制，同为 Number 类或同为 BigInt 类但类型不同时逐元素转换。Number 类与 BigInt 类之间复制会抛 `TypeError`。
 
 ## 手写深拷贝：先写类型范围
 

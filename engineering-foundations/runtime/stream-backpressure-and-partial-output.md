@@ -80,7 +80,7 @@ writeMore();
 
 把上一章从 `next()` 到 `yield` 的按需迭代换成异步生成器。Readable 向生成器要一行来填自己的缓冲，缓冲有余量时可以提前取。生成器保留当前页，逐行转成 CSV，交完本页后才读取下一页。查询在演示里叫 `fetchPage()`，对应前面协调者的一次读页。生成器持有游标，退出时由它在 `finally` 里关闭。
 
-教学游标每页最多返回 100 行，并用不足 100 行的一页表示读尽。读到第 12 页仍是满页时，恰好 1,200 行和还有更多行无法区分。为守住 12 次读页预算，示例按范围超限失败，此规则下能成功输出的最多是 1,199 行。脚本里的 250 行分成 100、100、50 三页，最后一页提供了结束信号。
+脚本的游标返回 100、100、50 三页，生成器交完最后 50 行后按短页结束。Readable 若因下游积压在一页中途暂停拉取，生成器要等当前页交完才会发起下一次查询。耗尽页预算仍未看到短页时，示例按[后台批量读取的页预算规则](../data/keyset-pagination-and-snapshots.md#后台批量读取：页预算与“宁可失败不截断”)报告范围超限。
 
 为单独观察缓冲填充，演示先去掉数据库和 gzip。源头生成 200 行，接收端每行模拟处理 1 ms。`maxGap` 记录生成器已产出的行数减去已经进入 Writable 写回调的行数，也就是有多少行已经产出、还没开始处理。
 
@@ -214,10 +214,13 @@ stateDiagram-v2
 >       signal.throwIfAborted();
 >       const rows = await cursor.fetchPage();
 >       signal.throwIfAborted();
+>       const isLastPage = rows.length < PAGE_SIZE;
+>       if (page === MAX_PAGES && !isLastPage) {
+>         throw new Error('page budget exhausted before end of report');
+>       }
 >       for (const row of rows) yield [row.id, row.account, row.value].map(csvCell).join(',') + '\n';
->       if (rows.length < PAGE_SIZE) return;
+>       if (isLastPage) return;
 >     }
->     throw new Error('report exceeds 12 pages');
 >   } finally {
 >     await cursor.close();
 >   }

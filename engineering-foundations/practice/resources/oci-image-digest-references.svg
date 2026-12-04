@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="327" viewBox="0 0 740 327" role="img" aria-labelledby="title desc">
+  <title id="title">多平台镜像从索引摘要到配置与层</title>
+  <desc id="desc">可变标签 report-api:c4f2a91 指向多平台镜像索引。固定索引摘要 d-new 后，按 linux/amd64 或 linux/arm64 选择清单。图展开 amd64 清单，它按摘要引用一个配置和从基础层到顶层排列的文件层。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#7891a7"/></marker>
+    <marker id="arrow-blue" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#235d90"/></marker>
+    <style>
+      text { font-family: "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", Arial, sans-serif; font-size: 16px; fill: #203247; }
+      .muted { fill: #54677a; }
+      .small { font-size: 14px; }
+      .heading { font-size: 18px; font-weight: 650; }
+      .strong { font-weight: 650; }
+      .blue { fill: #235d90; }
+      .green { fill: #246c4e; }
+      .amber { fill: #86521e; }
+      .red { fill: #a23638; }
+    </style>
+  </defs>
+  <rect width="100%" height="100%" rx="12" fill="#fff"/>
+  <rect x="26" y="28" width="205" height="57" rx="7" fill="#f4f7fa" stroke="#dae3eb"/>
+  <text x="128" y="53" text-anchor="middle" class="strong">可变 tag</text>
+  <text x="128" y="73" text-anchor="middle" class="small muted">report-api:c4f2a91</text>
+  <path d="M235 56H269" fill="none" stroke="#7891a7" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <rect x="274" y="28" width="191" height="57" rx="7" fill="#e8f3fc" stroke="#235d90"/>
+  <text x="369" y="53" text-anchor="middle" class="strong blue">多平台镜像索引</text>
+  <text x="369" y="73" text-anchor="middle" class="small blue">索引摘要 d-new</text>
+  <text x="493" y="51" class="strong blue">按摘要固定索引</text>
+  <text x="493" y="72" class="small muted">按运行平台选择清单</text>
+  <path d="M369 87V110H192V129" fill="none" stroke="#235d90" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <path d="M369 110H555V129" fill="none" stroke="#7891a7" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <rect x="64" y="134" width="256" height="57" rx="7" fill="#e8f3fc" stroke="#235d90"/>
+  <text x="192" y="159" text-anchor="middle" class="strong blue">linux/amd64</text>
+  <text x="192" y="180" text-anchor="middle" class="small muted">该平台清单及其摘要</text>
+  <rect x="427" y="134" width="256" height="57" rx="7" fill="#f4f7fa" stroke="#dae3eb"/>
+  <text x="555" y="159" text-anchor="middle" class="strong">linux/arm64</text>
+  <text x="555" y="180" text-anchor="middle" class="small muted">该平台清单及其摘要</text>
+  <path d="M192 193V216H131V241" fill="none" stroke="#235d90" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <path d="M192 216H483V241" fill="none" stroke="#235d90" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <rect x="26" y="245" width="210" height="61" rx="7" fill="#f4f7fa" stroke="#dae3eb"/>
+  <text x="131" y="270" text-anchor="middle" class="strong">配置摘要 → 配置</text>
+  <text x="131" y="292" text-anchor="middle" class="small muted">默认命令、工作目录等</text>
+  <rect x="252" y="245" width="462" height="61" rx="7" fill="#f4f7fa" stroke="#dae3eb"/>
+  <text x="269" y="270" class="strong">层摘要按清单顺序排列</text>
+  <text x="269" y="292" class="small muted">从基础层到顶层</text>
+  <rect x="494" y="259" width="62" height="32" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="525" y="280" text-anchor="middle" class="small">层 1</text>
+  <rect x="565" y="259" width="62" height="32" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="596" y="280" text-anchor="middle" class="small">层 2</text>
+  <rect x="636" y="259" width="62" height="32" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="667" y="280" text-anchor="middle" class="small">…</text>
+</svg>

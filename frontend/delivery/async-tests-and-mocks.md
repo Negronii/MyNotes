@@ -45,13 +45,25 @@
 
 要同时看到等待状态和成功状态，测试得决定依赖在哪两次断言之间返回。按真实时钟睡 300 ms，容易遇到计时任务还在排队，也拖慢测试。只关心先后时，可以让测试直接兑现 Promise。下面专门演示依赖计时器的写法，把替身设成 300 ms 后完成，再用 fake timers (假时钟)推进这段时间。
 
-页面仍然走正常的 Promise 与 React 更新路径，测试只控制时间。成功用例的步骤是：
+下图追踪成功用例的两次断言，说明推进假时钟之后，还要等哪一步才能查询新行。
 
-| 测试操作 | 被测组件发生什么 | 此时断言什么 |
-| --- | --- | --- |
-| 渲染组件 | 显示 recent 的旧行 | 以 May、April 为基线 |
-| 点击“最早优先”，先不推进请求的 300 ms | `loadReports("oldest")` 返回尚未兑现的 Promise，组件显示等待提示 | 调用参数为 `"oldest"`，等待提示出现，May、April 旧行仍在 |
-| 推进 300 ms，等 React 更新 DOM | 计时器兑现 Promise，处理函数继续执行，React 提交新行 | 依次出现 `Oldest API: April report`、`Oldest API: May report`，等待提示消失，按钮按下 |
+~~~mermaid
+%%{init: {"sequence": {"mirrorActors": false, "actorMargin": 44}}}%%
+sequenceDiagram
+    participant T as 测试
+    participant R as 组件与 DOM
+    participant C as 假时钟
+    T->>R: render，显示 May、April
+    T->>R: await user.click（最早优先）
+    R->>C: loadReports("oldest") 的替身<br/>安排 300 ms 计时器
+    Note over R: Promise 待定<br/>显示等待提示，保留旧行
+    T->>R: 断言调用参数、等待提示和旧顺序
+    Note over T,C: 测试在 await act 内异步推进 300 ms
+    C-->>R: 计时器到期，兑现 Promise
+    Note over R: 处理器从 await 恢复，排入更新<br/>React 提交到 DOM
+    Note over T,R: await act 完成
+    T->>R: 断言 Oldest API 的 April → May<br/>等待提示消失，最早优先已按下
+~~~
 
 失败用例让 `loadReports` 返回已经拒绝的 Promise。等错误提示出现后，检查旧行仍在、等待提示消失、“最早优先”未按下。
 
@@ -64,7 +76,7 @@
 
 ## act：等 React 把更新提交到 DOM
 
-推进 300 ms 会触发计时器回调。Promise 兑现后，处理函数继续调用 `setRows`、`setSort` 和 `setLoading(false)`。这些调用发出更新，React 还得把新结果提交到 DOM。测试把推进时钟放进 `await act(async () => …)`，等由这段操作触发的 React 更新处理完，再同步查询新行和等待提示。render 与 commit 的分工见[React 怎样把一次用户操作变成界面更新？](../ui-state/react-update-model.md)。
+计时器兑现 Promise 后，`setRows`、`setSort` 和 `setLoading(false)` 会排入更新。把推进时钟放进 `await act(async () => …)`，是为了等 React 提交这些更新后再同步查询 DOM。render 与 commit 的分工见[React 怎样把一次用户操作变成界面更新？](../ui-state/react-update-model.md)。
 
 本例直接 `await user.click(…)`，RTL 会为普通的渲染和交互处理 `act` 边界。测试主动推进计时器，或直接调用会改状态的回调时，要为这次更新显式使用 `act`。
 

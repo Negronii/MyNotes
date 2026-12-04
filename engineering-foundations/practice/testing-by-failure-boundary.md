@@ -260,7 +260,7 @@
 - 只数“仍是一行”：如果实现用了 `INSERT OR REPLACE`，原行被删掉、换成指向 `job-duplicate` 的新行，行数仍是 1，测试照样通过。
 - 只捕获任意 `IntegrityError`：非空约束失败（`SQLITE_CONSTRAINT_NOTNULL`）也是 `IntegrityError`，会被误当成主键冲突。
 
-这个 `1 → 0` 的结果来自顺序执行的两次更新。若要判断两个 worker 并发竞争或代理重投，分别在目标数据库和目标代理上加入对应场景。真实的领取还要先占执行槽、检查 `available_at`、设置租约，完整条件见[怎样保证一个任务同一时刻只由一个 worker 推进？](../services/job-claims-leases-and-fencing.md)。
+这个 `1 → 0` 的结果来自顺序执行的两次更新。若要判断两个 worker 并发竞争或代理重投，分别在目标数据库和目标代理上加入对应场景。真实的领取还要先占执行槽、检查 `available_at`、设置租约，完整条件见[条件领取：先占执行槽，再改状态](../services/job-claims-leases-and-fencing.md#条件领取：先占执行槽，再改状态)。
 
 > [!example]- 用标准库 SQLite 重放唯一键与条件领取
 > 这段独立示例用串行操作验证本地数据库约束。用 Python 3.11 或更新版本运行 `python dedupe.py`，预期输出 `SQLITE_CONSTRAINT_PRIMARYKEY 1 0 ('job-demo-731', 'running', 1)`。示例用到的 `sqlite_errorname` 从 Python 3.11 起提供。
@@ -323,7 +323,7 @@
 
 ## 本地测试管不到的两件事
 
-**远端副作用。** 如果重复处理的任务还会付款、发邮件或通知其他服务，本地条件更新撤回不了已经发生的远端动作。transactional outbox (事务发件箱，之后 outbox) 让业务行与待发消息在同一事务里提交，但 relay (中继) 故障恢复后仍可能再发一次；所以外部动作还要带上对端认可的幂等键，或事后对照权威记录对账修复。单靠 outbox 挡不住远端的重复付款。远端操作键怎样构造、结果不明时怎样决策，见[写请求超时后，怎样查清结果并安全重试？](../services/deadlines-retries-and-unknown-outcomes.md)；outbox 本身见[耗时任务怎样被持久受理，并保证一定会被唤醒？](../services/durable-job-acceptance-and-outbox.md)。
+**远端副作用。** 如果重复处理的任务还会付款、发邮件或通知其他服务，本地条件更新撤回不了已经发生的远端动作。transactional outbox (事务发件箱，之后 outbox) 让业务行与待发消息在同一事务里提交，但 relay (中继) 故障恢复后仍可能再发一次；所以外部动作还要带上对端认可的幂等键，或事后对照权威记录对账修复。单靠 outbox 挡不住远端的重复付款。远端操作键怎样构造、结果不明时怎样决策，见[写请求超时后，怎样查清结果并安全重试？](../services/deadlines-retries-and-unknown-outcomes.md)。outbox 怎样补投见[数据库和消息代理之间的缺口怎样补上？](../services/durable-job-acceptance-and-outbox.md#数据库和消息代理之间的缺口怎样补上？)。
 
 **测试证据要追溯到产物。** 测试通过之后，改动还要经过提交、构建和发布。测试结果应能追溯到对应的提交、测试输入和实际产物：CI 固定一个源码提交，用该快照构建镜像，发布流程晋级的是同一份通过检查的镜像。不能把“源码上的测试通过”说成另一次重新构建的镜像也验证过了，见[已验证的产物怎样原样晋级到生产？](build-once-promote-by-digest.md)。
 

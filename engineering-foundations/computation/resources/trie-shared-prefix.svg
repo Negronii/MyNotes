@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="267" viewBox="0 0 740 267" role="img" aria-labelledby="title desc">
+  <title id="title">沿 Trie 的共享前缀枚举三个键</title>
+  <desc id="desc">根、r、e 是共享路径。在 e 上输出 re，此后按插入顺序先走 p、o、r、t 输出 report，再走 e、r 输出 reporter。达到三项上限后不走 e 的子边 v；从 v 继续经 i、e、w 可到达 review。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#7891a7"/></marker>
+    <marker id="arrow-blue" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#235d90"/></marker>
+    <style>
+      text { font-family: "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", Arial, sans-serif; font-size: 16px; fill: #203247; }
+      .muted { fill: #54677a; }
+      .small { font-size: 14px; }
+      .heading { font-size: 18px; font-weight: 650; }
+      .strong { font-weight: 650; }
+      .blue { fill: #235d90; }
+      .green { fill: #246c4e; }
+      .amber { fill: #86521e; }
+      .red { fill: #a23638; }
+    </style>
+  </defs>
+  <rect width="100%" height="100%" rx="12" fill="#fff"/>
+  <text x="28" y="34" class="heading">keysWithPrefix('re', 3)</text>
+  <text x="710" y="34" text-anchor="end" class="small muted">每条边存一个码点 · 双圈表示完整键</text>
+  <path d="M61 99H111" fill="none" stroke="#235d90" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <text x="86.0" y="81" text-anchor="middle" class="strong blue">r</text>
+  <path d="M137 99H187" fill="none" stroke="#235d90" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <text x="162.0" y="81" text-anchor="middle" class="strong blue">e</text>
+  <path d="M213 99H264" fill="none" stroke="#235d90" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <text x="238.5" y="81" text-anchor="middle" class="strong blue">p</text>
+  <path d="M290 99H340" fill="none" stroke="#235d90" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <text x="315.0" y="81" text-anchor="middle" class="strong blue">o</text>
+  <path d="M366 99H416" fill="none" stroke="#235d90" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <text x="391.0" y="81" text-anchor="middle" class="strong blue">r</text>
+  <path d="M442 99H492" fill="none" stroke="#235d90" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <text x="467.0" y="81" text-anchor="middle" class="strong blue">t</text>
+  <path d="M518 99H568" fill="none" stroke="#235d90" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <text x="543.0" y="81" text-anchor="middle" class="strong blue">e</text>
+  <path d="M594 99H644" fill="none" stroke="#235d90" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <text x="619.0" y="81" text-anchor="middle" class="strong blue">r</text>
+  <path d="M209 110L265 177" fill="none" stroke="#7891a7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+  <text x="230" y="158" text-anchor="middle" class="muted">v</text>
+  <path d="M290 188H340" fill="none" stroke="#7891a7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+  <text x="315.0" y="172" text-anchor="middle" class="muted">i</text>
+  <path d="M366 188H416" fill="none" stroke="#7891a7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+  <text x="391.0" y="172" text-anchor="middle" class="muted">e</text>
+  <path d="M442 188H492" fill="none" stroke="#7891a7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+  <text x="467.0" y="172" text-anchor="middle" class="muted">w</text>
+  <circle cx="48" cy="99" r="10" fill="#e8f3fc" stroke="#235d90" stroke-width="1.75"/>
+  <circle cx="124" cy="99" r="10" fill="#e8f3fc" stroke="#235d90" stroke-width="1.75"/>
+  <circle cx="200" cy="99" r="11" fill="#e7f5ec" stroke="#246c4e" stroke-width="1.75"/>
+  <circle cx="200" cy="99" r="6" fill="none" stroke="#246c4e" stroke-width="1.3"/>
+  <circle cx="277" cy="99" r="10" fill="#e8f3fc" stroke="#235d90" stroke-width="1.75"/>
+  <circle cx="353" cy="99" r="10" fill="#e8f3fc" stroke="#235d90" stroke-width="1.75"/>
+  <circle cx="429" cy="99" r="10" fill="#e8f3fc" stroke="#235d90" stroke-width="1.75"/>
+  <circle cx="505" cy="99" r="11" fill="#e7f5ec" stroke="#246c4e" stroke-width="1.75"/>
+  <circle cx="505" cy="99" r="6" fill="none" stroke="#246c4e" stroke-width="1.3"/>
+  <circle cx="581" cy="99" r="10" fill="#e8f3fc" stroke="#235d90" stroke-width="1.75"/>
+  <circle cx="657" cy="99" r="11" fill="#e7f5ec" stroke="#246c4e" stroke-width="1.75"/>
+  <circle cx="657" cy="99" r="6" fill="none" stroke="#246c4e" stroke-width="1.3"/>
+  <circle cx="277" cy="188" r="10" fill="white" stroke="#7891a7" stroke-width="1.75"/>
+  <circle cx="353" cy="188" r="10" fill="white" stroke="#7891a7" stroke-width="1.75"/>
+  <circle cx="429" cy="188" r="10" fill="white" stroke="#7891a7" stroke-width="1.75"/>
+  <circle cx="505" cy="188" r="11" fill="white" stroke="#7891a7" stroke-width="1.75"/>
+  <circle cx="505" cy="188" r="6" fill="none" stroke="#7891a7" stroke-width="1.3"/>
+  <text x="48" y="134" text-anchor="middle" class="muted">根</text>
+  <text x="188" y="135" text-anchor="middle" class="strong green">① re</text>
+  <text x="297" y="135" text-anchor="middle" class="small muted">rep（仅前缀）</text>
+  <text x="505" y="135" text-anchor="middle" class="strong green">② report</text>
+  <text x="657" y="135" text-anchor="middle" class="strong green">③ reporter</text>
+  <text x="505" y="223" text-anchor="middle" class="muted">review</text>
+  <text x="420" y="248" text-anchor="middle" class="small muted">达到 3 项后停止，虚线分支留到更大的 limit</text>
+</svg>

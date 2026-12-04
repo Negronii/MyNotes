@@ -7,7 +7,7 @@
 个人待追问内容可写在下方受管区域之外；同步会逐字保留区域外内容。
 若笔记路径被重命名或移除，请先将本页备份到仓库外，移走本页后运行同步生成新清单，再对照备份手动恢复勾选与个人笔记；不要直接修改受管区域内的路径。
 <!-- MYNOTES:READING-PROGRESS:BEGIN -->
-<!-- MYNOTES:READING-PROGRESS:SNAPSHOT sha256=4903a33ef1766373f969c21a427f3e6ed072d43f44f650f0cde723c2ebd547d3 -->
+<!-- MYNOTES:READING-PROGRESS:SNAPSHOT sha256=9fcc3158bc6037bcff686984a60cd362f2b280062d54a0a793e09720a917a0eb -->
 ## AI Engineering
 
 - [ ] 1. [一次 AI 回答经过了哪几步？](../ai-engineering/overview/how-an-ai-answer-is-produced.md)
@@ -37,7 +37,7 @@
 - [ ] 25. [多阶段 AI 任务该按什么结构组织，怎样知道它在原地打转？](../ai-engineering/actions/multi-stage-orchestration.md)
 - [ ] 26. [一次 AI 运行断线或崩溃后，凭什么恢复？](../ai-engineering/runs/run-identity-and-authoritative-state.md)
 - [ ] 27. [怎样让一次模型 API 调用在限额、失败和截止时间内有界？](../ai-engineering/runs/bounded-model-api-calls.md)
-- [ ] 28. [请求受理后，怎样保证任务最终被执行且不被两个 worker 同时推进？](../ai-engineering/runs/accepting-queuing-and-claiming-runs.md)
+- [ ] 28. [AI 运行怎样持久受理、补投唤醒，并在接手时守住状态推进权？](../ai-engineering/runs/accepting-queuing-and-claiming-runs.md)
 - [ ] 29. [退款请求超时后，怎样查清结果而不重复退款？](../ai-engineering/runs/external-writes-and-reconciliation.md)
 - [ ] 30. [LangGraph 能恢复什么，又不替应用记住什么？](../ai-engineering/runs/langgraph-recovery-boundaries.md)
 - [ ] 31. [用户撤权或令牌失效后，进行中的写入怎样安全恢复？](../ai-engineering/runs/revocation-and-reauthorization.md)
@@ -155,9 +155,9 @@
 - [ ] 139. [两个客户端同时修改同一资源时，API 怎样防止互相覆盖？](../engineering-foundations/services/conditional-updates-and-etags.md)
 - [ ] 140. [服务端要持续推送更新时，怎样选通道，断线后又怎样接上？](../engineering-foundations/services/real-time-channels-and-resume.md)
 - [ ] 141. [写请求超时后，怎样查清结果并安全重试？](../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md)
-- [ ] 142. [耗时任务怎样被持久受理，并保证一定会被唤醒？](../engineering-foundations/services/durable-job-acceptance-and-outbox.md)
-- [ ] 143. [收到一条 webhook 回调时，怎样确认它真实、未被重放，并可靠地受理？](../engineering-foundations/services/webhook-delivery-and-verification.md)
-- [ ] 144. [怎样保证一个任务同一时刻只由一个 worker 推进？](../engineering-foundations/services/job-claims-leases-and-fencing.md)
+- [ ] 142. [耗时任务怎样持久受理，唤醒消息怎样补投？](../engineering-foundations/services/durable-job-acceptance-and-outbox.md)
+- [ ] 143. [收到 webhook 时，怎样验证来源、识别重复投递并可靠受理？](../engineering-foundations/services/webhook-delivery-and-verification.md)
+- [ ] 144. [怎样领取任务，并防止旧 worker 改写持久状态？](../engineering-foundations/services/job-claims-leases-and-fencing.md)
 - [ ] 145. [发布确认、消费者确认和业务完成各证明什么？](../engineering-foundations/services/queue-delivery-and-acknowledgement.md)
 - [ ] 146. [怎样用 Kafka 分区保序、推进偏移，并在再均衡后安全接手？](../engineering-foundations/services/kafka-partitions-and-offsets.md)
 - [ ] 147. [任务失败、被取消或 worker 失联后，怎样收尾而不重复也不留孤儿？](../engineering-foundations/services/job-retries-cancellation-and-cleanup.md)

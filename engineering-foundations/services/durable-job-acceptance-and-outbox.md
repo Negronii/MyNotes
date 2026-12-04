@@ -1,4 +1,4 @@
-# 耗时任务怎样被持久受理，并保证一定会被唤醒？
+# 耗时任务怎样持久受理，唤醒消息怎样补投？
 
 上一章从调用方一侧看导出请求：202 丢了，用 `export-demo-415` 重放就能取回 `job-demo-731`。本章换到服务一侧，回答什么工作值得做成后台 job，返回 `202 Accepted` 前要持久化什么，以及进程重启后怎样继续通知 worker (工作进程)。
 
@@ -145,7 +145,7 @@ SET state = 'published', published_at = clock_timestamp()
 WHERE intent_id = :intent_id AND state = 'pending';
 ~~~
 
-这样，上一轮意图迟到的发布回执只会改它自己那一行，不会把新一轮的意图误标为已发布。这种“按身份条件回写”是栅栏原理的一个实例，原理本身在[怎样保证一个任务同一时刻只由一个 worker 推进](job-claims-leases-and-fencing.md)讲。
+这样，上一轮意图迟到的发布回执只会改它自己那一行，不会把新一轮的意图误标为已发布。[栅栏挡住旧 worker](job-claims-leases-and-fencing.md#栅栏：怎样挡住醒来的旧%20worker？)时，也靠数据库的提交条件识别迟到的写入。
 
 清理也按各自的生命周期：未发布的意图必须保留，不能和结果对象用同一个删除条件。
 
@@ -170,7 +170,7 @@ WHERE intent_id = :intent_id AND state = 'pending';
 
 ## 本章产出与下一步
 
-受理提交后，`job-demo-731` 带着一个等待槽和一条待发唤醒意图。relay 可以把只带 job ID 的消息发给 broker。多个 worker 收到它时，由谁把 `queued` 推成 `running`，见[怎样保证一个任务同一时刻只由一个 worker 推进？](job-claims-leases-and-fencing.md)。
+受理提交后，`job-demo-731` 带着一个等待槽和一条待发唤醒意图。relay 可以把只带 job ID 的消息发给 broker。多个 worker 收到它时，由谁把 `queued` 推成 `running`，见[怎样领取任务，并防止旧 worker 改写持久状态？](job-claims-leases-and-fencing.md)。
 
 目录里的下一篇先看下游服务收到 `report.ready` 通知的一次交接。它从 job 成功之后开始，处理的是 HTTP 回调的受理。见[webhook 支线](webhook-delivery-and-verification.md)。
 

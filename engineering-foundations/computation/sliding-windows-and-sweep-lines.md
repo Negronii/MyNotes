@@ -56,19 +56,9 @@ maxFixedWindowSum([], 1);            // null
 - **为什么第一次不达标就停止收缩。** 固定右端后，每移出左侧一项，窗口更短，和也只会保持或变小，因为移出的是非负值。当前都不达标，更短的后缀也不会达标。
 - **为什么换右端时左端不用回退。** 一个起点被移出前，已经用当时的右端记录过一个达标窗口。再用同一个起点配更晚的右端，窗口只会更长。
 
-用 `[2, 1, 3, 2]`、`target = 5` 走一遍。每轮加入 `values[right]`，当前窗口是 `[left, right + 1)`。只要和达标，就记录候选，再从左边移出一项，直到不再达标。
+每轮加入 `values[right]` 后，当前窗口是 `[left, right + 1)`。下图用 `[2, 1, 3, 2]` 和阈值 5 ms 展示加入最后一项后，左端移到哪里才找到最短的达标窗口。
 
-| 操作 | 窗口 | 和 | 决定 |
-|---|---|---:|---|
-| 加入下标 0 | `[0, 1)` | 2 | 未达标，继续扩展 |
-| 加入下标 1 | `[0, 2)` | 3 | 未达标，继续扩展 |
-| 加入下标 2 | `[0, 3)` | 6 | 达标，记录长度 3；移出下标 0 |
-| 移出下标 0 | `[1, 3)` | 4 | 不达标，停止收缩 |
-| 加入下标 3 | `[1, 4)` | 6 | 达标，长度 3 不短于已有候选，保留先前值；移出下标 1 |
-| 移出下标 1 | `[2, 4)` | 5 | 仍达标，记录长度 2；移出下标 2 |
-| 移出下标 2 | `[3, 4)` | 2 | 不达标，停止收缩 |
-
-结果是 `[2, 4)`，即耗时 3 和 2，长度 2。
+![窗口按数组下标对齐。加入下标 3 后先得到和为 6 ms 的三项窗口，缩到只剩下标 2、3 时仍有 5 ms，继续收缩则不达标](resources/variable-window-shrink.svg)
 
 阈值取正数后，窗口收缩为空时和为 0，一定会停止。代码只比较非空的达标窗口。
 
@@ -172,6 +162,6 @@ maxConcurrentHalfOpen([
 两个窗口和排好端点后的扫描线，都能用下一个下标决定余下工作。如果一个站点可以分叉去多个站点，几条路线还会汇合，就要维护一组待访问的状态，并判断同一站再次出现时是否还要处理。下一章沿一张路网看看[不同搜索怎样标记状态](graph-search-and-backtracking.md)。
 
 > [!info]- 来源
-> - 固定与变长窗口的双指针推进、每个元素有限次进入和离开：[Antti Laaksonen, *Competitive Programmer’s Handbook*, 2018 draft, §8.1 “Two pointers method”、§8.3 “Sliding window minimum”](https://cses.fi/book/book.pdf)。本页的求和窗口按各自前提推导；负值失效例与三张状态表按本页代码复算。
+> - 固定与变长窗口的双指针推进、每个元素有限次进入和离开：[Antti Laaksonen, *Competitive Programmer’s Handbook*, 2018 draft, §8.1 “Two pointers method”、§8.3 “Sliding window minimum”](https://cses.fi/book/book.pdf)。本页的求和窗口按各自前提推导，负值失效例和各中间状态按本页代码复算。
 > - 端点排序后维护活动集合的扫描线：[Sedgewick 与 Wayne, *Algorithms*, 4th ed. 配套网站, “Geometric Intersections”](https://algs4.cs.princeton.edu/93intersection/)，作者实现 [IntervalIntersection.java](https://algs4.cs.princeton.edu/93intersection/IntervalIntersection.java.html)。本页据此按半开预约区间分组端点，只统计活动数量。
 > - `Array.prototype.sort` 的比较器约定与实现定义的比较序列，规范未规定 O(n log n)：[ECMAScript 2026, §23.1.3.30](https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-array.prototype.sort)。

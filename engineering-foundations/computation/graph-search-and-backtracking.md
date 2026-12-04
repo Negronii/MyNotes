@@ -189,7 +189,7 @@ topologicalOrder(routes);       // null：T→S 使依赖成环
 
 ## Dijkstra：出堆才定型，过期项跳过
 
-回到原路网，T→S 仍可走。现在每条边有一段非负耗时。S→A 为 1，S→B 为 4，A→T 为 6，B→T 为 1，T→S 为 2，T→Z 为 1。BFS 得到的 S→A→T→Z 共三跳，耗时 1 + 6 + 1 = 8。S→B→T→Z 同样是三跳，耗时 4 + 1 + 1 = 6。要选更快的路线，就得把每条边的耗时加进去。
+回到原路网，T→S 仍可走。现在每条边有一段非负耗时。BFS 得到的 S→A→T→Z 共三跳，耗时 8。S→B→T→Z 同样是三跳，耗时只有 6。要选更快的路线，就得把每条边的耗时加进去。
 
 Dijkstra 算法每次处理暂定距离最小、尚未定型的顶点。可以每轮遍历距离表取最小值，O(V² + E) 的扫描版适合小图，边接近 V² 时也值得考虑。稀疏图上，找下一个顶点的扫描可能比检查边更贵，所以下面把取最小值交给堆，距离更新规则照旧。
 
@@ -197,16 +197,11 @@ Dijkstra 算法每次处理暂定距离最小、尚未定型的顶点。可以�
 
 堆放的是“某站、某次找到的距离”这对记录。下面用惰性写法，找到更短的距离就新增一个堆项，旧项留到弹出时与距离表核对。只有有效的最小项才能进入 `settled`，从此确定最优距离，并检查它的出边。这里的堆只负责挑最小项，沿用[二叉堆实现](heaps-and-priority-queues.md#实现：一份二叉堆，三种用法)。
 
-| 弹出 | 更新 | 堆中待处理（可能含过期项） | 说明 |
-|---|---|---|---|
-| S:0 | A=1，B=4 | A:1、B:4 | 从源点展开 |
-| A:1 | T=7 | B:4、T:7 | 暂时经 A |
-| B:4 | T 从 7 改为 5 | T:5、T:7 | 新项入堆，T:7 过期 |
-| T:5 | Z=6；S 已定型，跳过 T→S | Z:6、T:7 | Z:6 只是暂定 |
-| Z:6 | — | T:7 | Z 此刻才定型 |
-| T:7 | — | — | 7 ≠ dist[T]=5，跳过 |
+下图把带权路网和每次弹出后的候选摆在一起，展示同一个 T 为什么在堆里同时有两个距离，以及哪一项最后会被跳过。
 
-最终距离 `S=0, A=1, B=4, T=5, Z=6`，最短路线 S→B→T→Z。注意 Z 在处理 T 时就有了距离 6，但那时只是入堆；要等 Z:6 作为最小的未定型项出堆，才能确认它是最优值。
+![从 S 扩展后，先经 A 得到 T:7，再经 B 得到 T:5。T:5 和 Z:6 依次定型，最后弹出过期的 T:7 并跳过](resources/dijkstra-lazy-heap.svg)
+
+剩余堆项按弹出优先级排在图上。T 定型后尝试沿回边时，S 已定型，可以跳过。沿定型结果的前驱回溯，最短路线是 S→B→T→Z。
 
 **为什么出堆即可定型？** 起点距离为 0，非负边无法把它变得更短。之后，假设堆取出的有效项 v 还有更短的路线。沿那条路线找到第一个未定型的顶点 x，记它的前驱为 u。u 已经定型，且当时沿 u→x 检查过候选距离，所以 x 的有效堆项至多是这条路线到 x 的长度。剩余边都是非负的，这个前缀就已经比 v 的暂定距离短了。这样堆本应先取 x，和刚才取出 v 矛盾。
 
@@ -282,4 +277,4 @@ Dijkstra 算法每次处理暂定距离最小、尚未定型的顶点。可以�
 > - DAG 才有拓扑序，DFS 逆后序也能产生拓扑序：[*Algorithms*, 4th ed., §4.2 “Directed Graphs”](https://algs4.cs.princeton.edu/42digraph/)。本页采用 Kahn 入度实现，对照作者的 [TopologicalX.java](https://algs4.cs.princeton.edu/code/edu/princeton/cs/algs4/TopologicalX.java.html)。
 > - Dijkstra 的非负权前提、松弛、索引优先队列复杂度和 Bellman–Ford 的负权环检测。惰性实现通过重复入堆保留更新过的候选距离。[*Algorithms*, 4th ed., §4.4 “Shortest Paths”](https://algs4.cs.princeton.edu/44sp/)、[DijkstraSP.java](https://algs4.cs.princeton.edu/code/edu/princeton/cs/algs4/DijkstraSP.java.html)、[LazyDijkstraSP.java](https://algs4.cs.princeton.edu/44sp/LazyDijkstraSP.java.html)
 > - 用线性扫描取最小距离、稠密图与稀疏图上的不同成本：[MIT 6.006, Spring 2020, Lecture 13 “Dijkstra’s Algorithm”](https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/d819e7f4568aced8d5b59e03db6c7b67_MIT6_006S20_lec13.pdf)，第 4 页，优先队列实现对照。
-> - 四个问题的状态表、负权反例与输出均按本页代码复算。
+> - 四个问题的中间状态、负权反例与输出均按本页代码复算。

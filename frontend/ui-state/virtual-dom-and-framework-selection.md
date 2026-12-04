@@ -30,7 +30,7 @@ React 用新数组重新计算一组 element。`key={report.id}` 让协调器在
 reports.map(report => <ReportRow key={report.id} report={report} />)
 ~~~
 
-把 `key` 换成数组下标，第一位上原属 May 的输入框会被 April 复用，草稿和焦点留在第一个位置。key 的完整规则（包括下标 key 错位的逐行推演）见[React 怎样把一次用户操作变成界面更新？](./react-update-model.md#key%20决定状态属于谁)。
+把 `key` 换成数组下标，第一位上原属 May 的输入框会被 April 复用，草稿和焦点留在第一个位置。[列表的 `key` 怎样保住行身份](./react-update-model.md#key%20决定状态属于谁)
 
 路由是否把导航标为可延后的更新，影响 React 何时计算这组元素。优先级与行身份可以分开看。[昂贵更新时，怎样让输入保持即时？](./urgent-and-deferred-updates.md)
 

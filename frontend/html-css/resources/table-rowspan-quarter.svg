@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="214" viewBox="0 0 740 214" role="img" aria-labelledby="title desc">
+  <title id="title">季度标题跨两行后每个单元格占据的位置</title>
+  <desc id="desc">May 行写四个单元格。Q2 占两行的第一列，所以 April 行写三个单元格，从 Month 列开始排。</desc>
+  <rect width="740" height="214" fill="#fff"/>
+  <g font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="17" fill="#20374d">
+    <text x="22" y="57" font-weight="600">源码写入</text>
+    <text x="22" y="101">May 的 &lt;tr&gt;</text>
+    <text x="22" y="124" font-size="15">写 4 个单元格</text>
+    <text x="22" y="160">April 的 &lt;tr&gt;</text>
+    <text x="22" y="183" font-size="15">写 3 个单元格</text>
+    <path d="M169 31H720V197H169Z" fill="#fff" stroke="#9cacc0"/>
+    <path d="M169 31H720V78H169Z" fill="#edf2f7"/>
+    <path d="M169 78H279V197H169Z" fill="#e6f0fb"/>
+    <g fill="none" stroke="#9cacc0">
+      <path d="M169 31H720V197H169Z"/>
+      <path d="M279 31V197M403 31V197M507 31V197M169 78H720M279 137.5H720"/>
+    </g>
+    <g text-anchor="middle">
+      <g font-weight="600">
+        <text x="224" y="61">Quarter</text>
+        <text x="341" y="61">Month</text>
+        <text x="455" y="61">Orders</text>
+        <text x="613" y="61">Reconciliation</text>
+        <text x="224" y="131">Q2</text>
+      </g>
+      <text x="224" y="154" font-size="15">跨两行</text>
+      <text x="341" y="114">May</text>
+      <text x="455" y="114">128</text>
+      <text x="613" y="114">Reconciled</text>
+      <text x="341" y="173">April</text>
+      <text x="455" y="173">117</text>
+      <text x="613" y="173">Pending</text>
+    </g>
+  </g>
+</svg>

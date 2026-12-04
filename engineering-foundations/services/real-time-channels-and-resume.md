@@ -210,24 +210,32 @@ Content-Type: application/json
 
 若请求需要自定义字段或正文，可用 Fetch 自己读响应。本节换成一次有结束点的查询，用 `POST` 提交 `stage=rendering`，把报表 42 的匹配记录逐条送回。在服务端允许浏览器用访问令牌调用这个接口的部署里，可以同时携带 `Authorization`。这次读取的目标是拿到整次查询的结果，所以收到某条事件后，还要知道后面有没有漏掉的记录。
 
-接收端先检查响应头，再把任意字节块解码成文本、按空行组出事件。处理每条匹配记录时，界面只能说已经收到了部分结果。直到终止事件与正常的 End of File (流结束，EOF) 都到达，才能把结果标成完整。
+请求若跨源，浏览器仍执行 CORS 检查。带 `Authorization` 和 `application/json` 的请求通常还会触发预检。接收端检查响应头，再把字节块解码成文本，按空行组装 SSE 事件。
 
-- **显式终止事件。** 本接口用 `result.complete` 表示结果完整。它必须带 `event` 行、`data` 行和结尾空行，空行边界完整到达后，解析器才算看到了终态。Fetch 读到 EOF 只说明字节流结束，不能代替应用的完成信号。标准 `EventSource` 会丢弃 EOF 前没有以空行结束的尾部事件；本接口更严格，未闭合的事件或缺失的终止事件都按截断失败处理。
-- **跨块的 UTF-8 字符。** 字节块可能把一个字符切成两半。增量 `TextDecoder`（`stream: true`）会等后续字节补齐；默认解码器已按规则去掉开头的一个 BOM，解析器不再二次裁剪。
-- **有界缓冲。** 解析器限制单行和单个事件的大小。
-- **读前检查。** 先查状态码和媒体类型，不符合时取消尚未读取的响应体再报错；开始读取后出错，则取消 reader 并释放锁。
-- **部分结果不冒充完整。** 已显示的匹配项只能标为部分结果；终止事件和 EOF 都通过检查后，才能把整次查询标为完成。若契约允许收到终止事件后提前结束，要调用 `reader.cancel()` 释放未读的正文，并记为“主动停止”而不是“读到 EOF”。
-- **背压。** `Response.body` 是 ReadableStream (可读流)，暂停读取会对本地流施加背压。上游会不会因此停下生成，要看代理、网络和应用本身是否把这个信号逐段传回去。见[流怎样把“慢下来”逐段传回源头](../runtime/stream-backpressure-and-partial-output.md)。
+### 字节块怎样解码成连续的 UTF-8 文本？
 
-以 `报` 的 UTF-8 字节 `E6 8A A5` 为例：
+一次网络读取可能停在 UTF-8 字符中间。例如 `报` 需要三个字节 `E6 8A A5`，前两个字节和最后一个字节可能分在相邻的两块。
 
 ~~~text
 第 1 块末尾：... 64 61 74 61 3A 20 E6 8A
 第 2 块开头：A5 E8 A1 A8 0A 0A ...
-解码并按行解析：data: 报表\n\n  → 事件数据「报表」
+两块解码出的文本接起来：data: 报表\n\n
 ~~~
 
-第一块在 `E6 8A` 处结束，增量解码器暂不输出；第二块从 `A5` 接上，给出“报”和“表”，再遇到两个换行，解析器才派发事件。请求若跨源，浏览器仍执行 CORS 检查；带 `Authorization` 和 `application/json` 的请求通常还会触发预检。界面怎样表示部分、重连、取消和终态，见[前端流式更新一章](../../frontend/ui-state/streaming-updates-and-resume.md)。
+对每一块都在同一个 `TextDecoder` 上调用 `decode(chunk, { stream: true })`。第一块末尾的 `E6 8A` 会留在解码器里，等第二块的 `A5` 补齐了才输出“报”。读到 end of file (流结束，EOF) 时再调用无参数的 `decode()`，处理结尾可能残留的字节。
+
+默认解码器跳过流开头的一个 byte order mark (字节顺序标记，BOM)，并把无效或到流末尾仍未补齐的序列解成替换字符 `U+FFFD`。协议若要求拒绝这类输入，创建解码器时设置 `fatal: true`，错误会在读块或结束解码时抛出。接下来的 SSE 解析器直接使用解码后的文本。
+
+### 有限 SSE 响应怎样判定完整？
+
+解析器读到 `data: 报表\n\n` 的最后一个空行，才派发数据为“报表”的事件。本接口用 `result.complete` 表示整次查询完成，它同样需要 `event` 行、`data` 行和结束空行。已收到的记录只能标为部分结果，直到完整的终止事件和正常 EOF 都到达。标准 `EventSource` 会丢弃 EOF 前还没闭合的尾部事件。本接口遇到未闭合的尾部事件或缺失的终止事件时，报告截断。
+
+- **有界缓冲。** 解析器限制单行和单个事件的大小。
+- **读取失败。** 状态码或媒体类型不符时，取消尚未读取的响应体再报错。开始读取后出错，则取消 reader 并释放锁。
+- **主动停止。** 其他接口若约定收到终止事件即可交付结果，调用 `reader.cancel()` 释放未读正文，记录为主动停止。
+- **背压。** `Response.body` 是 ReadableStream (可读流)，暂停读取会对本地流施加背压。上游会不会因此停下生成，要看代理、网络和应用本身是否把这个信号逐段传回去。见[背压怎样逐段传回源头？](../runtime/stream-backpressure-and-partial-output.md#背压怎样逐段传回源头？)。
+
+界面怎样表示部分结果、重连、取消和终态，见[前端怎样处理从字节流读到的记录](../../frontend/ui-state/streaming-updates-and-resume.md#自己读字节流：NDJSON%20解析器的边界)。
 
 下面的解析器按 CRLF、CR 或 LF 切行，忽略注释，拼合多条 `data`，识别 `event` 和 `id`。单个 `data:` 字段会派发空字符串，没有 `data` 字段时则无事件。消费循环另记 `sawTerminal`，收到以下结束事件并抵达 EOF 时，才结束这次查询。
 
@@ -349,7 +357,7 @@ data: {}
 >   while (true) {
 >     const { done, value } = await reader.read();
 >     if (done) {
->       parser.feed(decoder.decode()); // 冲刷最后一个 UTF-8 字符
+>       parser.feed(decoder.decode()); // 结束 UTF-8 解码，处理可能残留的字节
 >       parser.finish();               // 不把 EOF 当作事件分隔符
 >       if (!sawTerminal) throw new Error('Truncated event stream');
 >       break;

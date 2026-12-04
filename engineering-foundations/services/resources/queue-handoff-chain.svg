@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="980" height="1466" viewBox="0 0 980 1466" role="img" aria-labelledby="title desc">
   <title id="title">导出交接链：每段的证据、观测信号与四个崩溃点</title>
-  <desc id="desc">API acceptance transaction, relay publish, broker queue, worker claim, success commit and per-delivery ACK in order. Each stage lists the evidence that proves only that stage and the signals that observe it. Crash points 1 to 3 sit between relay and broker, between claim and commit, and between commit and ACK; point 4 is the wrong order of acknowledging before committing.</desc>
+  <desc id="desc">从 API 受理，经 relay 发布和 broker 投递，到 worker 领取、提交结果并确认投递。worker 先取物理执行槽，条件领取返回一行且确认提交后才开始执行。右栏列出各段的观测信号，四个故障点分别为发布回执丢失、结果提交前崩溃、结果已提交但 ACK 是否送达未知、提前 ACK 后崩溃。</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="10" markerHeight="10" orient="auto"><path d="M1 1L11 6L1 11Z" fill="#49627D"/></marker>
     <marker id="arrowr" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto"><path d="M1 1L11 6L1 11Z" fill="#C0392B"/></marker>
@@ -53,7 +53,8 @@
   <rect x="60" y="642" width="500" height="128" rx="14" fill="#F2EDFA" stroke="#526B85" stroke-width="2"/>
   <text x="80" y="674" class="main">4. worker 领取</text>
   <text x="80" y="704" class="sub">先取物理执行槽，再条件领取</text>
-  <text x="80" y="740" class="ev">领取 UPDATE 返回 1 行：running / attempt + 1</text>
+  <text x="80" y="731" class="ev">改为 running、attempt 加 1，返回 1 行</text>
+  <text x="80" y="754" class="ev">确认 COMMIT 后，按返回的 attempt 开始执行</text>
   <rect x="600" y="642" width="350" height="128" rx="10" fill="#F5F8FC" stroke="#8BA3BD" stroke-width="1.5" stroke-dasharray="5 4"/>
   <text x="616" y="673.0" class="sig">最老 queued job 的年龄、等待槽占用</text>
   <text x="616" y="699.0" class="sig">活跃物理执行槽</text>

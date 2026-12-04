@@ -116,17 +116,22 @@ Error Boundary (错误边界)是一个包住子树的组件：子树出错时，
 
 ### 用 key 让边界随数据域重置
 
-`<ReportBoundary key={accountId}>` 让切换账户时边界和列表子树整个重新创建，边界里的失败状态不会带到新账户。换 key 重置状态的规则见[React 怎样把一次用户操作变成界面更新？](./react-update-model.md#key%20决定状态属于谁)。它只重置 React 子树的身份，不隔离查询缓存，也不校验数据；多个账户共用查询缓存时，查询键同样必须包含账户，见[服务端数据怎样缓存、刷新和乐观更新，迟到的响应又归谁？](./server-state-and-optimistic-updates.md)。
+`<ReportBoundary key={accountId}>` 让切换账户时重新创建边界和列表子树，新账户从初始状态开始。[更换 `key` 怎样重置子树状态](./react-update-model.md#key%20决定状态属于谁) 多个账户共用查询缓存时，还要用查询键里的账户隔离缓存，并校验收到的数据。[服务端数据怎样缓存、刷新和乐观更新，迟到的响应又归谁？](./server-state-and-optimistic-updates.md)
 
 ## “重试”按钮到底重试了什么
 
-fallback 里的“重新渲染列表”只是把边界的 `hasError` 设回 `false`，让 React 再试一次渲染子树。它不修复数据，也不重新发请求。跟着一组输入走一遍：
+fallback 里的“重新渲染列表”把边界的 `hasError` 设回 `false`，使用当前数据再渲染一次子树。修正数据和发请求仍是数据拥有者的工作。这里传入 `[null]` 后，列表读 `report.id` 会抛出 `TypeError`，边界外的工具栏仍在。下图对照数据修正、重试和切换账户怎样改变边界状态。
 
-1. 起始调用用账户 `acct-a` 和 `initialReports` 显示 April、May。
-2. 父组件为同一账户传入 `reports = [null]`。列表 render 这条记录、读取 `report.id` 时抛出 `TypeError`，边界显示 fallback，工具栏仍在。
-3. 输入不变时点“重新渲染列表”：子树再次 render，再次抛错，回到 fallback。
-4. 父组件改传有效的行：边界的 `hasError` 仍为 `true`，继续显示 fallback；要等用户再点一次重试，列表才恢复。
-5. 若同时换成新的账户 ID 并传入有效行：`key` 变了，边界直接重建，不需要点重试。
+~~~mermaid
+%%{init: {"flowchart": {"nodeSpacing": 30, "rankSpacing": 35, "wrappingWidth": 240}}}%%
+flowchart TD
+  L["acct-a 显示 April、May"] -->|"收到 [null]，列表抛错"| F["显示 fallback<br/>hasError = true"]
+  F -->|"重试，数据仍为 [null]"| W["清除 hasError，尝试渲染<br/>列表再次抛错"]
+  W --> F
+  F -->|"同账户传入有效行"| R["仍显示 fallback<br/>hasError 还是 true"]
+  R -->|"点重试"| S["清除 hasError<br/>恢复列表"]
+  F -->|"切换账户，key 改变<br/>并传入有效行"| N["重建边界<br/>显示新账户列表"]
+~~~
 
 本例的坏输入会稳定复现错误，重试前要让数据拥有者修正或重新读取。暂时性渲染错误则可能只需重置边界。真实的 API 响应先在数据入口校验，失败时直接提供读取错误和重试入口。[TypeScript 能保证什么，外部数据又该怎样验证？](../javascript/typescript-guarantees-and-runtime-validation.md)
 

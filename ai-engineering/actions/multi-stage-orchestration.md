@@ -42,13 +42,13 @@ orchestration (编排)安排步骤的顺序、何时可以执行、哪些可以�
 
 单次调用达到验收要求时，无需增加往返。若有步骤需要单独校验、输入有明确分支，或处理量超出一次输入，才按依赖拆开。下面沿用 Anthropic 的 *Building effective agents*，把并行中的分片和投票各作为一种固定做法。
 
-- **prompt chaining (提示链)** 把“起草、抽取字段、写最终文本”拆成顺序步骤，先用程序检查草稿字段，再写最终文本，代价是多次模型往返。
+- **prompt chaining (提示词链)** 把“起草、抽取字段、写最终文本”拆成顺序步骤，先用程序检查草稿字段，再写最终文本，代价是多次模型往返。见[提示词链适合怎样的阶段](../context/prompting-techniques-after-failure.md#提示词链：只有阶段能独立检查时才串联)。
 - **routing (路由)** 把退款、售前、技术支持的分类提到入口，后续只提供对应规则和工具。分类含糊时再澄清，类别能从表单可靠读出时直接用代码分派。
 - **sectioning (分片并行)** 整书放不进一次输入、各章可独立阅读时，可以分别总结再汇总。各段保留来源，汇总还要检查覆盖和冲突。各章结论相互依赖时，按依赖顺序读。
 - **voting (投票并行)** 单次判断不稳时，可以让多个评审各自看同一草稿，按预设票数决定是否送人工，代价是多次评审且可能遇到共同偏差。能用确定性测试判定的事项，执行一次测试就够。
 - **evaluator-optimizer (评估器—优化器)** 一次生成未通过验收时，按可操作的反馈修订，例如按测试失败信息改代码。沿用同一验收标准并限制返工次数。反馈无法指导修改时，先补独立测试或人工评审。
 
-这些构件可以组合：先分类再走提示链，链中某一段并行生成候选。用哪种取决于依赖，而不是模式越多越好。
+这些构件可以组合。比如先分类，再用 prompt chaining 组织后续步骤，其中一段可以并行生成候选。按步骤之间的依赖选择构件。
 
 ## 路径事先未知时才让模型拆分任务
 
@@ -182,7 +182,7 @@ A、B 可以各查一份证据，应用负责合成一份草稿并为它安排�
 5. **证据使阶段完成。** `mi-19` 对照 `c1`、`c-test`、`c-diff` 给出解释；应用核对三者与构建元数据都指向 `a17d92e`，P2 完成，计划进入 P3。
 
 > [!info] 实例：middleware 里的重试也要单独观测（核对于 2026-11-12）
-> 需要按任务预算决定是否再调模型时，可以用 LangChain 的 `wrap_model_call` 中间件按应用策略调用内部处理器零次、一次或多次。轨迹要记下这层调用次数，SDK 重试也要单独记录，参见[重试为什么只能由一处负责？](../runs/bounded-model-api-calls.md#重试为什么只能由一处负责？)。
+> 需要按任务预算决定是否再调模型时，可以用 LangChain 的 `wrap_model_call` 中间件按应用策略调用内部处理器零次、一次或多次。轨迹要记下这层调用次数，SDK 重试也要单独记录，参见[SDK 请求轮次与实际 HTTP 发送次数](../runs/bounded-model-api-calls.md#九轮%20SDK%20请求流程会发几次%20HTTP%20请求？)。
 
 ## 无进展要用可核对的状态变化定义
 
@@ -223,7 +223,7 @@ build 42 的两项查询有原文和提交引用，主运行可以独立复核�
 `run-r42-10` 进入 P3 时，应用保存了计划 v2 与三份证据。接下来将模型的 `c2` 保存为待审版本，批准后才进入 P4，按外部操作键登记发送意图。如果在 P3 断线，恢复者要查草稿和审批。如果 P4 已登记意图而没有回执，就要核对远端结果。主线四换成退款案例，从同样的草稿、批准、grant 引用和发送意图讲起，见[一次 AI 运行断线或崩溃后，凭什么恢复？](../runs/run-identity-and-authoritative-state.md)。
 
 > [!info]- 来源
-> - **提示链、路由、并行（分片与投票）、orchestrator-workers、评估器—优化器（“固定流程的五种构件”“路径事先未知时才让模型拆分任务”）：** Anthropic，[Building effective agents](https://www.anthropic.com/research/building-effective-agents)，2024-12-19，“Building blocks, workflows, and agents”“Combining and customizing these patterns”；页面注明旧工具生态描述已变化，本章只保留模式结构与适用条件。
+> - **prompt chaining、路由、并行（分片与投票）、orchestrator-workers、评估器—优化器**（“固定流程的五种构件”“路径事先未知时才让模型拆分任务”）。Anthropic，[Building effective agents](https://www.anthropic.com/research/building-effective-agents)，2024-12-19，“Building blocks, workflows, and agents”“Combining and customizing these patterns”。页面注明旧工具生态描述已变化，本章沿用模式结构与适用条件。
 > - **管理者保留最终答复与专家接管（“专家是被调用的工具，还是接管对话”）：** OpenAI，[Orchestration and handoffs](https://developers.openai.com/api/docs/guides/agents/orchestration)，核对于 2026-11-12，Agents SDK 文档“Choose the orchestration pattern”；区分 handoffs 与 agents as tools，建议专家职责窄；代码接口属于该 SDK。
 > - **独立子任务与结果契约（“交给工作者的任务要写清范围和回传”“什么时候拆出子智能体”）：** OpenAI，[Multi-agent](https://developers.openai.com/api/docs/guides/agents-api/multi-agent)，核对于 2026-11-12，Agents API beta 文档“When to use subagents”；建议并行处理独立工作、写清问题与预期结果、短任务和依赖步骤留在主智能体；`agent.multi_agent.enabled` 是此 API 的配置。
 > - **开放式研究中的并行调查（“什么时候拆出子智能体”）：** Anthropic，[How we built our multi-agent research system](https://www.anthropic.com/research/multi-agent-research-system)，2025-06-13，“Benefits of a multi-agent system”“Production reliability and engineering challenges”；Anthropic Research 功能的工程经验，来源也强调协调、评估与可靠性挑战。

@@ -159,7 +159,7 @@ transform (变换) 里的 `translate` 移动盒子，`rotate` 改变朝向，`sc
 
 两个面都有 `backface-visibility: hidden`，只有朝向读者时才绘制。初始内层转角为 `0deg`，蓝色正面朝前，橙色背面因自身的 `180deg` 而朝后。加上 `is-flipped` 后，内层给两面再加 `180deg`，于是蓝色朝后，橙色合计转过 `360deg`，回到朝前的方向。切换类改变目标朝向，`transition` 负责画内层旋转的过程。
 
-这些普通 CSS 盒子的 `transform-origin` 默认为中心，内外层都绕同一条轴转，所以本例的角度可以直接相加。一个 `transform` 值里的多个函数按书写顺序组合，交换平移和旋转可能得到不同位置。变换也可能扩大可滚动溢出区域，并改变后代的[包含块与堆叠上下文](positioning-and-stacking.md#包含块：绝对定位和固定定位参照谁)。
+这些普通 CSS 盒子的 `transform-origin` 默认为中心，内外层都绕同一条轴转，所以本例的角度可以直接相加。一个 `transform` 值里的多个函数按书写顺序组合，交换平移和旋转可能得到不同位置。变换也可能扩大可滚动溢出区域。非 `none` 的 `transform` 会为定位后代建立包含块，同时建立自己的 stacking context (层叠上下文)。[变换怎样改变定位参照和绘制层级](positioning-and-stacking.md#包含块：绝对定位和固定定位参照谁)
 
 ## 小例子：无缝循环的图片条带
 
@@ -256,7 +256,7 @@ transform (变换) 里的 `translate` 移动盒子，`rotate` 改变朝向，`sc
 
 条带每帧的位置在变，图片本身可以保持原样。浏览器若能复用已经画好的内容，就可能只在合成阶段移动它。`transform` 和 `opacity` 常有这个机会，能否跳过逐帧的布局和绘制还取决于元素内容和浏览器实现。要解释一段实际卡顿，先在目标页录下动画，检查每帧主要耗在[布局、绘制还是合成](../browser/rendering-pipeline-and-forced-layout.md)。
 
-默认让引擎自行安排合成。若翻牌的首帧卡在图层准备，可以用 `will-change` 提前提示浏览器哪项属性将变化，再用同样的操作复测。提示可能增加内存占用，也可能提前建立堆叠上下文或包含块。确有改善时，只给少量即将变化的元素加提示，动画结束后移除。
+默认让引擎自行安排合成。若翻牌的首帧卡在图层准备，可以用 `will-change` 提前提示浏览器哪项属性将变化，再用同样的操作复测。提示可能增加内存占用，也可能提前建立 stacking context 或包含块。确有改善时，只给少量即将变化的元素加提示，动画结束后移除。
 
 > [!info] 在 Chrome DevTools 里检查未合成的动画（核对于 2026-11-12）
 > Performance 面板的 Animations 轨道会标出未合成的动画，选中后可以查看未合成的原因。
@@ -272,7 +272,7 @@ transform (变换) 里的 `translate` 移动盒子，`rotate` 改变朝向，`sc
 > - `opacity` 越界值限制在 `[0,1]`：W3C CSS Color Module Level 4，Candidate Recommendation Draft（2026-11-03），§3.3，[CSS Color](https://www.w3.org/TR/css-color-4/)，检查于 2026-11-12。
 > - flex 项目默认交叉轴拉伸与 `align-items: flex-start`：W3C CSS Flexible Box Layout Module Level 1，Candidate Recommendation Draft（2025-10-14），§8.3；自动最小尺寸：§4.5，[CSS Flexbox](https://www.w3.org/TR/css-flexbox-1/#align-items-property)，检查于 2026-11-12。
 > - `min-inline-size` 在水平书写模式下对应宽度：W3C CSS Logical Properties and Values Level 1，Working Draft（2025-12-04），§4.1，[CSS Logical Properties](https://www.w3.org/TR/css-logical-1/)，检查于 2026-11-12。
-> - 变换函数顺序、变换原点、平移百分比相对 reference box、可滚动溢出、包含块与堆叠上下文：W3C CSS Transforms Level 1，Candidate Recommendation（2019-02-14），§§3–6、9.1，[CSS Transforms](https://www.w3.org/TR/css-transforms-1/)，检查于 2026-11-12。
+> - 变换函数顺序、变换原点、平移百分比相对 reference box、可滚动溢出、包含块与 stacking context：W3C CSS Transforms Level 1，Candidate Recommendation（2019-02-14），§§3–6、9.1，[CSS Transforms](https://www.w3.org/TR/css-transforms-1/)，检查于 2026-11-12。
 > - 三维变换、`preserve-3d`、透视与背面可见性：W3C CSS Transforms Level 2，Working Draft（2021-11-09），§§4.1、7、8、10，[backface-visibility](https://www.w3.org/TR/css-transforms-2/#backface-visibility-property)，检查于 2026-11-12。
 > - 轮播控制、焦点进入时停止、悬停停止：W3C WAI [ARIA APG Carousel Pattern](https://www.w3.org/WAI/ARIA/apg/patterns/carousel/)，About This Pattern，检查于 2026-11-12。
 > - 自动移动内容超过 5 秒的暂停、停止或隐藏机制：W3C WCAG 2.2 Recommendation（2024-12-12），成功准则 2.2.2，[Pause, Stop, Hide](https://www.w3.org/TR/WCAG22/#pause-stop-hide)，检查于 2026-11-12。

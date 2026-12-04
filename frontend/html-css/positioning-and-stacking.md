@@ -11,7 +11,7 @@
 | `display` | 生成什么盒子，内部怎样排布？ | `block`、`flex`、`grid` 选择盒子类型和内部布局；`none` 不为元素及其后代生成盒子 |
 | `position` | 盒子是否保留流中位置，偏移怎样解释？ | `relative` 保留原位置再视觉偏移；`absolute` 脱离普通流 |
 | containing block (包含块) | 定位坐标相对哪个矩形计算？ | 卡片为徽标提供偏移的参照 |
-| stacking context (堆叠上下文) | 哪些盒子作为一组参与前后绘制？ | 组内先排序，再由父级把整个组和别人比较 |
+| stacking context (层叠上下文) | 哪些盒子作为一组参与前后绘制？ | 组内先排序，再由父级把整个组和别人比较 |
 
 偏移用 inset properties (偏移属性) 表达：物理方向的 `top`、`right`、`bottom`、`left`，或逻辑方向的 `inset-block-start`、`inset-inline-end` 等；`inset` 是四边的简写。padding edge 是 padding box 的外缘。`display: none` 怎样影响布局、焦点和读屏，见[隐藏内容时各受什么影响](./hiding-content-and-focus.md)。
 
@@ -55,7 +55,7 @@
 
 ![卡片 padding box 与绝对定位徽标的尺寸、边距和计算坐标](resources/css-position-badge-containing-block.svg)
 
-Grid 容器建立包含块时，绝对定位子项还可以通过 `grid-area` 等放置属性改用其中一个网格区域。对于接下来要盖住整个视口的 `fixed` 遮罩，沿祖先链查的是**固定定位包含块**。普通的 `position: relative` 只为 `absolute` 提供参照。以下属性可为两者都建立包含块，并且还会创建堆叠上下文。
+Grid 容器建立包含块时，绝对定位子项还可以通过 `grid-area` 等放置属性改用其中一个网格区域。对于接下来要盖住整个视口的 `fixed` 遮罩，沿祖先链查的是**固定定位包含块**。普通的 `position: relative` 只为 `absolute` 提供参照。以下属性可为两者都建立包含块，并且还会创建 stacking context。
 
 - `transform` 或 `perspective` 不为 `none`。
 - `filter` 不为 `none`，根元素除外。
@@ -139,14 +139,14 @@ Grid 容器建立包含块时，绝对定位子项还可以通过 `grid-area` �
 .other { z-index: 2; background: #cfe2fa; }
 ~~~
 
-`z-index` 只在同一个堆叠上下文里比较。`.stage` 的 `position: relative` 给子元素提供坐标，`z-index` 仍是 `auto`，所以这一层不建堆叠上下文。`.shell` 和 `.other` 各自建组，在根上下文里比较 `1` 与 `2`。图左画出所属关系，右侧上下两幅只改变 `.shell` 的 `z-index`，图顶则画出下文要用的 top layer (顶层)。
+`z-index` 只在同一个 stacking context 里比较。`.stage` 的 `position: relative` 给子元素提供坐标，`z-index` 仍是 `auto`，所以这一层沿用根上下文。`.shell` 和 `.other` 各自建组，在根上下文里比较 `1` 与 `2`。图左画出所属关系，右侧上下两幅只改变 `.shell` 的 `z-index`，图顶则画出下文要用的 top layer (顶层)。
 
-![.stage 内 .shell（z-index 1，建立堆叠上下文）包含 .dialog（z-index 9999），兄弟 .other 为 z-index 2；外层上下文只比较 1 与 2，蓝色 .other 盖住紫色弹窗，改为 z-index 3 后弹窗可见；top layer 画在整个文档之上](resources/css-stacking-context-z-index.svg)
+![.shell 建立层叠上下文，包含 z-index 为 9999 的 .dialog。外层比较 .shell 的 1 和 .other 的 2，蓝色 .other 盖住紫色弹窗。把 .shell 改为 3 后弹窗可见。Top layer 画在整个文档之上](resources/css-stacking-context-z-index.svg)
 
 把 `.dialog` 再加大仍只影响 `.shell` 组内。若这个局部结构允许整组抬高，就把 `.shell` 改到 `3`，整组会画在 `.other` 的 `2` 上方。也可以调整结构，让浮层和它要盖住的盒子在同一层比较。
 
-> [!info] 常见的堆叠上下文创建条件
-> 定位盒配非 `auto` 的 `z-index`；`fixed` 或 `sticky`（即使 `z-index: auto`）；Flex/Grid 项目配非 `auto` 的 `z-index`；非 `none` 的 `transform`、`perspective` 或 `filter`；小于 `1` 的 `opacity`；`isolation: isolate`；`contain: layout` 或 `contain: paint`。`will-change` 只有在它指向的属性本来就会产生这些效果时，才提前建立包含块或堆叠上下文。这些条件不都会建立包含块：例如 `opacity` 只建堆叠上下文。
+> [!info] 哪些条件会创建 stacking context
+> 常见条件包括带非 `auto` 层级的定位盒或 Flex/Grid 项目、`fixed` 或 `sticky`（包括 `z-index: auto`）、非 `none` 的 `transform`、`perspective` 或 `filter`、小于 `1` 的 `opacity`、`isolation: isolate`，以及 `contain: layout` 或 `contain: paint`。`will-change` 可提前创建所指属性会建立的包含块或 stacking context。`opacity` 小于 `1` 时只建立 stacking context。
 
 若浮层需要盖过整个页面，可以移到文档根部，由应用协调各浮层的顺序。原生 `<dialog>` 调用 `showModal()` 和显示 popover 则使用浏览器的顶层，绘制时绕开祖先裁切和堆叠限制。导出弹窗要让用户专注于当前操作，可以用模态对话框限制背景交互。背景仍要可操作时，可以用非模态 popover。两者仍要有清楚的名称和关闭入口。
 
@@ -157,7 +157,7 @@ Grid 容器建立包含块时，绝对定位子项还可以通过 `grid-area` �
 | 兄弟节点被推开或覆盖 | 普通流位置；绝对定位的包含块 |
 | `fixed` 遮罩没铺满视口 | 祖先上的 `transform`、`perspective`、`filter`、`contain` |
 | sticky 不贴边 | 偏移是否非 `auto`；最近滚动容器；包含块剩余空间 |
-| 高 `z-index` 元素仍被遮住 | 实际参与比较的祖先堆叠上下文及其层级 |
+| 高 `z-index` 元素仍被遮住 | 实际参与比较的祖先 stacking context 及其层级 |
 | 浮动没有计入父元素高度 | [BFC 与浮动](./box-model-and-normal-flow.md#父级为什么包不住浮动的徽标) |
 
 ## 下一步：尺寸不再固定时
@@ -169,7 +169,7 @@ Grid 容器建立包含块时，绝对定位子项还可以通过 `grid-area` �
 > - **top layer 绘制顺序**（“z-index 为什么还在下面”）：W3C CSS Positioned Layout Level 4，Working Draft 2025-10-07，§§3.1、4，<https://www.w3.org/TR/css-position-4/>。
 > - **`display: none`、blockification**（“先分清四个问题”“position 的五个值”）：W3C CSS Display Module Level 3，Candidate Recommendation Draft 2026-06-05，§§2.5、2.7，<https://www.w3.org/TR/css-display-3/>。
 > - **Flex/Grid 项目的 `z-index` 与绝对定位、Grid 容器作包含块**（堆叠条件 callout、“包含块”）：W3C CSS Flexible Box Layout Module Level 1，Candidate Recommendation Draft 2025-10-14，§§4.1、4.3，<https://www.w3.org/TR/css-flexbox-1/>；CSS Grid Layout Module Level 1，Candidate Recommendation Draft 2025-03-26，§§6.5、9.1、9.2，<https://www.w3.org/TR/css-grid-1/>。
-> - **`transform`、`perspective`、`contain` 建立包含块与堆叠上下文**（“包含块”与堆叠条件 callout）：W3C CSS Transforms Module Level 1，Candidate Recommendation 2019-02-14，§3，<https://www.w3.org/TR/css-transforms-1/>；CSS Transforms Module Level 2，Working Draft 2021-11-09，§8，<https://www.w3.org/TR/css-transforms-2/>；CSS Containment Module Level 2，Working Draft 2022-09-17，§§3.2、3.4，<https://www.w3.org/TR/css-contain-2/>。
+> - **`transform`、`perspective`、`contain` 建立包含块与 stacking context**（“包含块”与“哪些条件会创建 stacking context”）：W3C CSS Transforms Module Level 1，Candidate Recommendation 2019-02-14，§3，<https://www.w3.org/TR/css-transforms-1/>；CSS Transforms Module Level 2，Working Draft 2021-11-09，§8，<https://www.w3.org/TR/css-transforms-2/>；CSS Containment Module Level 2，Working Draft 2022-09-17，§§3.2、3.4，<https://www.w3.org/TR/css-contain-2/>。
 > - **`filter`、`will-change`、`opacity`、`isolation`**（同上）：W3C Filter Effects Module Level 1，Working Draft 2018-12-18，§5，<https://www.w3.org/TR/filter-effects-1/>；CSS Will Change Module Level 1，Candidate Recommendation Draft 2022-05-05，§2，<https://www.w3.org/TR/css-will-change-1/>；CSS Color Module Level 4，Candidate Recommendation Draft 2026-11-03，§3.3，<https://www.w3.org/TR/css-color-4/>；Compositing and Blending Level 1，Candidate Recommendation Draft 2024-03-21，§3.4.2，<https://www.w3.org/TR/compositing-1/>。
 > - **`showModal()` 与 popover 进入 top layer**（“z-index 为什么还在下面”“让未知尺寸的浮层居中”）：WHATWG HTML Living Standard，更新于 2026-11-11，§4.11.4，<https://html.spec.whatwg.org/multipage/interactive-elements.html#dom-dialog-showmodal>；The popover attribute，<https://html.spec.whatwg.org/multipage/popover.html#the-popover-attribute>。
 > - 对话框的模态交互与 popover 的非模态交互见 [WHATWG HTML — Modal dialogs and inert subtrees](https://html.spec.whatwg.org/multipage/interaction.html#modal-dialogs-and-inert-subtrees) 和 [MDN — Popover API](https://developer.mozilla.org/en-US/docs/Web/API/Popover_API)。

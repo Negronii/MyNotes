@@ -28,25 +28,40 @@ function quickSort(values) {
 
 长度为 0 或 1 时直接返回原数组；更长时不修改输入，返回拼接出的新数组。
 
-`[5, 2, 4, 1, 3]` 的中间下标是 2，pivot = 4。扫描过程中三个桶的变化：
+下图从 `[5, 2, 4, 1, 3]` 的中间下标 2 取到 pivot `4`。沿箭头读每轮分出的三个桶，再从基例往上看各层怎样拼出返回值。
 
-| 扫描到 | lower（< 4） | equal（= 4） | higher（> 4） |
-|---|---|---|---|
-| 开始 | [] | [] | [] |
-| 5 | [] | [] | [5] |
-| 2 | [2] | [] | [5] |
-| 4 | [2] | [4] | [5] |
-| 1 | [2,1] | [4] | [5] |
-| 3 | [2,1,3] | [4] | [5] |
+~~~mermaid
+---
+config:
+  theme: neutral
+  themeVariables:
+    fontSize: 16px
+  flowchart:
+    nodeSpacing: 20
+    rankSpacing: 23
+    padding: 10
+    wrappingWidth: 245
+---
+flowchart TD
+    accTitle: 三路快速排序的分区与拼接
+    accDescr: 第一轮以 4 为基准，递归处理 [2, 1, 3] 和 [5]。等值桶直接参与拼接。左侧递归以 1 为基准，再处理 [2, 3]。各层按 lower、equal、higher 拼接。
+    A["输入 [5, 2, 4, 1, 3]<br/>pivot = 4<br/>返回时拼接 [1, 2, 3] + [4] + [5]"]
+    B["输入 [2, 1, 3]<br/>pivot = 1<br/>返回时拼接 [] + [1] + [2, 3]"]
+    C["输入 [2, 3]<br/>pivot = 3<br/>返回时拼接 [2] + [3] + []"]
+    A -->|lower| B
+    A -->|equal| E4["[4]<br/>直接保留"]:::equal
+    A -->|higher| H5["[5]<br/>基例"]:::base
+    B -->|lower| L0["[]<br/>基例"]:::base
+    B -->|equal| E1["[1]<br/>直接保留"]:::equal
+    B -->|higher| C
+    C -->|lower| L2["[2]<br/>基例"]:::base
+    C -->|equal| E3["[3]<br/>直接保留"]:::equal
+    C -->|higher| H0["[]<br/>基例"]:::base
+    classDef equal fill:HoneyDew,stroke:SeaGreen
+    classDef base fill:WhiteSmoke,stroke:SlateGray
+~~~
 
-pivot 自己一定进 `equal`，所以每次调用至少把一个元素移出子问题，两侧递归的输入严格变短，最终一定到达长度 0 或 1 的基例。接着递归处理两侧：
-
-| 当前输入 | pivot（中间下标） | lower | equal | higher |
-|---|---:|---|---|---|
-| [2,1,3] | 1（下标 1） | [] | [1] | [2,3] |
-| [2,3] | 3（下标 1） | [2] | [3] | [] |
-
-自底向上拼接：`quickSort([2,3])` 得 `[2,3]`；`quickSort([2,1,3])` 得 `[...[], 1, ...[2,3]] = [1,2,3]`；回到第一层，`[...[1,2,3], 4, ...[5]] = [1,2,3,4,5]`。
+每个桶按输入的扫描顺序收项。`equal` 至少有 pivot 自己，两侧的输入因此严格变短，最终会到达长度 0 或 1 的基例。代码先递归排完 `lower`，再递归排 `higher`，`equal` 直接参与拼接，最终返回 `[1, 2, 3, 4, 5]`。
 
 ## 分区要求输入构成一致的全序
 
@@ -119,6 +134,6 @@ pivot 自己一定进 `equal`，所以每次调用至少把一个元素移出子
 回到有序查找，若只做一次精确查找，从无序输入直接扫描就能得到答案。要反复查完整键的边界时，可先建立顺序，再看之后省下的比较能否抵消排序开销。下一篇支线把键换成用户输入的文本，先决定[文本算法按什么单位处理](text-units-and-unicode.md)。
 
 > [!info]- 来源
-> - 三路快速排序把小于、等于、大于基准的项分开，不再递归处理相等项；`Quick3way` 先打乱输入再原地分区：[Robert Sedgewick 与 Kevin Wayne, *Algorithms*, 4th ed., §2.3 “Quicksort”](https://algs4.cs.princeton.edu/23quicksort/index.php)。本页保留数组构造版和中点下标 pivot，用它说明额外数组与偏斜输入的代价；分区表、偏斜表与三种情形的递推按本页代码复算。
+> - 三路快速排序把小于、等于、大于基准的项分开，不再递归处理相等项；`Quick3way` 先打乱输入再原地分区：[Robert Sedgewick 与 Kevin Wayne, *Algorithms*, 4th ed., §2.3 “Quicksort”](https://algs4.cs.princeton.edu/23quicksort/index.php)。本页保留数组构造版和中点下标 pivot，用它说明额外数组与偏斜输入的代价。分区图、偏斜表与三种情形的递推按本页代码复算。
 > - 空位与非数值比较的行为：[ECMAScript 2026 `%ArrayIteratorPrototype%.next`](https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-%arrayiteratorprototype%.next)（按索引读取，空位读为 `undefined`）；[关系运算符](https://tc39.es/ecma262/2026/multipage/ecmascript-language-expressions.html#sec-relational-operators-runtime-semantics-evaluation)（`undefined` 转为 `NaN` 后比较为 false）；[`Number::lessThan`](https://tc39.es/ecma262/2026/multipage/ecmascript-data-types-and-values.html#sec-numeric-types-number-lessthan)（`NaN` 不形成小于关系）。
 > - `Array.prototype.sort` 的比较器约定、稳定次序与由实现决定的比较调用序列，规范不规定时间界：[ECMAScript 2026 §23.1.3.30](https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-array.prototype.sort)；稳定性自 [ECMAScript 2019 §22.1.3.27](https://tc39.es/ecma262/2019/#sec-array.prototype.sort) 起要求。

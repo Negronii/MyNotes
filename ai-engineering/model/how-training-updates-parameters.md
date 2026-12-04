@@ -20,11 +20,11 @@ mC4 用同一个语言识别置信度阈值筛选各语言的文档。置信度�
 
 用[分词章的玩具 tokenizer](next-token-computation.md#字节级%20BPE%20怎样学出词表)，把语料样本 `ababcac` 切成 `[abab, c, a, c]`，即 `[257, 99, 97, 99]`。下图标出每个预测位置用哪个词元作标签，以及它能读到哪些输入。
 
-![位置 1 只读 abab，位置 2 读到 c，位置 3 读到 a。三行的真实标签依次是 c、a、c。](resources/next-token-training-label-alignment.svg)
+![三个位置依次读取前缀 abab、abab c、abab c a，真实标签分别是 c、a、c。](resources/next-token-training-label-alignment.svg)
 
 末尾的 `c` 来自语料，只用作第三题的标签。有些模型的训练格式还会在开头加 BOS (beginning-of-sequence，序列起始) 等特殊词元，由各自的词表和模板定义，本例从 `abab` 开始。
 
-**三道题可以一次算完。** 生成时要先选出一个词元，才能把它送回模型继续算。训练时直接使用语料里的真实前缀叫 teacher forcing (教师强制)。即使第一题猜错，第二题仍会收到语料里的 `c`。[因果掩码](next-token-computation.md#因果掩码和%20softmax%20怎样把分数变成权重？)挡住了标签所在的未来位置。
+**三道题可以一次算完。** 生成时要先选出一个词元，才能把它送回模型继续算。训练时直接使用语料里的真实前缀叫 teacher forcing (教师强制)。即使第一题猜错，第二题仍会收到语料里的 `c`。第 1、2 题的标签分别在第 2、3 个输入位置，[因果掩码](next-token-computation.md#因果掩码和%20softmax%20怎样把分数变成权重？)只让每道题读取当前位置及其完整左侧前缀。
 
 **任务也会改变训练目标。** 逐词元续写只需左侧上下文。若要理解已有的整句，例如判断 `苹果发布了新电脑` 中的“苹果”指什么，右侧也有证据。BERT 的 masked language modeling (掩码语言建模) 让模型利用两侧上下文预测被遮住的词元。仍从左到右生成、只想增加训练监督时，可以[在原目标上附加更远的预测目标](architecture-variants.md#V3%20的%20D=1%20模块)。
 

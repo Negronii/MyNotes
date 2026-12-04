@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="360" viewBox="0 0 740 360" role="img" aria-labelledby="title desc">
+  <title id="title">虚拟列表测量上方行高后，滚动锚定怎样保住第 100 行</title>
+  <desc id="desc">估计时第 96 行高 40px，第 100 行从内容坐标 4000px 开始。第 96 行实测高 52px 后，第 100 行从 4012px 开始；保持 scrollTop 为 4000px 时它下移 12px，将 scrollTop 增至 4012px 后它留在视口顶端。</desc>
+  <rect width="740" height="360" fill="#fff"/>
+  <g font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle" font-size="16" fill="#20374d">
+    <g font-weight="600">
+      <text x="129" y="29">测量前</text>
+      <text x="370" y="29">测量后，保持滚动位置</text>
+      <text x="611" y="29">测量后，补偿滚动位置</text>
+    </g>
+    <text x="129" y="54">scrollTop = 4000px</text>
+    <text x="370" y="54">scrollTop = 4000px</text>
+    <text x="611" y="54">scrollTop = 4012px</text>
+    <g fill="#f0f4f8" stroke="#a0b3c6">
+      <rect x="25" y="128" width="208" height="120"/>
+      <rect x="266" y="140" width="208" height="120"/>
+      <rect x="507" y="128" width="208" height="120"/>
+    </g>
+    <g fill="#f1ebfa" stroke="#ae9dc6">
+      <rect x="25" y="88" width="208" height="40"/>
+      <rect x="266" y="88" width="208" height="52"/>
+      <rect x="507" y="76" width="208" height="52"/>
+    </g>
+    <g fill="#e7f0fb" stroke="#8ca9c6">
+      <rect x="25" y="248" width="208" height="40"/>
+      <rect x="266" y="260" width="208" height="40"/>
+      <rect x="507" y="248" width="208" height="40"/>
+    </g>
+    <path d="M18 248H722" fill="none" stroke="#326a9b" stroke-width="1.6" stroke-dasharray="6 5"/>
+    <text x="129" y="114">第 96 行 · 估计 40px</text>
+    <text x="370" y="120">第 96 行 · 实测 52px</text>
+    <text x="611" y="108">第 96 行 · 实测 52px</text>
+    <text x="129" y="194">第 97–99 行</text>
+    <text x="370" y="206">第 97–99 行</text>
+    <text x="611" y="194">第 97–99 行</text>
+    <g font-size="14">
+      <text x="129" y="264">第 100 行</text>
+      <text x="129" y="281">内容坐标 4000px</text>
+      <text x="370" y="276">第 100 行</text>
+      <text x="370" y="293">内容坐标 4012px</text>
+      <text x="611" y="264">第 100 行</text>
+      <text x="611" y="281">内容坐标 4012px</text>
+    </g>
+    <g font-size="15">
+      <text x="129" y="322">行顶在视口 0px</text>
+      <text x="370" y="322">行顶在视口 12px</text>
+      <text x="611" y="322">行顶在视口 0px</text>
+    </g>
+    <path d="M308 342H340" fill="none" stroke="#326a9b" stroke-width="1.6" stroke-dasharray="6 5"/>
+    <text x="353" y="347" text-anchor="start" font-size="14">视口上沿</text>
+  </g>
+</svg>

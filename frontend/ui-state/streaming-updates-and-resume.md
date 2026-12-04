@@ -4,7 +4,7 @@
 
 **案例。** 报表 42 还在生成。只需要最终结果、且容忍几秒延迟时，定时 GET 最新快照就够了。假设每 5 秒发一次请求，状态刚好在一次读取后变化，光是等到下次发起 GET 就可能要近 5 秒。没有变化时也照常请求。这里需要持续显示进度，所以保留首次 GET，再用 Server-Sent Events (服务器发送事件，SSE) 让服务端沿一条连接推送变化。连接会断，服务器要提供续读，页面也要决定何时回到快照。
 
-从上一章的 v9 重新出发。这次快照随报表 42 带了进度 `0` 和日志位置 `event_cursor="103"`。页面会先收到 104，再断开、重连，最后用 105 更新到 `ready`。ID、响应和进度都是合成数据。章末再换成独立的作业例子，观察自己读字节流时要多做什么。
+从上一章的 v9 重新出发，这次多了生成进度和日志位置。ID、响应和进度都是合成数据。章末换成一个摘要作业，观察应用怎样从 Fetch 的响应流组装记录。
 
 ## 三种编号各回答什么问题？
 
@@ -14,25 +14,15 @@
 |---|---|---|---|
 | 资源 ID | 快照的 `id=42`、事件里的 `report_id=42` | 这是哪张报表？ | 不变 |
 | 版本 | `version=9`，之后 10、11 | 页面手上是报表的哪一版？只增不减 | 服务端每次改报表时 |
-| 游标 | 快照的 `event_cursor="103"`，SSE 帧的 `id: 104`、`id: 105` | 从事件日志的哪里接着读？ | 服务端追加日志时分配位置，客户端从已知的位置续读 |
+| 游标 | 快照的 `event_cursor="103"`，SSE 事件的 `lastEventId` 为 `"104"`、`"105"` | 从事件日志的哪里接着读？ | 服务端追加日志时分配位置，客户端从已知的位置续读 |
 
 版本描述状态修订，游标描述日志位置。两者各自递增，本例里数字恰好接近，并没有换算关系。上一章 B 广播的“版本 11”属于版本这一列，不能拿来当续读位置。事件号 104 也与主线一报表行 `r-104` 无关。
 
-## 快照和游标必须来自同一个一致性点
+## 页面怎样用快照建立初始画面？
 
-假设 GET 回来后、订阅连上前，服务端已经写下 104。如果订阅只送连接后的新事件，就会漏掉它。快照里的 `103` 意味着这份画面刚好反映了日志截至 103 的状态。以它订阅，服务端才知道先补发 104，再继续送实时更新。快照和游标需要在服务端同一次一致读取中确定，放到同一个 JSON 里交付。[快照和订阅怎样衔接在同一日志位置](../../engineering-foundations/services/real-time-channels-and-resume.md#快照和订阅怎样衔接在同一日志位置)
+页面收到报表 42 的 v9 快照后，显示 `running` 和 0% 的进度，并用同一快照里的 `event_cursor="103"` 订阅后续事件。[快照和订阅怎样衔接在同一日志位置](../../engineering-foundations/services/real-time-channels-and-resume.md#快照和订阅怎样衔接在同一日志位置)
 
-```http
-GET /api/reports/42 HTTP/1.1
-
-HTTP/1.1 200 OK
-Cache-Control: no-store
-Content-Type: application/json
-
-{"id":42,"version":9,"status":"running","progress":0,"event_cursor":"103"}
-```
-
-页面请求快照时用 `fetch(url, { cache: "no-store" })`，服务端也以 `Cache-Control: no-store` 返回，避免 HTTP 缓存交回一份带陈旧游标的旧快照。游标本身不是凭证：服务端每次 GET 和订阅都要认证、授权，并规定游标保留多久。
+页面请求快照时用 `fetch(url, { cache: "no-store" })`，服务端也以 `Cache-Control: no-store` 返回，避免 HTTP 缓存交回带陈旧游标的快照。
 
 ## 连接状态和报表状态分开显示
 
@@ -48,60 +38,23 @@ Content-Type: application/json
 | `running` | `OPEN` | “已连接”和最近已校验的进度；`OPEN` 不说明回放已经追平 |
 | `running` | `CONNECTING` | 首次显示“正在连接”；断线后显示“正在重连，已有进度可能过时” |
 | `ready` | `OPEN`，或页面主动关闭后的 `CLOSED` | 服务端终态；本例随后关闭订阅 |
-| `failed` 或 `canceled` | 任意 | 服务端终态；网络错误永远不会生成这两个结果 |
+| `failed` 或 `canceled` | 任意 | 显示服务端报告的终态 |
 | `running` | 意外 `CLOSED` | 浏览器不再自动重连；应用按有限策略重取快照，或提示恢复失败 |
 | `running` | 旧连接已关闭、快照 GET 进行中 | 保留最后有效进度，连接显示关闭，另显示“正在恢复快照” |
 
-`EventSource` 的 `error` 事件不能一概当成失败。事件触发后看 `readyState`：回到 `CONNECTING` 表示浏览器还会重连；变成 `CLOSED` 表示它已停止重试。`error` 事件也不把 HTTP 状态码和响应正文交给页面。服务端可以用 HTTP `204 No Content` 让 `EventSource` 停止重连，但浏览器只是不再重连，不会替页面重取快照；恢复快照是应用的事。
+收到 `EventSource` 的 `error` 事件后，页面用 `readyState` 选择上表的提示和恢复动作。[EventSource 能做什么、做不了什么](../../engineering-foundations/services/real-time-channels-and-resume.md#EventSource%20能做什么、做不了什么)
 
-## 一次完整的续读：从游标 103 到事件 105
+## 界面怎样接住事件 104 和 105？
 
-浏览器用 `EventSource` 打开 SSE 连接。构造时可给 URL 和凭据选项，本例把首次续读的起点放在查询参数 `after` 中。服务端读到 `after=103`，从下一条事件开始发。
+页面监听 `report.updated`，解析 `event.data`，校验 `report_id` 是否为 42、`version` 是否为有效整数、状态是否在允许的集合里、进度是否在 0% 到 100% 之间。通过校验后才比较版本。[TypeScript 能保证什么，外部数据又该怎样验证？](../javascript/typescript-guarantees-and-runtime-validation.md)
 
-```http
-GET /api/reports/42/events?after=103 HTTP/1.1
-Accept: text/event-stream
-
-HTTP/1.1 200 OK
-Content-Type: text/event-stream
-
-id: 104
-event: report.updated
-data: {"report_id":42,"version":10,"status":"running","progress":80}
-
-```
-
-第一个图回答“快照之后收到什么”。浏览器从 `event:` 确定调用哪个监听器，用空行确定一条事件已结束。页面监听 `report.updated`，解析 `data` 后用报表 ID 找当前对象，再用 `version` 判新旧。这次结果把 v9 更新到 v10，进度变为 80%。
-
-![报表 42 从一致快照的游标 103 开始订阅，收到事件 104 后应用版本 10](resources/streaming-ux-resume.svg)
-
-然后连接在 104 之后中断。页面保留已收到的 v10，连接状态变为 `CONNECTING`。浏览器重连**同一个** URL，并自动附上它解析到的最后一个 SSE `id`：
-
-```http
-GET /api/reports/42/events?after=103 HTTP/1.1
-Accept: text/event-stream
-Last-Event-ID: 104
-
-HTTP/1.1 200 OK
-Content-Type: text/event-stream
-
-id: 105
-event: report.updated
-data: {"report_id":42,"version":11,"status":"ready","progress":100}
-
-```
-
-第二个图回答“断线后谁记住起点”。URL 里仍是最初的 `after=103`。服务端以有效的 `Last-Event-ID: 104` 优先续读，头缺失时才用 `after`。于是 105 把 v10 更新到 v11，进度从 80% 变为 100%，页面显示完成并关闭订阅。
-
-![断线后保留 v10，原连接用 Last-Event-ID 104 续读事件 105，应用 v11 后关闭订阅](resources/streaming-ux-reconnect.svg)
-
-`event_cursor` 在应用新建连接时提供起点，原对象自动重连时则由它记录解析到哪条。这一层只负责读取和分发帧。页面决定有效的事件如何更新画面。[TypeScript 能保证什么，外部数据又该怎样验证？](../javascript/typescript-guarantees-and-runtime-validation.md)
+1. 收到事件 104 时，v10 比手上的 v9 新，页面应用完整视图，显示 `running` 和 80%。
+2. 连接断开后，页面继续显示 v10，并提示“正在重连，已有进度可能过时”。浏览器在原 `EventSource` 上用 `Last-Event-ID` 续读，本例从 104 之后接上。[EventSource 怎样自动续读](../../engineering-foundations/services/real-time-channels-and-resume.md#EventSource%20能做什么、做不了什么)
+3. 重连收到事件 105 后，同样校验并应用 v11。页面显示 `ready` 和 100%，然后关闭订阅。
 
 ### Last-Event-ID 只是解析位置，不是确认
 
-按标准，浏览器先更新 `EventSource` 的 last-event-ID，再排队派发 JavaScript 事件。所以这个值只说明“浏览器解析到了哪里”，不是 acknowledgment (确认，ACK)：它不证明应用已经渲染、写入本地存储或完成了某个副作用（协议层的论证见[Last-Event-ID 只是解析位置，不是业务确认](../../engineering-foundations/services/real-time-channels-and-resume.md#Last-Event-ID%20只是解析位置，不是业务确认)）。服务端可以用 `retry:` 字段给出重连等待的毫秒数，但网络和浏览器实现仍会影响实际恢复时间，页面不应假定固定间隔。
-
-本例只需要最新的报表视图，所以够用：即使某条事件解析了却没来得及渲染，下一条完整视图或一次快照恢复都能把画面校正过来。如果每条事件都代表必须完成的副作用，`Last-Event-ID` 可能比应用真正完成的位置更靠后；这时要持久记录连续的应用层 ACK、按事件 ID 幂等处理，并处理 ACK 与副作用之间的崩溃窗口，见[游标过期：重置状态，还是标记缺口去对账](../../engineering-foundations/services/real-time-channels-and-resume.md#游标过期：重置状态，还是标记缺口去对账)。
+报表页只需显示最新状态，漏渲染的更新可由后续完整视图或新快照补齐。若每条事件都要落实副作用，则从持久的应用层 acknowledgment (确认，ACK) 位置续读，并按事件 ID 去重。[怎样保存确认并避免重放时重复执行副作用](../../engineering-foundations/services/real-time-channels-and-resume.md#Last-Event-ID%20只是解析位置，不是业务确认)
 
 ## 合并更新：完整视图按版本覆盖，patch 必须连续
 
@@ -114,7 +67,7 @@ data: {"report_id":42,"version":11,"status":"ready","progress":100}
 
 ### 页面怎样接住 reset 事件
 
-服务端的日志已不保留所需事件时，本例会发送一条名为 `reset`、数据为 `{}` 的事件。页面用 `addEventListener("reset", …)` 接收这条应用消息，关闭旧连接，重新读取同一响应里的快照和游标。若新快照已经是 v11、`ready`，就显示终态并停止。若仍在 `running`，用新的游标订阅。这里的 `reset` 是应用在 SSE 上约定的消息。[游标过期：重置状态，还是标记缺口去对账](../../engineering-foundations/services/real-time-channels-and-resume.md#游标过期：重置状态，还是标记缺口去对账)
+收到 `reset` 后，页面关闭旧连接，另发一次 GET 取得新快照和它附带的游标。若新快照已经是 v11、`ready`，页面显示终态并停止。若仍在 `running`，就用新的游标订阅。`reset` 是本例给游标过期约定的事件。[游标过期：重置状态，还是标记缺口去对账](../../engineering-foundations/services/real-time-channels-and-resume.md#游标过期：重置状态，还是标记缺口去对账)
 
 ### 三类信号通向不同分支
 
@@ -291,14 +244,7 @@ data: {"report_id":42,"version":11,"status":"ready","progress":100}
 
 ## Fetch 流和 SSE 有什么不同？
 
-报表只要用 GET 接收 `text/event-stream`，交给 `EventSource` 就能省下组帧和自动重连的工作。若打开流的这次请求需要自定义请求头、POST 正文，或响应本来就是另一种线格式，可以用 Fetch 读取响应流。下面的 NDJSON 示例虽也通过 GET 获取流，但每行是自定义 JSON 记录，由应用解码和组帧。
-
-| 需求 | `EventSource`（SSE） | Fetch 响应流 |
-|---|---|---|
-| 请求形状 | 只能 GET，不能设置任意请求头或正文 | 方法、请求头、正文与 `AbortSignal` 都可自定义 |
-| 帧边界 | 浏览器解析 `text/event-stream` 并派发事件 | `reader.read()` 返回任意字节块，应用自己解码和组帧 |
-| 断线恢复 | 可恢复的断开会自动重连并维护 `Last-Event-ID`；到 `CLOSED` 不再重连；服务端仍须支持可续读的游标 | 没有自动续读；应用按自己的作业 ID 和序号重连、去重与补缺 |
-| 本例用途 | 订阅报表状态变化 | 提交带授权字段或正文的作业，读取自定义响应协议 |
+报表流的组帧和自动重连由 `EventSource` 完成。下面的摘要作业用 Fetch 读取每行一条 JSON 的响应，由应用识别行尾与终帧，并按作业 ID 和序号续读。[怎样按请求形状和恢复责任选通道](../../engineering-foundations/services/real-time-channels-and-resume.md#按方向、请求形状和恢复责任选通道)
 
 ## 自己读字节流：NDJSON 解析器的边界
 
@@ -328,15 +274,15 @@ Content-Type: application/x-ndjson
 
 ### 从字节到记录要过三道关
 
-`reader.read()` 给出的字节块可以在任意位置切开，一块不一定恰好是一条记录。把它变成可以应用的事件，要依次过三道关：
+图和下方测试用同一协议的两条记录演示组帧。第 1 条追加“你好”，第 2 条宣告完成。`reader.read()` 可以在任意字节处切开，页面要依次完成解码、组帧和应用。
 
-1. **字节 → 字符。** UTF-8 把“好”编码成三个字节 `E5 A5 BD`，网络可能先给 `E5`、下一次才给 `A5 BD`。单独一个 `E5` 解不出字符，增量 `TextDecoder`（`decode(chunk, { stream: true })`）会暂存它，等字节齐了才输出“好”。设置 `fatal: true` 时，无效的 UTF-8 直接报错，而不是悄悄变成替换字符。
-2. **字符 → 完整行。** 解出“好”时，缓冲里仍可能只有半截 JSON。等 `\n` 到达才切出完整行；若它前面是 `\r`，两者合为 CRLF 行尾。它们也可能分别落在两次读取里。
-3. **行 → 已应用事件。** 解析 JSON，校验字段和序号：重复的忽略，缺号的拒绝。只有整帧应用成功后，游标才前进。
+1. **字节 → 字符。** 增量 `TextDecoder` 保留跨块的解码状态，本例设置 `fatal: true`，遇到无效 UTF-8 就终止读取。[字节块怎样解码成连续的 UTF-8 文本？](../../engineering-foundations/services/real-time-channels-and-resume.md#字节块怎样解码成连续的%20UTF-8%20文本？)
+2. **字符 → 完整行。** 解出“好”时，缓冲里仍可能只有半截 JSON。等 `\n` 到达才切出完整行。它前面的 `\r` 若落在上一次读取里，两者仍组成 CRLF 行尾。
+3. **行 → 已应用事件。** 解析 JSON 并校验字段和序号，忽略重复帧，拒绝缺号的帧。第 1 条应用成功后，游标从 0 推进到 1。
 
-![同一作业的字节块怎样先变成字符、再组成完整记录，并在应用成功后推进游标](resources/streaming-ux-framing.svg)
+![NDJSON 文本等到行尾才能组成完整记录，应用成功后推进游标](resources/streaming-ux-framing.svg)
 
-为了看清 UTF-8 跨块，图和下方测试改用同一协议的另一组输入：第 1 条追加“你好”，第 2 条才宣告完成。图中拼出“好”后还要等行尾，完成第一次应用才把游标从 0 推到 1。如果收到完整的“你好”后就断流，页面保留文本，报告本次读取失败，作业状态仍需向服务端查询。
+若应用第 1 条后就断流，页面保留“你好”并报告本次读取失败，作业状态仍需向服务端查询。
 
 ### 解析器还要守住的边界
 
@@ -809,12 +755,12 @@ Content-Type: application/x-ndjson
 从交付侧继续，可看这些客户端代码怎样打包、测试和发布。[构建器怎样把源码变成可部署的文件？](../delivery/build-pipeline-and-bundling.md)
 
 > [!info]- 来源
-> - SSE 字段解析与空行分发、显式空 `data:` 也会派发、命名事件、`readyState` 三值、204 停止重连、last-event-ID 先于事件派发更新、`Last-Event-ID` 请求头与 `retry:`（“连接状态和报表状态分开显示”“一次完整的续读”“续读接不上时”）：[WHATWG HTML Living Standard，Server-sent events §§9.2.2–9.2.6](https://html.spec.whatwg.org/multipage/server-sent-events.html)，2026-11-12 更新并核对。`after` 参数、优先采用 `Last-Event-ID`、`reset` 事件与报表 42 的快照/事件是本例应用约定，沿用[实时通道章](../../engineering-foundations/services/real-time-channels-and-resume.md)的协议案例。
+> - SSE 命名事件、`readyState` 三值、`204` 停止重连与 `Last-Event-ID`（“连接状态和报表状态分开显示”“界面怎样接住事件 104 和 105？”“续读接不上时”）：[WHATWG HTML Living Standard，Server-sent events §§9.2.2–9.2.6](https://html.spec.whatwg.org/multipage/server-sent-events.html)，2026-11-12 更新并核对。报表 42 的快照、`after` 参数和 `reset` 事件沿用[实时通道章](../../engineering-foundations/services/real-time-channels-and-resume.md)的应用协议案例。
 > - 轮询的请求周期与事件可见延迟取舍见 [RFC 6202 §1–2.2](https://www.rfc-editor.org/rfc/rfc6202.html#section-1)，2011-04。`response.json()` 完整读取正文后解析的行为见 [WHATWG Fetch — Body mixin](https://fetch.spec.whatwg.org/#body-mixin)。
-> - Fetch 请求缓存模式 `cache: "no-store"` 不使用 HTTP 缓存（“快照和游标必须来自同一个一致性点”）：[WHATWG Fetch Standard §5.4 Request](https://fetch.spec.whatwg.org/#request-class)，2026-10-19 版本；2026-11-12 核对。
+> - Fetch 请求缓存模式 `cache: "no-store"` 绕开 HTTP 缓存（“页面怎样用快照建立初始画面？”）：[WHATWG Fetch Standard §5.4 Request](https://fetch.spec.whatwg.org/#request-class)，2026-10-19 版本，2026-11-12 核对。
 > - Fetch 响应状态与 `Response.body` 流（“Fetch 流和 SSE 有什么不同？”）：[WHATWG Fetch Standard §5.3 Response](https://fetch.spec.whatwg.org/#response-class)；`getReader()`、读取、取消与释放 reader、内部队列与背压（“NDJSON 解析器的边界”“背压”）：[WHATWG Streams Standard §§4.2、4.3.3、4.4、4.9.3](https://streams.spec.whatwg.org/)，2026-11-12 核对。
 > - NDJSON 的 UTF-8、LF/CRLF 分隔与建议媒体类型（“从字节到记录要过三道关”）：[NDJSON Specification 1.0.0 §§3.1–3.3](https://github.com/ndjson/ndjson-spec)，2014-10-19。8,192 帧上限、64 Ki 输出上限、`seq`、`runId` 与终帧是本例教学协议扩展，不由 NDJSON 定义。
-> - 增量 UTF-8 解码与 `TextDecoder` 的 `stream`/`fatal` 及 flush（同上）：[WHATWG Encoding Standard §7.2](https://encoding.spec.whatwg.org/#interface-textdecoder)，2026-10-19 版本；2026-11-12 核对。“好”= `E5 A5 BD` 于 2026-11-26 用 Node 复核。
+> - 增量 UTF-8 解码与 `TextDecoder` 的 `stream`、`fatal` 及结束解码（“从字节到记录要过三道关”“解析器还要守住的边界”）：[WHATWG Encoding Standard §7.2](https://encoding.spec.whatwg.org/#interface-textdecoder)，2026-10-19 版本，2026-11-12 核对。
 > - `AbortController` 与 `AbortSignal` 的语义（“本地停止只结束本地通道”）：[WHATWG DOM Standard §3 Aborting ongoing activities](https://dom.spec.whatwg.org/#aborting-ongoing-activities)，2026-11-12 核对。
 > - `role="status"` 的 polite live region 语义（“背压、按帧更新与状态播报”）：[W3C WAI-ARIA 1.2，status role](https://www.w3.org/TR/wai-aria-1.2/#status)，2026-11-12 核对。
 > - NDJSON 解析器与 16 组测试为本笔记自带代码：原稿 2026-11-16 在 Node 22 运行通过；2026-11-26 在 Node 26.13.1 重跑，16 组 PASS。

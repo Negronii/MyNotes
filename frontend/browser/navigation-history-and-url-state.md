@@ -136,7 +136,7 @@ function initializeReportControls() {
 
 `pushState()` 的第一个参数可以把普通对象等可结构化克隆的值随历史项保存。切换到这项时从 `event.state` 读，平时可从 `history.state` 读。本例传 `null`，排序的来源始终是 URL。
 
-用户继续后退到另一个文档时，浏览器可能从 back/forward cache (前进/后退缓存)恢复整个旧页面，包括当时的 DOM 和 JavaScript 状态。重新加载时，HTTP 缓存可以提供旧响应，再由浏览器建立文档。页面怎样感知恢复，见[浏览器能把状态存在哪里，标签页和窗口之间怎样互相通知？](../ui-state/browser-storage-and-cross-context-messaging.md)。
+用户继续后退到另一个文档时，浏览器可能从 back/forward cache (前进/后退缓存，BFCache) 恢复整个旧页面，包括当时的 DOM 和 JavaScript 状态。重新加载时，HTTP 缓存可以提供旧响应，再由浏览器建立文档。[页面恢复时怎样重连和对账](../ui-state/browser-storage-and-cross-context-messaging.md#页面离开和返回时，关闭通道并重新对账)
 
 ## 只改片段时发生什么
 

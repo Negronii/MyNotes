@@ -36,24 +36,25 @@ sequenceDiagram
     accTitle: 同一图线程里暂停、异常与再次执行
     accDescr: approve 在恢复确认时重跑。第一次写入创建退款后节点抛异常。第二次写入按模拟去重规则取回原退款，图收到回执。
     participant A as 应用
-    participant G as LangGraph 节点
+    participant G as LangGraph
     participant P as 模拟支付方
     A->>G: 初次 graph.invoke(...)
     Note over G: prepare 追加观察和 Q-204<br/>approve 执行至 interrupt()
     G-->>A: 暂停，返回待确认方案
-    A->>G: Command(resume=...)
+    A->>G: graph.invoke(<br/>Command(resume=...), config)
     Note over G: approve 从头执行，追加确认
-    G->>P: 第一次 create_refund，K-R204
+    Note over G: create_refund 节点登记 R-204<br/>模拟账本记为 effect_in_flight
+    G->>P: 第一次调用支付方<br/>幂等键 K-R204
     P-->>G: 创建并返回 re_demo_204
-    G-->>A: 节点抛异常，图未追加回执
+    G-->>A: 写入节点抛异常<br/>图已保存确认，尚无回执
     A->>G: graph.invoke(None, config)
-    G->>P: create_refund 重跑，同键同参
+    G->>P: 写入节点重跑，再调用支付方<br/>沿用原键与参数
     P-->>G: 返回原 re_demo_204
-    Note over G: 账本将 R-204 记为完成<br/>图追加退款回执
+    Note over G: 模拟账本将 R-204 记为 completed<br/>图追加 provider_receipt
     G-->>A: 返回含回执的图状态
 ~~~
 
-本例的两次发送只产生一笔退款，靠的是模拟支付方的去重规则。实际写入结果不明时，重进节点须先查 `R-204`，按前文的发送和对账规则处理。
+本例的两次发送只产生一笔退款，靠的是模拟支付方的去重规则。接收方若把重试当成新操作，节点重跑就可能多退一笔。实际写入结果不明时，重进节点须先查 `R-204`，按前文的发送和对账规则处理。
 
 > [!example]- 可运行代码：LangGraph Python（无密钥，实跑于 1.2.19）
 >
@@ -175,7 +176,7 @@ sequenceDiagram
 |---|---|---|---|
 | Agent middleware (智能体中间件) | `langchain.agents.create_agent(...)` 接收 `langchain.agents.middleware` 中的 middleware | 常规模型—工具循环内部的生命周期钩子，围绕模型调用或工具步骤做记录、转换、限流、guardrail (行为约束)或受控重试；底层 agent 图由 LangGraph 执行，它本身不是另一套持久化运行时 | 想在常见 agent loop 里加局部钩子 |
 | `StateGraph` | `langgraph.graph.StateGraph` | 显式声明节点、条件分支、人工审批和恢复边界的图 | 需要由应用精确定义确认点、运行账本与副作用对账，例如本例 |
-| Deep Agents | `from deepagents import create_deep_agent` | 更高层的 agent harness (智能体执行框架)，把计划、虚拟文件系统上下文、子智能体和长期记忆等预制能力组合起来，建立在 LangChain 与 LangGraph 之上 | 任务正好符合这些预制能力 |
+| Deep Agents | `from deepagents import create_deep_agent` | 更高层的 agent harness (智能体运行框架)，把计划、虚拟文件系统上下文、子智能体和长期记忆等预制能力组合起来，建立在 LangChain 与 LangGraph 之上 | 任务正好符合这些预制能力 |
 
 ## 框架恢复的是图，账本仍归应用
 

@@ -111,7 +111,7 @@ Mcp-Method: server/discover
 
 ## 第一个受保护请求怎样换到 `T_mcp`？
 
-应用已有面向日志服务、权限足够的有效令牌时，可以直接请求目录。首次接入时，`server/discover` 先告诉 client 协议能力。要访问目录，client 还要找到签发访问令牌的服务，以及要申请的权限。采用 OAuth 的远端 MCP server 是 resource server (资源服务器)，负责保护日志。用户同意后，authorization server (授权服务器)签发访问令牌。`scope` 表示委托的访问类别，本例为 `builds:read`。授权流程使用 HTTPS。
+应用已有面向日志服务、权限足够的有效令牌时，可以直接请求目录。首次接入时，`server/discover` 先告诉 client 协议能力。要访问目录，client 还要找到签发访问令牌的服务，以及要申请的权限。采用 OAuth 的远端 MCP server 是 resource server (资源服务器)，负责保护日志。用户同意后，authorization server (授权服务器)签发访问令牌。scope (授权范围) 说明委托允许的访问，本例为 `builds:read`。授权流程使用 HTTPS。
 
 下图回答第一次 `tools/list` 被要求验权时，client 从哪里得到令牌、怎样回到原请求。图中 `T_mcp` 是取得的日志访问令牌。
 
@@ -268,7 +268,7 @@ Mcp-Name: read_build_log
 
 ## server 需要客户端输入时怎样继续？
 
-实际的日志例子用 `id=17` 一次返回。设想 server 还要输入才能完成 `c1`。旧版可以沿原响应流发问。下图展示 2026-07-28 版的 Multi Round-Trip Requests (多轮往返，MRTR) 怎样用两次独立的协议交互接续同一次模型调用。
+实际的日志例子用 `id=17` 一次返回。另取一个分支，假设 client 已在 `_meta` 中声明相应的输入能力，而 server 需要补充输入才能完成 `c1`。旧版可以沿原响应流发问。下图展示 2026-07-28 版的 Multi Round-Trip Requests (多轮往返，MRTR) 怎样让同一个模型工具调用跨两次 MCP POST 继续。
 
 ~~~mermaid
 %%{init: {"theme": "neutral", "sequence": {"actorMargin": 28, "width": 124, "height": 38, "mirrorActors": false, "messageFontSize": 16, "noteFontSize": 15}}}%%
@@ -280,17 +280,17 @@ sequenceDiagram
     participant S as MCP server
     M-->>H: 提出工具调用 c1
     activate H
-    H->>S: tools/call，id=17
+    H->>S: tools/call，id=17<br/>read_build_log，build_id=42
     S-->>H: id=17，resultType=input_required<br/>inputRequests 和/或 requestState
     Note over H,S: 响应 17 已结束，c1 仍待完成<br/>有输入请求时按策略处理<br/>再把答复组成 inputResponses
-    Note over H,S: 续接前复核用户、目标和当前授权
-    H->>S: id=18，沿用方法和业务参数<br/>带上适用的续接字段
-    S-->>H: id=18，返回最终结果
-    H->>M: 下一次模型输入<br/>工具结果配回 c1
+    Note over H: 续接前复核用户、目标和当前授权
+    H->>S: tools/call，id=18，沿用原业务参数<br/>按需带 inputResponses 和 requestState
+    S-->>H: id=18，resultType=complete<br/>返回日志
+    H->>M: 下一次模型请求<br/>工具结果配回 c1
     deactivate H
 ~~~
 
-`inputRequests` 可要求 elicitation (向用户询问)、sampling (请 client 侧模型生成)或 roots (取得 client 提供的根目录列表)。没有 `inputRequests` 时可以直接走续接检查。若 server 给了 `requestState`，client 将它作为不透明的状态原样带回。这个字段影响授权或业务逻辑时，server 要校验完整性。续接字段只用于重试原请求。
+`inputRequests` 可要求 elicitation (向用户询问)、sampling (请 client 侧模型生成)或 roots (取得 client 提供的根目录列表)，每项都须对应 client 声明的能力。client 按 server 分配的键填写 `inputResponses`。只收到 `requestState` 时，通过续接检查即可重发。若 server 给了 `requestState`，client 将它作为不透明的状态原样带回。这个字段影响授权、资源访问或业务逻辑时，server 要保护并校验完整性。续接字段只用于重试原请求。
 
 若用户取消、答不了，或策略不允许续接，host 用相应的取消或失败结束 `c1`。server 也可能再次要求输入。host 等到有终态结果时，才把它配回 `c1`。
 

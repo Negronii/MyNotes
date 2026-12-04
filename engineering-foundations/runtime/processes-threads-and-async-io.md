@@ -4,7 +4,7 @@
 
 ## 案例：一次导出要等什么、算什么
 
-账户报表服务的 worker process (工作进程) 已经领到导出作业 `job-demo-731` 的 attempt (执行尝试) 1，要把账户 `acct-17` 的报表 42 导出成压缩 CSV。以下用“导出进程”指运行整个作业的进程，用“工作线程”指进程里可分担计算的执行者。这里从进程拿到作业开始，受理和领取见[持久任务一章](../services/durable-job-acceptance-and-outbox.md)。
+账户报表服务的 worker process (工作进程) 已经领到导出作业 `job-demo-731` 的 attempt (执行尝试) 1，要把账户 `acct-17` 的报表 42 导出成压缩 CSV。以下用“导出进程”指运行整个作业的进程，用“工作线程”指进程里可分担计算的执行者。任务先由 API [持久受理](../services/durable-job-acceptance-and-outbox.md#202%20之前必须提交什么？)，再由 worker [条件领取](../services/job-claims-leases-and-fencing.md#条件领取：先占执行槽，再改状态)。这里从领取成功后的执行开始。
 
 | 阶段 | 做什么 | 主要开销 |
 | --- | --- | --- |

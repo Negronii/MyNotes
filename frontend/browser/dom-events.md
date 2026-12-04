@@ -178,14 +178,7 @@ controls.addEventListener("click", (event) => {
 
 下面单独做一张可移动的 May 报表卡片，关注用户用鼠标、手指或笔按住并拖出卡片的情况。若只在卡片上监听鼠标移动和松开，出界后就可能收不到事件。用统一的指针事件，再让卡片捕获发起拖动的那根指针，拖出卡片后也能继续更新位置。
 
-Pointer Events (指针事件)把鼠标、触摸和笔统一成 `pointer*` 事件。一次拖动有一个开始和三种结束：
-
-- `pointerdown` 开始，可调用 `setPointerCapture(pointerId)`，让这个指针的后续事件都发给被拖元素，即使指针移出了它。
-- `pointerup`：正常松开。
-- `pointercancel`：系统接管手势，例如转成页面滚动。
-- `lostpointercapture`：捕获被释放时派发，包括 `pointerup` 或 `pointercancel` 之后的自动释放，也包括意外丢失捕获。
-
-结束事件要按 `pointerId` 匹配当前拖动，避免另一根手指或过期事件结束这次拖动。指针坐标有三个参照系：
+Pointer Events (指针事件)把鼠标、触摸和笔统一成 `pointer*` 事件。`setPointerCapture(pointerId)` 让这根指针的后续事件继续发给卡片。移动和结束都要匹配当前的 `pointerId`，避免另一根指针干扰拖动。指针坐标有三个参照系：
 
 | 属性 | 参照系 | 回答的问题 |
 |---|---|---|
@@ -193,7 +186,21 @@ Pointer Events (指针事件)把鼠标、触摸和笔统一成 `pointer*` 事件
 | `pageX / pageY` | 文档 | 指针在页面内容坐标中的哪里 |
 | `screenX / screenY` | 屏幕 | 指针相对设备显示区域的位置 |
 
-卡片放在定位容器里。当容器不滚动、未缩放和旋转时，指针在视口里的位移就是卡片在容器里要加上的位移。按下时保存两份起点，指针的 `clientX` / `clientY`，以及卡片的 `offsetLeft` / `offsetTop`。例如卡片从 `(0, 0)` 开始，指针由 `(100, 60)` 移到 `(128, 76)`，卡片就写到 `(28, 16)`。有变换或滚动时，要先统一坐标参照。卡片起点怎样测，见[几何 API 一章](./rendering-pipeline-and-forced-layout.md#offsetLeft%20相对谁：offsetParent%20的三种情况)。
+卡片放在定位容器里。当容器不滚动、未缩放和旋转时，指针在视口里的位移就是卡片在容器里要加上的位移。按下时保存两份起点，指针的 `clientX` / `clientY`，以及卡片的 `offsetLeft` / `offsetTop`。有变换或滚动时，要先统一坐标参照。卡片起点怎样测，见[几何 API 一章](./rendering-pipeline-and-forced-layout.md#offsetLeft%20相对谁：offsetParent%20的三种情况)。
+
+正常松手会触发 `pointerup`，系统接管手势时可能触发 `pointercancel`。若拖动中先收到 `lostpointercapture`，说明捕获已提前释放。下图对照指针从 `(100, 60)` 移到 `(128, 76)` 后，这三种结束怎样改变卡片的位置。
+
+~~~mermaid
+%%{init: {"flowchart": {"rankSpacing": 30, "nodeSpacing": 32, "wrappingWidth": 290}}}%%
+flowchart TD
+  A["卡片在 (0, 0)，drag = null"]
+  A -->|"有效的 pointerdown"| B["记录指针起点 (100, 60) 和卡片起点<br/>调用 setPointerCapture(pointerId)"]
+  B -->|"pointermove，指针移到 (128, 76)"| C["卡片移到 (28, 16)"]
+  C -->|"pointerup"| D["清空 drag<br/>保留 (28, 16)"]
+  C -->|"pointercancel 或先收到<br/>lostpointercapture"| E["清空 drag<br/>恢复 (0, 0)"]
+~~~
+
+浏览器处理完 `pointerup` 或 `pointercancel` 会自动释放捕获。若随后收到 `lostpointercapture`，此时 `drag` 已清空，处理器直接返回。
 
 ~~~html
 <div id="report-canvas">
@@ -256,7 +263,7 @@ card.addEventListener("keydown", (event) => {
 });
 ~~~
 
-同一次拖动以 `drag.pointerId` 为准。正常松开时，`pointerup` 先清空 `drag`，卡片留在 `(28, 16)`，接着到来的 `lostpointercapture` 看到没有当前拖动就返回。若先收到 `pointercancel` 或意外丢失捕获，卡片回到 `(0, 0)`。方向键则走单独的路径，每次 `keydown` 移 8 个 CSS 像素，按住 Shift 时移 24 个。`preventDefault()` 阻止这些方向键再滚动页面。
+方向键走单独的路径，每次 `keydown` 移 8 个 CSS 像素，按住 Shift 时移 24 个。`preventDefault()` 阻止这些方向键再滚动页面。
 
 `touch-action: none` 禁止从卡片上开始的平移和缩放，否则触摸拖动会被浏览器当作滚动并触发 `pointercancel`。它只放在确实需要拖动的小控件上，页面其余区域照常滚动。同理，`contextmenu`、`selectstart` 的默认动作可以在特定的自定义交互上取消，但全页禁用右键菜单或文字选择会拿走浏览器本身的操作，也起不到任何安全作用。
 

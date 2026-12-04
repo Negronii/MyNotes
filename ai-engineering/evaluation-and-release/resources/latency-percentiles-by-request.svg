@@ -48,7 +48,7 @@
     <text x="644" y="113" class="number">2.2</text>
 
     <path d="M550 24V123" fill="none" stroke="#263a50" stroke-dasharray="4 3" stroke-width="1.5"/>
-    <text x="172" y="146" class="caption">合计耗时的尾部有 4 个 2.2 秒、4 个 3.2 秒</text>
+    <text x="172" y="146" class="caption">合计后，检索慢的 4 个为 2.2 秒，生成慢的 4 个为 3.2 秒</text>
     <text x="172" y="170" font-weight="600">阶段 p95 相加得 1.2 秒，低估 1.0 秒</text>
   </g>
   <path d="M26 238H714" stroke="#d7dfe8"/>
@@ -77,7 +77,7 @@
     <text x="644" y="113" class="number">3.2</text>
 
     <path d="M550 24V123" fill="none" stroke="#263a50" stroke-dasharray="4 3" stroke-width="1.5"/>
-    <text x="172" y="146" class="caption">合计耗时的尾部有 6 个 2.2 秒、6 个 3.2 秒</text>
+    <text x="172" y="146" class="caption">合计后，检索慢的 6 个为 2.2 秒，生成慢的 6 个为 3.2 秒</text>
     <text x="172" y="170" font-weight="600">阶段 p95 相加得 4.2 秒，高估 1.0 秒</text>
   </g>
 </svg>

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="384" viewBox="0 0 740 384" role="img" aria-labelledby="title desc">
+  <title id="title">WeakMap 的值反向引用键时，哪条路径让键可达</title>
+  <desc id="desc">映射仍然存活，但只在键可达时保留条目值。上半图没有外部强引用，元数据即使引用键，两者也可回收。下半图外部 metadata 变量持有值，沿 row 强引用可到达 first。</desc>
+  <defs>
+    <marker id="strong" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0L8 4L0 8Z" fill="#36668f"/>
+    </marker>
+    <marker id="conditional" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0L8 4L0 8Z" fill="#758da4"/>
+    </marker>
+  </defs>
+  <rect width="740" height="384" fill="#fff"/>
+  <g font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" fill="#20374d">
+    <rect x="16" y="14" width="708" height="151" rx="6" fill="#f6f8fb" stroke="#dbe4ee"/>
+    <rect x="16" y="177" width="708" height="192" rx="6" fill="#f6f8fb" stroke="#dbe4ee"/>
+    <text x="36" y="41" font-size="17" font-weight="600">只剩 WeakMap</text>
+    <text x="36" y="205" font-size="17" font-weight="600">外部持有元数据</text>
+    <g fill="#e7f0fb" stroke="#8ca9c6">
+      <rect x="36" y="71" width="145" height="54" rx="5"/>
+      <rect x="36" y="277" width="145" height="54" rx="5"/>
+      <rect x="302" y="200" width="155" height="35" rx="5"/>
+    </g>
+    <g fill="#fff" stroke="#9baec2">
+      <rect x="302" y="71" width="155" height="54" rx="5"/>
+      <rect x="585" y="71" width="116" height="54" rx="5"/>
+    </g>
+    <g fill="#e8f5eb" stroke="#86b49a">
+      <rect x="302" y="277" width="155" height="54" rx="5"/>
+      <rect x="585" y="277" width="116" height="54" rx="5"/>
+    </g>
+    <g fill="none" stroke="#758da4" stroke-dasharray="5 4" stroke-width="1.6" marker-end="url(#conditional)">
+      <path d="M181 101H299"/>
+      <path d="M181 307H299"/>
+    </g>
+    <g fill="none" stroke="#36668f" stroke-width="1.7" marker-end="url(#strong)">
+      <path d="M457 101H582"/>
+      <path d="M457 307H582"/>
+      <path d="M379.5 235V274"/>
+    </g>
+    <g text-anchor="middle">
+      <text x="108.5" y="94">rowMetadata</text>
+      <text x="108.5" y="114" font-size="14">弱键 first</text>
+      <text x="108.5" y="300">rowMetadata</text>
+      <text x="108.5" y="320" font-size="14">弱键 first</text>
+      <text x="242" y="91" font-size="14">键可达才保留值</text>
+      <text x="242" y="297" font-size="14">键可达才保留值</text>
+      <text x="379.5" y="105">元数据对象</text>
+      <text x="379.5" y="222">外部 metadata</text>
+      <text x="379.5" y="311">元数据对象</text>
+      <text x="521.5" y="91" font-size="14">row 强引用</text>
+      <text x="521.5" y="297" font-size="14">row 强引用</text>
+      <text x="643" y="105">first</text>
+      <text x="643" y="311">first</text>
+    </g>
+    <text x="394" y="260" font-size="14">强引用</text>
+    <text x="302" y="148" font-size="15">键和值都可回收</text>
+    <text x="302" y="353" font-size="15">沿外部强引用可到达 first，键和值继续存活</text>
+  </g>
+</svg>

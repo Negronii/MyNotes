@@ -36,15 +36,48 @@ Content-Type: application/problem+json
 
 ## 多个错误同时成立时先报哪个
 
-设 `user-29` 向 `acct-17` 提交 `POST /views`，同时把 `Content-Type` 写成 `text/plain`，正文也不是完整的 JSON。API 只凭凭据和路径就知道他无权看到这个账户，所以回隐藏式 `404`。换成 `user-17`，账户检查通过，就先报 `415`。他改正媒体类型后仍送来同一正文，才报 `400`。顺序取决于每一步已经拿到了哪些输入。
+设 `user-29` 向 `acct-17` 提交 `POST /views`，用 `text/plain` 发送不完整的正文 `{`。下图展示请求会在哪一关停下，以及保持正文不变、先换成 `user-17` 再改用 `application/json` 时，各会暴露哪个错误。
 
-1. **认证。** 无有效凭据先回 `401`，连路径里填了非法报表编号时也一样。
-2. **检查此时已知的授权范围。** 先核实路径指定的账户。有合法的对象 ID 也在路径上时，可以检查对象与动作。看不到的对象回隐藏式 `404`，例如无权访问报表 42 时，过时的 `If-Match` 也不能改变这个结果。对已可见对象缺少动作权限，见[授权章](per-request-authorization.md#隐藏式%20404%20还是%20403)的 `403` 政策。
-3. **检查媒体类型。** `Content-Type` 不受支持时回 `415`。这项检查在读取正文前即可完成。
-4. **解析并核对正文。** 语法无效回 `400`。若对象 ID 藏在正文里，例如 `/views` 的 `reportId`，要先解析、校验字段，再按该 ID 检查资源可见性。
-5. **执行端点约定。** 已通过上述检查的请求按具体操作核对约束。例如创建视图时检查名称是否重复，改报表时核对版本。字段级校验与版本条件若都依赖处理正文，先后顺序由端点明确约定。
+~~~mermaid
+---
+config:
+  theme: neutral
+  themeVariables:
+    fontSize: 16px
+  flowchart:
+    nodeSpacing: 42
+    rankSpacing: 20
+    padding: 8
+    wrappingWidth: 250
+---
+flowchart TD
+    accTitle: POST /views 的检查顺序
+    accDescr: 依次检查认证、账户、媒体类型、JSON 和字段。正文通过校验后才按 reportId 检查目标报表，保存视图时按账户裁决名称是否重复。
+    Auth["验证凭据"]
+    Auth -->|有效| Account["查路径中账户的成员关系"]
+    Auth --> E401["401 · 无有效凭据"]
+    Account -->|通过| Media["检查 Content-Type"]
+    Account --> E404a["404 · 账户不可见"]
+    Media -->|application/json| Parse["解析 JSON 并校验字段"]
+    Media --> E415["415 · 媒体类型不受支持"]
+    Parse -->|字段合规| Report["按该账户和 reportId 查报表"]
+    Parse --> E400["400 · JSON 语法无效<br/>422 · 字段不合规"]
+    Report -->|可见| Name["保存视图，按账户裁决重名"]
+    Report --> E404b["404 · 报表不可见"]
+    Name -->|保存成功| Created["201 + Location"]
+    Name --> E409["409 · 名称重复"]
+    E401 ~~~ E404a ~~~ E415 ~~~ E400 ~~~ E404b ~~~ E409
+    classDef rejected fill:MistyRose,stroke:IndianRed
+    classDef created fill:HoneyDew,stroke:SeaGreen
+    class E401,E404a,E415,E400,E404b,E409 rejected
+    class Created created
+~~~
 
-会受理异步作业的端点还有准入拒绝（`429` 速率令牌不足、`503` 等待槽已满，见[容量章](capacity-admission-and-backpressure.md#准入、背压与拒绝怎样对应到响应？)）。本 API 把它们排在上面各项和幂等裁决之后：请求必须先是一个合法、可见、而且是**新**的意图，才去竞争额度，所以同键同指纹的重放即使赶上额度耗尽，也照常返回原 job 的当前状态。令牌和等待槽同时不足时先报 `429`。
+原请求在账户检查处得到隐藏式 `404`。换成 `user-17` 后，媒体类型检查返回 `415`。改用 `application/json` 后才会解析同一份正文，回 `400`。
+
+如果对象 ID 已在路径上且合法，就能和账户一起核对可见性及动作权限。无权查看报表 42 时，过时的 `If-Match` 也不能改变隐藏式 `404`。对已可见对象缺少动作权限，见[授权章](per-request-authorization.md#隐藏式%20404%20还是%20403)的 `403` 政策。字段级校验与版本条件若都依赖正文，先后顺序由端点约定。
+
+会受理异步作业的端点还有准入拒绝（`429` 速率令牌不足、`503` 等待槽已满，见[容量章](capacity-admission-and-backpressure.md#准入、背压与拒绝怎样对应到响应？)）。请求先通过这个端点的认证、授权和输入检查，再做幂等裁决。只有新意图才竞争额度，所以同键同指纹的重放即使赶上额度耗尽，也照常返回原 job 的当前状态。令牌和等待槽同时不足时先报 `429`。
 
 RFC 9110 对条件请求规定了一条判断方法。先设想去掉 `If-Match` 等条件，如果服务能在处理正文前就确定会返回 `2xx`、`412` 以外的状态，例如 `404` 或 `415`，就按这个原本的结果回应。真正写入时，仍要由同一次原子操作裁决版本和并发更新。
 

@@ -785,11 +785,11 @@ mC4 用同一个语言识别置信度阈值筛选各语言的文档。置信度�
 
 用[分词章的玩具 tokenizer](#%E5%AD%97%E8%8A%82%E7%BA%A7%20BPE%20%E6%80%8E%E6%A0%B7%E5%AD%A6%E5%87%BA%E8%AF%8D%E8%A1%A8)，把语料样本 `ababcac` 切成 `[abab, c, a, c]`，即 `[257, 99, 97, 99]`。下图标出每个预测位置用哪个词元作标签，以及它能读到哪些输入。
 
-![位置 1 只读 abab，位置 2 读到 c，位置 3 读到 a。三行的真实标签依次是 c、a、c。](../../ai-engineering/model/resources/next-token-training-label-alignment.svg)
+![三个位置依次读取前缀 abab、abab c、abab c a，真实标签分别是 c、a、c。](../../ai-engineering/model/resources/next-token-training-label-alignment.svg)
 
 末尾的 `c` 来自语料，只用作第三题的标签。有些模型的训练格式还会在开头加 BOS (beginning-of-sequence，序列起始) 等特殊词元，由各自的词表和模板定义，本例从 `abab` 开始。
 
-**三道题可以一次算完。** 生成时要先选出一个词元，才能把它送回模型继续算。训练时直接使用语料里的真实前缀叫 teacher forcing (教师强制)。即使第一题猜错，第二题仍会收到语料里的 `c`。[因果掩码](#%E5%9B%A0%E6%9E%9C%E6%8E%A9%E7%A0%81%E5%92%8C%20softmax%20%E6%80%8E%E6%A0%B7%E6%8A%8A%E5%88%86%E6%95%B0%E5%8F%98%E6%88%90%E6%9D%83%E9%87%8D%EF%BC%9F)挡住了标签所在的未来位置。
+**三道题可以一次算完。** 生成时要先选出一个词元，才能把它送回模型继续算。训练时直接使用语料里的真实前缀叫 teacher forcing (教师强制)。即使第一题猜错，第二题仍会收到语料里的 `c`。第 1、2 题的标签分别在第 2、3 个输入位置，[因果掩码](#%E5%9B%A0%E6%9E%9C%E6%8E%A9%E7%A0%81%E5%92%8C%20softmax%20%E6%80%8E%E6%A0%B7%E6%8A%8A%E5%88%86%E6%95%B0%E5%8F%98%E6%88%90%E6%9D%83%E9%87%8D%EF%BC%9F)只让每道题读取当前位置及其完整左侧前缀。
 
 **任务也会改变训练目标。** 逐词元续写只需左侧上下文。若要理解已有的整句，例如判断 `苹果发布了新电脑` 中的“苹果”指什么，右侧也有证据。BERT 的 masked language modeling (掩码语言建模) 让模型利用两侧上下文预测被遮住的词元。仍从左到右生成、只想增加训练监督时，可以[在原目标上附加更远的预测目标](#V3%20%E7%9A%84%20D=1%20%E6%A8%A1%E5%9D%97)。
 
@@ -1168,11 +1168,11 @@ $$
 
 MLA 把内容和位置拆开。当前状态 $h_t$ 投影并归一化得到 query latent $c_t^Q$，宽度记为 $d_c^Q$。V3 参考实现中，这是 `wq_b` 接收的 `RMSNorm(wq_a(h_t))`。
 
-下图以 V3 的 `absorb` 路径为例，展示第 $i$ 个头怎样把两路查询与位置 $s$ 的共享缓存配对，得到一个分数。
+第 $i$ 个头从 $c_t^Q$ 生成内容投影 $q^C_{t,i}=c_t^QW_i^{UQ}$ 和位置投影 $c_t^QW_i^{QR}$。位置投影按 $t$ 旋转后得到 $q^R_{t,i}$。下图以 V3 的 `absorb` 路径为例，展示这两路查询怎样与位置 $s$ 的共享缓存配对，得到一个基础分数。
 
 ![V3 的 absorb 路径分别匹配 512 维内容查询与 KV latent、64 维位置查询与位置 key。两项点积相加后缩放。](../../ai-engineering/model/resources/deepseek-v3-mla-score-layout.svg)
 
-位置 key $k_s^R=\operatorname{RoPE}(h_sW^{KR})$ 在写入缓存时按 $s$ 旋转。当前位置的查询则按 $t$ 旋转，因此位置分数仍能表达相对距离。
+位置 key $k_s^R=\operatorname{RoPE}(h_sW^{KR})$ 在写入缓存前按 $s$ 旋转。它与按 $t$ 旋转的查询做点积，位置分数因此能表达相对距离。
 
 $$
 \text{score}_{t,s,i}=
@@ -1181,7 +1181,7 @@ $$
 \text{cache}_s=[\,c_s^{KV},\;k_s^R\,].
 $$
 
-这是基础缩放式，省略了长上下文实现可能使用的 YaRN 缩放修正和因果掩码。内容部分可以吸收，位置部分直接用缓存的 $k^R_s$ 点积；代价是每个位置多存 $d_R$ 个数。query latent $c_t^Q$ 只用于构造当前 query，不进入缓存。
+缩放仍按吸收前 Q/K 的 $d_k+d_R=128+64$ 维计算。上式采用基础缩放，长上下文实现可再乘 YaRN 修正系数。若一批计算包含未来位置，再用因果掩码挡住 $s>t$ 的分数。拆出位置部分的代价是每个位置多存 $d_R$ 个数。query latent $c_t^Q$ 只用于构造当前 query。
 
 #### DeepSeek-V3 实际缓存多少？
 
@@ -2255,7 +2255,7 @@ DeepSeek-V3 报告称，其生成测试中，MTP 所提第二个词元的接受�
 另外几项常被误解：
 
 - **缓存键只影响分组和路由，不改变内容。** OpenAI 的 `prompt_cache_key` 帮助把相关请求路由到同一缓存，或把用量按客户分组；前缀相同而键不同的请求，不应指望彼此复用。任何缓存键都不能代替租户授权。
-- **TTL (time to live，缓存有效期) 影响前缀在多久内可按缓存价读取。** 读取仍要匹配到已写入的前缀。实际状态保留和首词元时延取决于服务实现和负载。
+- **time to live (生存时间，TTL) 限定已缓存前缀按缓存价读取的期限。** 读取还须匹配到该前缀。实际 KV 驻留取决于服务实现和负载。
 - **写入也要计价。** 若写入单价高于普通输入，始终未被读取的前缀就是一笔额外成本。
 
 TTL 要按复用间隔选。几分钟内反复使用的短会话，短 TTL 就够；复用间隔更长的共享规则，延长 TTL 能减少重新冷写，但每次写入更贵。具体字段和倍率见文末[实例小节](#%E5%AE%9E%E4%BE%8B%EF%BC%9AOpenAI%20%E4%B8%8E%20Anthropic%20%E7%9A%84%E7%BC%93%E5%AD%98%E5%AD%97%E6%AE%B5)。
@@ -2310,10 +2310,10 @@ KV 缓存和 prompt cache 都不承担任务状态：它们会过期、会被淘
 
 排查缓存问题可以按四步走：
 
-1. **先比原始用量。** 按模型、端点、提示词版本、工具 schema 版本、结构化输出版本、缓存键和 TTL 分组，对照输入词元、缓存读取词元、写入词元、TTFT 和完整任务时延。trace 里记版本和哈希，不存敏感的提示正文。
+1. **先比用量和时延。** 按模型、端点、提示词版本、工具 schema 版本、结构化输出版本、缓存键和 TTL 分组，对照输入词元、缓存读取词元、写入词元、time to first token (首词元时延，TTFT) 和完整任务时延。这里的 TTFT 从客户端发出请求计到收到首个输出词元。trace (追踪) 里只用版本和哈希标识提示词。
 2. **命中突然变低时，查前缀和路由。** 比较序列化后稳定前缀的哈希和断点位置；检查工具顺序是否稳定、动态内容是否跑到了前面、前缀是否达到最小长度、缓存键是否被意外改变。
 3. **命中率高但成本几乎不变时，查分母和费用。** 可能命中的只是很短一段；动态后缀或输出占了大头；写入比例高或 TTL 费率高；写入被重复计入；失败重试被摊到同一个成功任务上。
-4. **缓存词元上升但 TTFT 没降时，看端到端 trace。** 缓存只减少前缀的 prefill。首词元时延还受网络、排队、剩余动态输入和推理负载影响。要在同一请求分布上比较冷、暖缓存的 p50 和 p95，不能从词元命中直接推出用户更快。
+4. **缓存词元上升但 TTFT 没降时，看端到端 trace。** 缓存只减少前缀的 prefill。TTFT 还受网络、排队、剩余动态输入和推理负载影响。要在同一请求分布上比较冷、暖缓存的 p50 和 p95，才能知道用户有没有更快收到首词元。
 
 ### 缓存到底省了多少钱？
 
@@ -2952,7 +2952,7 @@ flowchart LR
 > 在 OfficeQA Pro v2 的 32K 硬输入预算下，GPT-6.1 Sol 的通过率由 21% 升至 56%，相差 35 个百分点。每次按全部 90 题计分，含执行错误，再对重复试验取平均。跨预算汇总，Sol 至少有 19% 的压缩随后发生归档回查。Opus 5.5 在部分紧预算档落后于规则组，MLE-bench Lite 的差异主要出现在最紧预算档。对照测的是触发时机、保留范围、用量提示和回查的合并效果。
 
 > [!info]- 实例：编码榜单能说明什么（Artificial Analysis，Coding Agent Index v2.1，2026-11-24）
-> 只在默认 harness (运行框架) 上测一个模型，无法看出换框架后的表现。这个榜单让同一模型在多个框架上跑同一组任务。
+> 只在默认 agent harness (智能体运行框架) 上测一个模型，无法看出换框架后的表现。这个榜单让同一模型在多个 harness 上跑同一组任务。
 >
 > 在首发的 13 个 harness 中，Codex 搭配 GLM-5.3-Flash 得 28 分，排该模型组第 13，Claude Code 搭配同一模型得 39 分。Codex 搭配 GPT-6 Luna 得 26 分，排该模型组第 1。两组模型都用各自的最高推理档，分数是三个编码任务基准的综合分。
 >
@@ -3016,7 +3016,7 @@ worker 交回的结论，主流程要对照原证据自己判断，而不是直�
 > - **Manus。** 统一格式追加历史有利于保持缓存前缀，但产品团队观察到批量审阅 20 份简历时，agent 会模仿相似历史里的动作，有时偏离当前任务。团队尝试给序列化加少量结构化变化，文章未报告同题量化对照。
 > - **从最佳候选重启。** 搜索停滞时，可以从当前最佳候选重开会话，代价是丢掉失败尝试的细节，见[清空与保留搜索状态的对照](#%E6%90%9C%E7%B4%A2%E5%81%9C%E6%BB%9E%E6%97%B6%E9%87%8D%E5%90%AF)。
 > - **GitSwarm。** 独立尝试用共享分支仓库接力，Git `parent` 记录起始版本，`informed_by=` 声明参考过的产物，见[复用记录的三种口径](#%E5%A4%8D%E7%94%A8%E8%AE%B0%E5%BD%95%E7%9A%84%E4%B8%89%E7%A7%8D%E5%8F%A3%E5%BE%84)。
-> - **Harness²。** 每题从基础框架起步，另为负责提案的框架积累组件与经验，见[改进整个脚手架](#%E6%94%B9%E8%BF%9B%E6%95%B4%E4%B8%AA%E8%84%9A%E6%89%8B%E6%9E%B6)。
+> - **Harness²。** 每题从基础框架起步，另为负责提案的框架积累组件与经验，见[改进整个 harness](#%E6%94%B9%E8%BF%9B%E6%95%B4%E4%B8%AA%20harness)。
 >
 > 保存并重读一条经验，不证明它改善了新任务；要按相同验收条件对照。这些研究的证据强度对比见[研究里的自动改进方法，哪些证据能借到工程里？](#40.%20%E7%A0%94%E7%A9%B6%E9%87%8C%E7%9A%84%E8%87%AA%E5%8A%A8%E6%94%B9%E8%BF%9B%E6%96%B9%E6%B3%95%EF%BC%8C%E5%93%AA%E4%BA%9B%E8%AF%81%E6%8D%AE%E8%83%BD%E5%80%9F%E5%88%B0%E5%B7%A5%E7%A8%8B%E9%87%8C%EF%BC%9F)。
 
@@ -3042,7 +3042,7 @@ worker 交回的结论，主流程要对照原证据自己判断，而不是直�
 不同 owner 的记录互不连带。删除用户偏好，不会删掉某次运行里已经发生的外部操作记录，也不会删掉发布者自己的规则；发布者撤回规则，也不应删除用户偏好。
 
 > [!info] 实例：LangGraph 的存储原语不替应用划分范围（LangGraph Python 1.2.20，文档检查于 2026-11-12）
-> checkpointer (检查点记录器) 按 `thread_id` 保存图状态，够同一线程内续跑。新线程要读同一用户的偏好，可另用 Store 按 namespace (命名空间) 跨线程读写，免去逐个复制。命名空间怎样对应用户，何时允许读取或清理副本，由应用决定。
+> checkpointer (检查点保存器) 按 `thread_id` 保存图状态，同一线程可据此续跑。新线程要读同一用户的偏好，可另用 Store 按 namespace (命名空间) 跨线程读写，免去逐个复制。命名空间怎样对应用户，何时允许读取或清理副本，由应用决定。
 
 什么时候值得把历史进一步加工成偏好摘要、事实索引或过程经验，并与认真调过的原文检索比较得失和成本，见[什么时候值得把历史加工成 Agent 记忆？](#18.%20%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%E5%80%BC%E5%BE%97%E6%8A%8A%E5%8E%86%E5%8F%B2%E5%8A%A0%E5%B7%A5%E6%88%90%20Agent%20%E8%AE%B0%E5%BF%86%EF%BC%9F)。
 
@@ -3920,7 +3920,7 @@ $$
 
 线上能直接观察的是过程信号：当前来源和索引代次、异步任务失败、权限拒绝、命中了哪个版本、候选和实际输入的来源、引用核验的抽样结果、调用时延和费用。这些信号能把线上错答放回定位链的某一环。
 
-点击、点踩和模型自评可以提示哪些请求值得抽检。要估计回答正确率，给有授权的线上样本补人工判分，并说明样本怎么选。trace (运行轨迹) 怎样把候选、输入和输出关联起来，以及线上指标的分母怎么定，见[上线后，怎样从一条错误建议找回可修复的证据？](#35.%20%E4%B8%8A%E7%BA%BF%E5%90%8E%EF%BC%8C%E6%80%8E%E6%A0%B7%E4%BB%8E%E4%B8%80%E6%9D%A1%E9%94%99%E8%AF%AF%E5%BB%BA%E8%AE%AE%E6%89%BE%E5%9B%9E%E5%8F%AF%E4%BF%AE%E5%A4%8D%E7%9A%84%E8%AF%81%E6%8D%AE%EF%BC%9F)。
+点击、点踩和模型自评可以提示哪些请求值得抽检。要估计回答正确率，给有授权的线上样本补人工判分，并说明样本怎么选。trace (追踪) 怎样把候选、输入和输出关联起来，以及线上指标的分母怎么定，见[上线后，怎样从一条错误建议找回可修复的证据？](#35.%20%E4%B8%8A%E7%BA%BF%E5%90%8E%EF%BC%8C%E6%80%8E%E6%A0%B7%E4%BB%8E%E4%B8%80%E6%9D%A1%E9%94%99%E8%AF%AF%E5%BB%BA%E8%AE%AE%E6%89%BE%E5%9B%9E%E5%8F%AF%E4%BF%AE%E5%A4%8D%E7%9A%84%E8%AF%81%E6%8D%AE%EF%BC%9F)。
 
 ### 同一条定位链还会用在记忆和线上 trace
 
@@ -4578,7 +4578,7 @@ Mcp-Method: server/discover
 
 ### 第一个受保护请求怎样换到 `T_mcp`？
 
-应用已有面向日志服务、权限足够的有效令牌时，可以直接请求目录。首次接入时，`server/discover` 先告诉 client 协议能力。要访问目录，client 还要找到签发访问令牌的服务，以及要申请的权限。采用 OAuth 的远端 MCP server 是 resource server (资源服务器)，负责保护日志。用户同意后，authorization server (授权服务器)签发访问令牌。`scope` 表示委托的访问类别，本例为 `builds:read`。授权流程使用 HTTPS。
+应用已有面向日志服务、权限足够的有效令牌时，可以直接请求目录。首次接入时，`server/discover` 先告诉 client 协议能力。要访问目录，client 还要找到签发访问令牌的服务，以及要申请的权限。采用 OAuth 的远端 MCP server 是 resource server (资源服务器)，负责保护日志。用户同意后，authorization server (授权服务器)签发访问令牌。scope (授权范围) 说明委托允许的访问，本例为 `builds:read`。授权流程使用 HTTPS。
 
 下图回答第一次 `tools/list` 被要求验权时，client 从哪里得到令牌、怎样回到原请求。图中 `T_mcp` 是取得的日志访问令牌。
 
@@ -4735,7 +4735,7 @@ Mcp-Name: read_build_log
 
 ### server 需要客户端输入时怎样继续？
 
-实际的日志例子用 `id=17` 一次返回。设想 server 还要输入才能完成 `c1`。旧版可以沿原响应流发问。下图展示 2026-07-28 版的 Multi Round-Trip Requests (多轮往返，MRTR) 怎样用两次独立的协议交互接续同一次模型调用。
+实际的日志例子用 `id=17` 一次返回。另取一个分支，假设 client 已在 `_meta` 中声明相应的输入能力，而 server 需要补充输入才能完成 `c1`。旧版可以沿原响应流发问。下图展示 2026-07-28 版的 Multi Round-Trip Requests (多轮往返，MRTR) 怎样让同一个模型工具调用跨两次 MCP POST 继续。
 
 ~~~mermaid
 %%{init: {"theme": "neutral", "sequence": {"actorMargin": 28, "width": 124, "height": 38, "mirrorActors": false, "messageFontSize": 16, "noteFontSize": 15}}}%%
@@ -4747,17 +4747,17 @@ sequenceDiagram
     participant S as MCP server
     M-->>H: 提出工具调用 c1
     activate H
-    H->>S: tools/call，id=17
+    H->>S: tools/call，id=17<br/>read_build_log，build_id=42
     S-->>H: id=17，resultType=input_required<br/>inputRequests 和/或 requestState
     Note over H,S: 响应 17 已结束，c1 仍待完成<br/>有输入请求时按策略处理<br/>再把答复组成 inputResponses
-    Note over H,S: 续接前复核用户、目标和当前授权
-    H->>S: id=18，沿用方法和业务参数<br/>带上适用的续接字段
-    S-->>H: id=18，返回最终结果
-    H->>M: 下一次模型输入<br/>工具结果配回 c1
+    Note over H: 续接前复核用户、目标和当前授权
+    H->>S: tools/call，id=18，沿用原业务参数<br/>按需带 inputResponses 和 requestState
+    S-->>H: id=18，resultType=complete<br/>返回日志
+    H->>M: 下一次模型请求<br/>工具结果配回 c1
     deactivate H
 ~~~
 
-`inputRequests` 可要求 elicitation (向用户询问)、sampling (请 client 侧模型生成)或 roots (取得 client 提供的根目录列表)。没有 `inputRequests` 时可以直接走续接检查。若 server 给了 `requestState`，client 将它作为不透明的状态原样带回。这个字段影响授权或业务逻辑时，server 要校验完整性。续接字段只用于重试原请求。
+`inputRequests` 可要求 elicitation (向用户询问)、sampling (请 client 侧模型生成)或 roots (取得 client 提供的根目录列表)，每项都须对应 client 声明的能力。client 按 server 分配的键填写 `inputResponses`。只收到 `requestState` 时，通过续接检查即可重发。若 server 给了 `requestState`，client 将它作为不透明的状态原样带回。这个字段影响授权、资源访问或业务逻辑时，server 要保护并校验完整性。续接字段只用于重试原请求。
 
 若用户取消、答不了，或策略不允许续接，host 用相应的取消或失败结束 `c1`。server 也可能再次要求输入。host 等到有终态结果时，才把它配回 `c1`。
 
@@ -4846,14 +4846,14 @@ flowchart TD
 | 记录 | 本例 | 能证明什么 | 不能证明什么 |
 |---|---|---|---|
 | 应用会话 | 本地账号 `user-17` 已登录，租户 `team-4` | 谁在应用里发起了任务 | 不授予任何第三方 API 权限；登录 cookie 不会变成工单 API 的令牌 |
-| OAuth grant (授权) | `grantRef=g-31`，用户以 `repo-owner-2` 身份委托应用调用工单 API 建单 | 用户委托了哪个 API、哪些 scope (权限范围) | 每一次写入仍需检查目标和审批 |
+| OAuth grant (授权委托) | `grantRef=g-31`，用户以 `repo-owner-2` 身份委托应用调用工单 API 建单 | 用户委托了哪个 API、哪些 scope (授权范围) | 每一次写入仍需检查目标和审批 |
 | 运行与调用标识 | `runId=run-r42-6`；模型提出的调用 `c2`（模型 API 里叫 `call_id`，运行记录里存为 `tool_call_id`） | 这是哪次持久运行、模型提出的哪一个动作 | 不是凭据；`c2` 也不是外部去重键 |
 | 动作审批 | 对“`build-service` + 标题 + 正文 + `c1` 证据”这份精确草稿的批准 | 用户看过并批准了这一份预览 | 内容或目标一变就失效；不授予任何 scope |
 | 远端操作键 | `run-r42-6:create-issue:v1` | 接收端据此对这次副作用去重或查询 | 是否真能去重，由接收端的契约决定 |
 
 应用会话怎样建立、OpenID Connect (OIDC) 身份令牌与访问 API 的令牌有什么区别，见[请求怎样带上可信的身份，浏览器又替服务守住哪些边界？](../../engineering-foundations/services/sessions-and-browser-boundaries.md)。
 
-grant 记录保存本地用户和租户、已验证的第三方账号、目标 API、实际授予的 scope、到期与刷新状态以及凭据引用。真正的访问令牌另存于加密的凭据存储。运行或审批需要关联授权时，保存 `grantRef` 即可。应用查 `g-31` 就知道该用什么授权，也知道实际凭据该去哪里取。
+运行或审批通过 `grantRef` 关联委托。应用查 `g-31` 可找回委托的账号、资源与 scope，再通过凭据引用取用相应令牌。
 
 ### 第一关：`create_issue` 对本轮可见吗？
 
@@ -4896,23 +4896,13 @@ grant 记录保存本地用户和租户、已验证的第三方账号、目标 A
 
 #### grant 怎样取得并绑定到本地用户？
 
-如果还没有 `g-31`，应用先请用户在工单系统同意委托。浏览器把短效授权码带回应用，应用服务端兑换后再绑定账号。应用用 `state` 把回调接回原来的授权交易，用 Proof Key for Code Exchange (授权码交换证明密钥，PKCE)确认兑换方握有发起时保存的随机值。若同时接入多个授权服务器，还要核对回调来自哪个签发者。常用步骤见[授权码登录：每一步防什么](../../engineering-foundations/services/sessions-and-browser-boundaries.md#%E6%8E%88%E6%9D%83%E7%A0%81%E7%99%BB%E5%BD%95%EF%BC%9A%E6%AF%8F%E4%B8%80%E6%AD%A5%E9%98%B2%E4%BB%80%E4%B9%88)。
+若还没有 `g-31`，应用请用户在工单系统同意委托，校验回调后再用授权码和 Proof Key for Code Exchange (授权码交换证明密钥，PKCE) 向原授权服务器兑换令牌，见[授权码登录：每一步防什么](../../engineering-foundations/services/sessions-and-browser-boundaries.md#%E6%8E%88%E6%9D%83%E7%A0%81%E7%99%BB%E5%BD%95%EF%BC%9A%E6%AF%8F%E4%B8%80%E6%AD%A5%E9%98%B2%E4%BB%80%E4%B9%88)。
 
-图 1 从应用保存临时授权交易开始。通过回调和兑换的校验后，才得到可供 `c2` 引用的 grant。
-
-![PKCE 交易校验、一次 code 兑换、provider 账号确认与 grant 绑定](../../ai-engineering/actions/resources/delegated-oauth-grant.svg)
-
-1. **建交易。** 应用生成难以猜测的随机原值 `code_verifier`。S256 对原值做 SHA-256，再用无填充的 base64url 编码得到 `code_challenge`。应用保存原值、`state` 和预期的授权服务器，发送授权请求时用的是 challenge。
-2. **去授权。** 浏览器带着 challenge、`state` 和所需 scope 跳到授权端点。用户登录工单系统并同意委托。
-3. **验回调。** 授权服务器把一次性短效的授权码和 `state` 重定向回应用。服务端先把回调配回原交易并校验 `state`。若连接多个授权服务器，还要防 mix-up (授权服务器混淆)，可比对授权响应里的 issuer (签发者)标识，或为每个授权服务器用不同的回调地址。是否必须带 RFC 9207 的 `iss`，取决于所用机制和 provider 的能力。
-4. **兑换一次。** 校验通过后，应用向原交易记录的 token endpoint (令牌端点)提交授权码和对应的 verifier。授权服务器须核对该 verifier 对应授权时收到的 challenge。`state` 匹配失败、issuer 不符或用户取消时，应用停止在兑换前。
-5. **确认账号并绑定。** 兑换后，应用用 provider 支持的身份机制或已获授权的账户接口确认第三方账号是 `repo-owner-2`，然后才把它绑定到本地的 `user-17` 和 `team-4`，记下实际授予的资源和 scope，并加密保存凭据。回调本身不能当作已验证的账号。
-
-RFC 9700 要求 public client (公开客户端)使用 PKCE，也建议 confidential client (机密客户端)使用。如果 provider 发放 refresh token (刷新令牌)，应用把它用于向原授权服务器换取新的访问令牌。
+兑换后，应用通过工单系统支持的身份机制或已获授权的账号接口，核实这次委托的账号是 `repo-owner-2`，才将它绑定到本地的 `user-17` 和 `team-4`。`g-31` 记录获准的工单 API、实际授予的 scope、到期与刷新状态，以及加密存储中的凭据引用。账号绑定与建单 scope 都通过核验后，`c2` 还要等[这份草稿通过审批](#%E7%AC%AC%E5%9B%9B%E5%85%B3%EF%BC%9A%E7%94%A8%E6%88%B7%E6%89%B9%E5%87%86%E7%9A%84%E6%98%AF%E4%B8%8D%E6%98%AF%E8%BF%99%E4%B8%80%E4%BB%BD%E8%8D%89%E7%A8%BF%EF%BC%9F)。
 
 #### 凭据只出现在哪里？
 
-访问令牌从凭据存储取出后，只由发送代码放进工单 API 的 HTTPS 请求头 `Authorization: Bearer <T_issue>`。刷新令牌只交给原授权服务器的 token endpoint。日志、事件流和检查点用用户、租户、资源、scope、审批编号、摘要、操作键和结果状态关联动作。模型也只接触完成任务需要的字段，凭据留在执行路径内。
+访问令牌从凭据存储取出后，只由发送代码放进工单 API 的 HTTPS 请求头 `Authorization: Bearer <T_issue>`。refresh token (刷新令牌)只交给原授权服务器的 token endpoint (令牌端点)。日志、事件流和检查点用用户、租户、资源、scope、审批编号、摘要、操作键和结果状态关联动作。模型也只接触完成任务需要的字段，凭据留在执行路径内。
 
 ### 实例：scope 名字能说明什么？
 
@@ -4962,7 +4952,7 @@ RFC 9700 要求 public client (公开客户端)使用 PKCE，也建议 confident
 
 定好执行者后，发送前还要复核。批准到发送之间，访问令牌可能过期，用户权限、任务范围和草稿也可能变化。应用对即将发出的版本重新检查任务是否仍允许该动作，并核对第二到第四关及取消状态。
 
-**按需刷新。** 应用在发送前根据 provider 给的到期信息决定是否刷新。RFC 9700 要求 public client 的 refresh token 采用 sender constraint (发送方约束) 或 rotation (轮换)。采用轮换时，每次刷新都会签发新的 refresh token，旧的随之作废。因此本例按 grant 串行刷新，并可靠地更新秘密引用与版本号，以防并发刷新让新令牌被旧值覆盖。通用做法见[调用、刷新与三种撤销](../../engineering-foundations/services/sessions-and-browser-boundaries.md#%E8%B0%83%E7%94%A8%E3%80%81%E5%88%B7%E6%96%B0%E4%B8%8E%E4%B8%89%E7%A7%8D%E6%92%A4%E9%94%80)。
+**按需刷新。** 应用在发送前根据 provider 给的到期信息决定是否刷新。RFC 9700 要求 public client (公开客户端) 的 refresh token 采用 sender constraint (发送方约束) 或 rotation (轮换)。采用轮换时，每次刷新都会签发新的 refresh token，旧的随之作废。因此本例按 grant 串行刷新，并可靠地更新秘密引用与版本号，以防并发刷新让新令牌被旧值覆盖。通用做法见[调用、刷新与三种撤销](../../engineering-foundations/services/sessions-and-browser-boundaries.md#%E8%B0%83%E7%94%A8%E3%80%81%E5%88%B7%E6%96%B0%E4%B8%8E%E4%B8%89%E7%A7%8D%E6%92%A4%E9%94%80)。
 
 **刷新后复核。** 刷新成功只说明拿到了新令牌。应用仍要重新核对用户资格、grant、目标仓库、精确草稿的摘要、审批状态和是否取消，全部成立才进入发送。
 
@@ -4987,9 +4977,8 @@ RFC 9700 要求 public client (公开客户端)使用 PKCE，也建议 confident
 >
 > 授权原则于 2026-11-12 对照 RFC 与 provider 官方文档复核。令牌期限和撤销传播随 provider 而异；Google 的 OAuth 与 Calendar scope 只作 provider 特定的例子。
 >
-> - **授权码与 PKCE、多授权服务器的 mix-up 防护、令牌受众限制、refresh token 的发送方约束或轮换**（第三关“grant 怎样取得并绑定到本地用户”、“发送前为什么还要刷新凭据并复核”）。IETF，[RFC 9700: Best Current Practice for OAuth 2.0 Security](https://www.rfc-editor.org/rfc/rfc9700.html)，2025-01，§§2.1.1、4.4.2、4.10.2、4.14。受众限制是对当前服务的建议，不保证所有 provider 用相同的令牌格式实现。
-> - **PKCE 的授权码校验和 S256 编码、Bearer 令牌的请求位置**（“grant 怎样取得并绑定到本地用户？”“凭据只出现在哪里？”）。IETF，[RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.html)（2015-09）§§1、4 与附录 A，[RFC 6750](https://www.rfc-editor.org/rfc/rfc6750.html)（2012-10）§2.1。
-> - **授权响应中的 `iss` 参数及其校验**（第三关第 3 步）。IETF，[RFC 9207: OAuth 2.0 Authorization Server Issuer Identification](https://www.rfc-editor.org/rfc/rfc9207.html)，2022-03。
+> - **令牌受众限制及 refresh token 的发送方约束或轮换**（第三关“两条令牌链不能互换”“发送前为什么还要刷新凭据并复核”）。IETF，[RFC 9700: Best Current Practice for OAuth 2.0 Security](https://www.rfc-editor.org/rfc/rfc9700.html)，2025-01，§§4.10.2、4.14。
+> - **Bearer 令牌的请求位置**（“凭据只出现在哪里？”）。IETF，[RFC 6750](https://www.rfc-editor.org/rfc/rfc6750.html)，2012-10，§2.1。
 > - **面向特定资源请求令牌的 `resource` 参数**（第三关“两条令牌链不能互换”）。IETF，[RFC 8707: Resource Indicators for OAuth 2.0](https://www.rfc-editor.org/rfc/rfc8707.html)，2020-02，§§2–3；是否支持由授权服务器决定。
 > - **MCP 资源的令牌受众与 `resource` 参数**（第三关的 `T_mcp` 一侧）。Model Context Protocol，[Authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)，2026-07-28 版，“Resource Parameter Implementation”。
 > - **Google 的 refresh token 获取、`invalid_grant` 与撤销**（“发送前为什么还要刷新凭据并复核”）。Google for Developers，[Using OAuth 2.0 for Web Server Applications](https://developers.google.com/identity/protocols/oauth2/web-server)，“Offline access”“Refreshing an access token”“Token revocation”。Google 特定行为，不外推到其他授权服务器。
@@ -4998,7 +4987,7 @@ RFC 9700 要求 public client (公开客户端)使用 PKCE，也建议 confident
 > - **运行暂停、可序列化的审批状态与续跑**（第四关的 Agents SDK 实例）。OpenAI，[Guardrails and human review](https://developers.openai.com/api/docs/guides/agents/guardrails-approvals)，2026-11-12 核对；[Agents SDK for Python: Human-in-the-loop](https://openai.github.io/openai-agents-python/human_in_the_loop/)，`needs_approval`、`RunState` 与恢复流程。
 ## 23. 模型选到 shell 或文件工具后，由谁决定能否执行？
 
-一处小修复可以让模型给补丁，由开发者核对文件、应用修改并跑测试。若应用要接手这套流程，就要在运行命令前检查它能读写哪里，运行后把结果安排给下一轮，并在中断时查清发生了什么。coding agent harness (代码智能体运行框架) 管理这一段。它扩展了[写入授权的第五关](#%E7%AC%AC%E4%BA%94%E5%85%B3%EF%BC%9A%E7%94%B1%E8%B0%81%E5%9C%A8%E4%BB%80%E4%B9%88%E7%8E%AF%E5%A2%83%E9%87%8C%E6%89%A7%E8%A1%8C%EF%BC%9F)，把执行者和执行环境具体到本机进程。
+一处小修复可以让模型给补丁，由开发者核对文件、应用修改并跑测试。若应用要接手这套流程，就要在运行命令前检查它能读写哪里，运行后把结果安排给下一轮，并在中断时查清发生了什么。代码智能体的 agent harness (智能体运行框架) 管理这段流程。它扩展了[写入授权的第五关](#%E7%AC%AC%E4%BA%94%E5%85%B3%EF%BC%9A%E7%94%B1%E8%B0%81%E5%9C%A8%E4%BB%80%E4%B9%88%E7%8E%AF%E5%A2%83%E9%87%8C%E6%89%A7%E8%A1%8C%EF%BC%9F)，把执行者和执行环境具体到本机进程。
 
 ### 案例：修复一个空名称校验
 
@@ -5471,13 +5460,13 @@ orchestration (编排)安排步骤的顺序、何时可以执行、哪些可以�
 
 单次调用达到验收要求时，无需增加往返。若有步骤需要单独校验、输入有明确分支，或处理量超出一次输入，才按依赖拆开。下面沿用 Anthropic 的 *Building effective agents*，把并行中的分片和投票各作为一种固定做法。
 
-- **prompt chaining (提示链)** 把“起草、抽取字段、写最终文本”拆成顺序步骤，先用程序检查草稿字段，再写最终文本，代价是多次模型往返。
+- **prompt chaining (提示词链)** 把“起草、抽取字段、写最终文本”拆成顺序步骤，先用程序检查草稿字段，再写最终文本，代价是多次模型往返。见[提示词链适合怎样的阶段](#%E6%8F%90%E7%A4%BA%E8%AF%8D%E9%93%BE%EF%BC%9A%E5%8F%AA%E6%9C%89%E9%98%B6%E6%AE%B5%E8%83%BD%E7%8B%AC%E7%AB%8B%E6%A3%80%E6%9F%A5%E6%97%B6%E6%89%8D%E4%B8%B2%E8%81%94)。
 - **routing (路由)** 把退款、售前、技术支持的分类提到入口，后续只提供对应规则和工具。分类含糊时再澄清，类别能从表单可靠读出时直接用代码分派。
 - **sectioning (分片并行)** 整书放不进一次输入、各章可独立阅读时，可以分别总结再汇总。各段保留来源，汇总还要检查覆盖和冲突。各章结论相互依赖时，按依赖顺序读。
 - **voting (投票并行)** 单次判断不稳时，可以让多个评审各自看同一草稿，按预设票数决定是否送人工，代价是多次评审且可能遇到共同偏差。能用确定性测试判定的事项，执行一次测试就够。
 - **evaluator-optimizer (评估器—优化器)** 一次生成未通过验收时，按可操作的反馈修订，例如按测试失败信息改代码。沿用同一验收标准并限制返工次数。反馈无法指导修改时，先补独立测试或人工评审。
 
-这些构件可以组合：先分类再走提示链，链中某一段并行生成候选。用哪种取决于依赖，而不是模式越多越好。
+这些构件可以组合。比如先分类，再用 prompt chaining 组织后续步骤，其中一段可以并行生成候选。按步骤之间的依赖选择构件。
 
 ### 路径事先未知时才让模型拆分任务
 
@@ -5611,7 +5600,7 @@ A、B 可以各查一份证据，应用负责合成一份草稿并为它安排�
 5. **证据使阶段完成。** `mi-19` 对照 `c1`、`c-test`、`c-diff` 给出解释；应用核对三者与构建元数据都指向 `a17d92e`，P2 完成，计划进入 P3。
 
 > [!info] 实例：middleware 里的重试也要单独观测（核对于 2026-11-12）
-> 需要按任务预算决定是否再调模型时，可以用 LangChain 的 `wrap_model_call` 中间件按应用策略调用内部处理器零次、一次或多次。轨迹要记下这层调用次数，SDK 重试也要单独记录，参见[重试为什么只能由一处负责？](#%E9%87%8D%E8%AF%95%E4%B8%BA%E4%BB%80%E4%B9%88%E5%8F%AA%E8%83%BD%E7%94%B1%E4%B8%80%E5%A4%84%E8%B4%9F%E8%B4%A3%EF%BC%9F)。
+> 需要按任务预算决定是否再调模型时，可以用 LangChain 的 `wrap_model_call` 中间件按应用策略调用内部处理器零次、一次或多次。轨迹要记下这层调用次数，SDK 重试也要单独记录，参见[SDK 请求轮次与实际 HTTP 发送次数](#%E4%B9%9D%E8%BD%AE%20SDK%20%E8%AF%B7%E6%B1%82%E6%B5%81%E7%A8%8B%E4%BC%9A%E5%8F%91%E5%87%A0%E6%AC%A1%20HTTP%20%E8%AF%B7%E6%B1%82%EF%BC%9F)。
 
 ### 无进展要用可核对的状态变化定义
 
@@ -5652,7 +5641,7 @@ build 42 的两项查询有原文和提交引用，主运行可以独立复核�
 `run-r42-10` 进入 P3 时，应用保存了计划 v2 与三份证据。接下来将模型的 `c2` 保存为待审版本，批准后才进入 P4，按外部操作键登记发送意图。如果在 P3 断线，恢复者要查草稿和审批。如果 P4 已登记意图而没有回执，就要核对远端结果。主线四换成退款案例，从同样的草稿、批准、grant 引用和发送意图讲起，见[一次 AI 运行断线或崩溃后，凭什么恢复？](#26.%20%E4%B8%80%E6%AC%A1%20AI%20%E8%BF%90%E8%A1%8C%E6%96%AD%E7%BA%BF%E6%88%96%E5%B4%A9%E6%BA%83%E5%90%8E%EF%BC%8C%E5%87%AD%E4%BB%80%E4%B9%88%E6%81%A2%E5%A4%8D%EF%BC%9F)。
 
 > [!info]- 来源
-> - **提示链、路由、并行（分片与投票）、orchestrator-workers、评估器—优化器（“固定流程的五种构件”“路径事先未知时才让模型拆分任务”）：** Anthropic，[Building effective agents](https://www.anthropic.com/research/building-effective-agents)，2024-12-19，“Building blocks, workflows, and agents”“Combining and customizing these patterns”；页面注明旧工具生态描述已变化，本章只保留模式结构与适用条件。
+> - **prompt chaining、路由、并行（分片与投票）、orchestrator-workers、评估器—优化器**（“固定流程的五种构件”“路径事先未知时才让模型拆分任务”）。Anthropic，[Building effective agents](https://www.anthropic.com/research/building-effective-agents)，2024-12-19，“Building blocks, workflows, and agents”“Combining and customizing these patterns”。页面注明旧工具生态描述已变化，本章沿用模式结构与适用条件。
 > - **管理者保留最终答复与专家接管（“专家是被调用的工具，还是接管对话”）：** OpenAI，[Orchestration and handoffs](https://developers.openai.com/api/docs/guides/agents/orchestration)，核对于 2026-11-12，Agents SDK 文档“Choose the orchestration pattern”；区分 handoffs 与 agents as tools，建议专家职责窄；代码接口属于该 SDK。
 > - **独立子任务与结果契约（“交给工作者的任务要写清范围和回传”“什么时候拆出子智能体”）：** OpenAI，[Multi-agent](https://developers.openai.com/api/docs/guides/agents-api/multi-agent)，核对于 2026-11-12，Agents API beta 文档“When to use subagents”；建议并行处理独立工作、写清问题与预期结果、短任务和依赖步骤留在主智能体；`agent.multi_agent.enabled` 是此 API 的配置。
 > - **开放式研究中的并行调查（“什么时候拆出子智能体”）：** Anthropic，[How we built our multi-agent research system](https://www.anthropic.com/research/multi-agent-research-system)，2025-06-13，“Benefits of a multi-agent system”“Production reliability and engineering challenges”；Anthropic Research 功能的工程经验，来源也强调协调、评估与可靠性挑战。
@@ -5677,7 +5666,7 @@ build 42 的两项查询有原文和提交引用，主运行可以独立复核�
 
 应用把这次任务记为 `run-o73-1`。模型先用工具请求 `call-r1` 请应用读取订单和可退金额，再根据返回的资料，用 `call-r2` 提议退 `20.00 USD`。应用核验客户、订单和退款政策后，生成不可变的方案 `Q-204`。方案摘要 `plan_digest` 由方案内容计算，用来核对客户确认的是否就是这一份。客户确认后，应用保存退款操作 `R-204`，记录要发送的确切参数和支付方用来识别同一次写入的 idempotency key (幂等键) `K-R204`。
 
-发请求还需要支付账户 `acct-M9` 的写权限。商户 `M-9` 经 OAuth 把权限委托给退款助手，应用用 `g-58` 引用这份 grant (授权委托)。主线三的建单案例里，同一个人给出了内容确认和写入授权，这里分别由客户和商户负责。[应用怎样核验内容确认与写入授权？](#22.%20%E6%A8%A1%E5%9E%8B%E6%8F%90%E5%87%BA%20create_issue%20%E5%90%8E%EF%BC%8C%E5%BA%94%E7%94%A8%E8%A6%81%E8%BF%87%E5%93%AA%E5%87%A0%E9%81%93%E5%85%B3%E6%89%8D%E8%83%BD%E6%94%BE%E8%A1%8C%EF%BC%9F)
+发请求还需要支付账户 `acct-M9` 的写权限。商户 `M-9` 把权限委托给退款助手，应用用 `g-58` 引用这份 OAuth grant (授权委托)。建单案例里，同一个人批准草稿并委托写权限。退款由客户确认方案，商户委托写权限。[应用怎样核验内容确认与写入授权？](#22.%20%E6%A8%A1%E5%9E%8B%E6%8F%90%E5%87%BA%20create_issue%20%E5%90%8E%EF%BC%8C%E5%BA%94%E7%94%A8%E8%A6%81%E8%BF%87%E5%93%AA%E5%87%A0%E9%81%93%E5%85%B3%E6%89%8D%E8%83%BD%E6%94%BE%E8%A1%8C%EF%BC%9F)
 
 worker (工作进程)在发请求之前，先给 `R-204` 留下一条发送意图，记下谁获准发出哪一份请求。请求发出后等回执超时，几乎同时，客户的浏览器也断了。原方案、确认记录和授权引用说明了准备做什么。发送意图说明请求从什么时候起**可能**已经发出，要确认结果还需查支付方。
 
@@ -5703,7 +5692,7 @@ worker (工作进程)在发请求之前，先给 `R-204` 留下一条发送意�
 | 检查点 | `call-r1` 的观察、`call-r2` 提议的 `Q-204`、确认记录。方案摘要覆盖运行、提议、订单、原支付、金额、币种及证据引用。确认记录有编号，并绑定确认人、决定、时间、所针对的摘要和 `grantRef=g-58` | 继续用已经核验的资料，并找回客户确认的确切版本 |
 | 操作账本 | `R-204` 关联运行与工具调用，保存账户、完整请求参数、`plan_digest`、`K-R204`、各次发送意图，以及核实过的支付方退款标识和状态 | 看到首次意图及其后的发送记录，据此查原操作。只有经核实的回执或对账结果才能确定已知的远端状态 |
 
-授权记录另外保存 `g-58` 的目标资源、实际授予的 scope (授权范围)和秘密引用版本。恢复时按当前授权核验能不能继续写，或能不能只读查询原账户。确认所绑定的 grant 失效时，重获写权限也要[重新核验客户确认](#%E9%87%8D%E6%96%B0%E6%8E%88%E6%9D%83%E5%BE%97%E5%88%B0%E7%9A%84%E6%98%AF%E4%B8%80%E4%BB%BD%E6%96%B0%20grant)。
+授权记录另外保存 `g-58` 的目标资源、实际授予的 scope (授权范围) 和秘密引用版本。恢复时按当前授权核验能不能继续写，或能不能只读查询原账户。确认所绑定的 grant 失效时，重获写权限也要[重新核验客户确认](#%E9%87%8D%E6%96%B0%E6%8E%88%E6%9D%83%E5%BE%97%E5%88%B0%E7%9A%84%E6%98%AF%E4%B8%80%E4%BB%BD%E6%96%B0%20grant)。
 
 这几份记录供应用判断实际进度。HTTP 响应、事件流或 WebSocket 运送受理回执和进度。模型上下文为这轮生成提供材料。队列消息提示 worker 去数据库查看有没有工作可领，消息重投时运行可能早已推进。[发布确认、消费者确认和业务完成各证明什么？](../../engineering-foundations/services/queue-delivery-and-acknowledgement.md)
 
@@ -5759,11 +5748,11 @@ Temporal 把调度、计时器和活动结果存入 event history (事件历史)
 | 支付方退款 ID | `re_demo_204` | 支付方分配。应用核实对象和操作关联后，把它绑定到 `R-204` |
 | 事件序号 | `seq=10`、`11`… | 应用给交付事件编号，浏览器可从最后已应用的事件位置续读 |
 
-接入 harness (智能体执行框架)时，产品的会话或轮次 ID 可以作为运行记录的关联字段。比如 Qwen 在事件调度中也有一个 `runId`，用来定位单次内存循环。应用可以把这一轮关联到本例的 `run-o73-1`，换 worker 后仍沿用应用的运行标识。[Qwen 的一轮运行和事件怎样关联？](#%E4%B8%80%E8%BD%AE%E8%BF%90%E8%A1%8C%E6%80%8E%E6%A0%B7%E5%93%8D%E5%BA%94%E6%A8%A1%E5%9E%8B%E3%80%81%E5%B7%A5%E5%85%B7%E5%92%8C%E7%94%A8%E6%88%B7%E7%9A%84%E4%BA%8B%E4%BB%B6%EF%BC%9F)
+接入 agent harness (智能体运行框架) 时，产品的会话或轮次 ID 可以作为运行记录的关联字段。比如 Qwen 在事件调度中也有一个 `runId`，用来定位单次内存循环。应用可以把这一轮关联到本例的 `run-o73-1`，换 worker 后仍沿用应用的运行标识。[Qwen 的一轮运行和事件怎样关联？](#%E4%B8%80%E8%BD%AE%E8%BF%90%E8%A1%8C%E6%80%8E%E6%A0%B7%E5%93%8D%E5%BA%94%E6%A8%A1%E5%9E%8B%E3%80%81%E5%B7%A5%E5%85%B7%E5%92%8C%E7%94%A8%E6%88%B7%E7%9A%84%E4%BA%8B%E4%BB%B6%EF%BC%9F)
 
 ### 恢复靠应用持有的记录，接着要让每一步有界并只被一个执行者推进
 
-第 2 步里，attempt 1 拿着 lease 等模型给出退款提议。如果单次调用把时间耗在排队、联网或多层重试，运行就难以按计划推进。下一章先给[一次模型 API 调用设定边界](#27.%20%E6%80%8E%E6%A0%B7%E8%AE%A9%E4%B8%80%E6%AC%A1%E6%A8%A1%E5%9E%8B%20API%20%E8%B0%83%E7%94%A8%E5%9C%A8%E9%99%90%E9%A2%9D%E3%80%81%E5%A4%B1%E8%B4%A5%E5%92%8C%E6%88%AA%E6%AD%A2%E6%97%B6%E9%97%B4%E5%86%85%E6%9C%89%E7%95%8C%EF%BC%9F)，然后回到[第 1 步的受理、唤醒和领取](#28.%20%E8%AF%B7%E6%B1%82%E5%8F%97%E7%90%86%E5%90%8E%EF%BC%8C%E6%80%8E%E6%A0%B7%E4%BF%9D%E8%AF%81%E4%BB%BB%E5%8A%A1%E6%9C%80%E7%BB%88%E8%A2%AB%E6%89%A7%E8%A1%8C%E4%B8%94%E4%B8%8D%E8%A2%AB%E4%B8%A4%E4%B8%AA%20worker%20%E5%90%8C%E6%97%B6%E6%8E%A8%E8%BF%9B%EF%BC%9F)。
+第 2 步里，attempt 1 拿着 lease 等模型给出退款提议。如果单次调用把时间耗在排队、联网或多层重试，运行就难以按计划推进。下一章先给[一次模型 API 调用设定边界](#27.%20%E6%80%8E%E6%A0%B7%E8%AE%A9%E4%B8%80%E6%AC%A1%E6%A8%A1%E5%9E%8B%20API%20%E8%B0%83%E7%94%A8%E5%9C%A8%E9%99%90%E9%A2%9D%E3%80%81%E5%A4%B1%E8%B4%A5%E5%92%8C%E6%88%AA%E6%AD%A2%E6%97%B6%E9%97%B4%E5%86%85%E6%9C%89%E7%95%8C%EF%BC%9F)，然后回到[第 1 步的受理、唤醒和领取](#28.%20AI%20%E8%BF%90%E8%A1%8C%E6%80%8E%E6%A0%B7%E6%8C%81%E4%B9%85%E5%8F%97%E7%90%86%E3%80%81%E8%A1%A5%E6%8A%95%E5%94%A4%E9%86%92%EF%BC%8C%E5%B9%B6%E5%9C%A8%E6%8E%A5%E6%89%8B%E6%97%B6%E5%AE%88%E4%BD%8F%E7%8A%B6%E6%80%81%E6%8E%A8%E8%BF%9B%E6%9D%83%EF%BC%9F)。
 
 > [!info]- 来源
 >
@@ -5821,7 +5810,7 @@ SDK 入口检查通过以后，仍可能在等连接时跨过额度窗口。内�
 
 ### 怎样让所有等待共用一个截止时间？
 
-报表总预算为 150 ms，假设在应用队列里先耗掉 70 ms，出队时还剩 80 ms。若此时给调用重新计 150 ms，光排队加调用就可能耗掉 `70 + 150 = 220 ms`。本例让额度、槽、连接池、网络、退避和交付都用原 `D` 计算剩余时间。[timeout 和 deadline 各限定什么？](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#timeout%20%E5%92%8C%20deadline%20%E5%90%84%E9%99%90%E5%AE%9A%E4%BB%80%E4%B9%88%EF%BC%9F)
+报表请求从入队起沿用同一个[截止时刻](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#timeout%20%E5%92%8C%20deadline%20%E5%90%84%E9%99%90%E5%AE%9A%E4%BB%80%E4%B9%88%EF%BC%9F) `D`。总预算 150 ms 中，应用队列已用掉 70 ms，留给额度、槽、SDK 调用、退避和交付的时间合计还剩 80 ms。
 
 SDK 自己的阶段超时是另一份契约。传输层通常分别限制建连（connect）、等待响应或请求体的下一个数据块（read/write）和从池中取连接（pool）。它们限制的是单个阶段，不是整项业务的等待；应用队列和退避更是在它们之外。所以 SDK 默认超时再大，也替代不了应用的 `D`。
 
@@ -5841,15 +5830,15 @@ SDK 自己的阶段超时是另一份契约。传输层通常分别限制建连�
 | 稳定错误：格式、认证、权限 | 先修正输入、凭据或权限；原样重发不会改变原因 |
 | 连接错误、超时、其他 5xx | 请求可能没出网，也可能已到服务端而响应丢失；按端点的副作用、可查询状态和幂等契约决定能否重放 |
 
-可考虑重试时，先检查是否取消、`D` 是否已到、尝试和实际发送的预算是否还有余量、端点契约是否允许重放。都通过后，用有效的 `Retry-After` 确定最早能何时再试。该字段缺失或无效时，用有上限的指数退避加全抖动。剩余时间够等完并启动下一次尝试时才开始等，等待时释放槽。等完再复核取消与 `D`，并重新检查额度和槽。[重试要等多久、最多试几次？](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#%E9%87%8D%E8%AF%95%E8%A6%81%E7%AD%89%E5%A4%9A%E4%B9%85%E3%80%81%E6%9C%80%E5%A4%9A%E8%AF%95%E5%87%A0%E6%AC%A1%EF%BC%9F)
+按[重试的通用预算规则](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#%E9%87%8D%E8%AF%95%E8%A6%81%E7%AD%89%E5%A4%9A%E4%B9%85%E3%80%81%E6%9C%80%E5%A4%9A%E8%AF%95%E5%87%A0%E6%AC%A1%EF%BC%9F)，重放安全、还有尝试次数且 `D` 内来得及等待和再试，才安排下一次尝试。报表调用还要核对取消状态和实际发送预算。等待时释放并发槽，等完再核对取消和截止时间，并重新申请 RPM/TPM 额度与并发槽。
 
-### 重试为什么只能由一处负责？
+### 九轮 SDK 请求流程会发几次 HTTP 请求？
 
-上一章的 attempt 指 worker 对整个运行的一次领取。这里的 application attempt (应用尝试)只指应用调用 SDK 一次。一回 SDK 调用内部可能走几轮请求流程，每轮实际发出几条 HTTP 请求，又取决于传输层的行为。
+上一章的 attempt 指 worker 对整个运行的一次领取。这里每次 application attempt (应用尝试) 是一次 SDK 调用。SDK 内部可能走几轮请求流程，每轮实际发出几条 HTTP 请求，取决于传输层的行为。
 
-层层重试会相乘。若应用最多调用 SDK 3 次，SDK 每次又最多走 3 轮请求流程（首次加两次内部重试），就最多是 `3 × 3 = 9` 轮请求流程。这还不是网络发送的严格上限：一轮流程可能因重定向发出多条 HTTP 请求；反过来，DNS 或取连接在发送前就失败时，一条请求都没有。只有额外假设每轮至多发送一次、且没有重定向或其他传输层重发，才能把 9 当成发送上限。
+把[层叠重试的次数规则](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#%E4%B8%BA%E4%BB%80%E4%B9%88%E5%8F%AA%E8%83%BD%E8%AE%A9%E4%B8%80%E5%B1%82%E9%87%8D%E8%AF%95%EF%BC%9F)用到 SDK 上，应用最多调用 3 次、SDK 每次最多走 3 轮（首次加两次内部重试）时，总共最多 `3 × 3 = 9` 轮请求流程。一轮如果在 DNS 或取连接时失败，可能发出零条。跟随重定向时，一轮可能发出多条。只有每轮至多发送一条时，9 才是发送上限。
 
-重试层叠会同时放大等待时间、重复成本和额度消耗（多层调用链上的乘法放大见[为什么只能让一层重试？](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#%E4%B8%BA%E4%BB%80%E4%B9%88%E5%8F%AA%E8%83%BD%E8%AE%A9%E4%B8%80%E5%B1%82%E9%87%8D%E8%AF%95%EF%BC%9F)），所以最好只保留一个重试所有者：要么关闭 SDK 自动重试由应用统一负责，要么只用 SDK 的重试并让应用不再叠加。若要按错误码精细决定（例如账户额度类 429 应停止），通常由应用负责更合适，因为 SDK 未必区分这些错误码。要对每条实际发送做 RPM/TPM 准入，计数和闸门就必须覆盖内部重试和重定向的发送位置；只预留一个保守的总次数，保证不了正确的时间窗额度。
+需要按 `error.code` 区分临时限流与账户额度类 429 时，可关掉 SDK 自动重试，由应用统一判断。若由 SDK 重试，应用对这一步只调用一次 SDK。对实际 HTTP 请求做 RPM/TPM 准入时，计数和闸门要覆盖重试与重定向的每次发送，并使用发送时的额度窗口。
 
 SDK 能重新传一份请求体，只说明可以再发送。若端点会创建作业、触发外部工具或写入数据，还要核实重复发送会产生几次业务效果、有没有办法查结果。[退款请求超时后，怎样查清结果而不重复退款？](#29.%20%E9%80%80%E6%AC%BE%E8%AF%B7%E6%B1%82%E8%B6%85%E6%97%B6%E5%90%8E%EF%BC%8C%E6%80%8E%E6%A0%B7%E6%9F%A5%E6%B8%85%E7%BB%93%E6%9E%9C%E8%80%8C%E4%B8%8D%E9%87%8D%E5%A4%8D%E9%80%80%E6%AC%BE%EF%BC%9F)
 
@@ -6189,23 +6178,22 @@ Batch 有独立于同步端点的速率池和待处理词元限制，当前完�
 
 ### 模型调用有界之后，运行本身还要被可靠领取
 
-回到退款助手，模型调用只把这一步的结果交给当前 attempt。若调用超时，仍由持有 lease 的 worker 按运行规则决定写下错误、重试安排还是其他进度。下一章回到客户提交的时刻，说明[这个 worker 怎样领取运行，换人时怎样接手](#28.%20%E8%AF%B7%E6%B1%82%E5%8F%97%E7%90%86%E5%90%8E%EF%BC%8C%E6%80%8E%E6%A0%B7%E4%BF%9D%E8%AF%81%E4%BB%BB%E5%8A%A1%E6%9C%80%E7%BB%88%E8%A2%AB%E6%89%A7%E8%A1%8C%E4%B8%94%E4%B8%8D%E8%A2%AB%E4%B8%A4%E4%B8%AA%20worker%20%E5%90%8C%E6%97%B6%E6%8E%A8%E8%BF%9B%EF%BC%9F)。手册向量怎样进入索引、调用花费怎样算进成功任务，另见[检索一章](#15.%20%E6%80%8E%E6%A0%B7%E4%BB%8E%E6%8E%88%E6%9D%83%E6%96%87%E6%A1%A3%E9%87%8C%E6%89%BE%E5%88%B0%E5%9B%9E%E7%AD%94%E4%BE%9D%E6%8D%AE%EF%BC%9F)和[单位成本一章](#41.%20%E6%9C%88%E6%8A%A5%E5%8A%A9%E6%89%8B%E8%AF%A5%E9%80%89%E5%93%AA%E4%B8%AA%E6%A8%A1%E5%9E%8B%EF%BC%8C%E6%AF%8F%E4%BB%BD%E6%88%90%E5%8A%9F%E6%8A%A5%E5%91%8A%E8%A6%81%E8%8A%B1%E5%A4%9A%E5%B0%91%E9%92%B1%EF%BC%9F)。
+回到退款助手，模型调用只把这一步的结果交给当前 attempt。若调用超时，仍由持有 lease 的 worker 按运行规则决定写下错误、重试安排还是其他进度。下一章回到客户提交的时刻，看[运行怎样持久受理、唤醒并交给 worker 领取](#28.%20AI%20%E8%BF%90%E8%A1%8C%E6%80%8E%E6%A0%B7%E6%8C%81%E4%B9%85%E5%8F%97%E7%90%86%E3%80%81%E8%A1%A5%E6%8A%95%E5%94%A4%E9%86%92%EF%BC%8C%E5%B9%B6%E5%9C%A8%E6%8E%A5%E6%89%8B%E6%97%B6%E5%AE%88%E4%BD%8F%E7%8A%B6%E6%80%81%E6%8E%A8%E8%BF%9B%E6%9D%83%EF%BC%9F)。手册向量怎样进入索引、调用花费怎样算进成功任务，另见[检索一章](#15.%20%E6%80%8E%E6%A0%B7%E4%BB%8E%E6%8E%88%E6%9D%83%E6%96%87%E6%A1%A3%E9%87%8C%E6%89%BE%E5%88%B0%E5%9B%9E%E7%AD%94%E4%BE%9D%E6%8D%AE%EF%BC%9F)和[单位成本一章](#41.%20%E6%9C%88%E6%8A%A5%E5%8A%A9%E6%89%8B%E8%AF%A5%E9%80%89%E5%93%AA%E4%B8%AA%E6%A8%A1%E5%9E%8B%EF%BC%8C%E6%AF%8F%E4%BB%BD%E6%88%90%E5%8A%9F%E6%8A%A5%E5%91%8A%E8%A6%81%E8%8A%B1%E5%A4%9A%E5%B0%91%E9%92%B1%EF%BC%9F)。
 
 > [!info]- 来源
 > - **同步向量与报表端点**（“两类工作怎样争用同一条调用链”）。OpenAI，[Create embeddings](https://developers.openai.com/api/reference/resources/embeddings/methods/create) 与 [Create a model response](https://developers.openai.com/api/reference/resources/responses/methods/create)，在线 API 参考，核对于 2026-11-12；核实 `POST /embeddings` 与 `POST /responses` 的创建接口和请求参数。没有按应用自定义 `chunk_id` 读取同步结果的接口。
 > - **RPM/TPM、限额作用域、`Retry-After`、退避与预留估算**（“把速率额度换算成可复算的上限”“哪些错误值得重试”）。OpenAI，[Rate limits](https://developers.openai.com/api/docs/guides/rate-limits)，核对于 2026-11-12，“How do these rate limits work?”“Rate limits in headers”“Retrying with exponential backoff”“Reduce the `max_tokens` to match the size of your completions”。限额可按模型、项目和组织生效，失败请求可能计入每分钟额度，适用 `max_tokens` 的估算取输入估值和输出上限中的较大者；本文没有据此推断 `max_output_tokens` 在所有 Responses 调用中的计量。
 > - **429 与 503 的字段及账户额度错误**（“实例：错误码怎样对应到分类”）。OpenAI，[Error codes](https://developers.openai.com/api/docs/guides/error-codes) 与上述 Rate limits，核对于 2026-11-12。
-> - **SDK `v3.49.0` 的超时、重试、请求体与默认 HTTP 客户端**（“实例：SDK 的阶段超时与内部重试”“重试为什么只能由一处负责”）。OpenAI Python SDK [release `v3.49.0`](https://github.com/openai/openai-python/releases/tag/v3.49.0)（2026-11-10）、[`v3.49.0` README](https://github.com/openai/openai-python/blob/v3.49.0/README.md)、[`_constants.py`](https://github.com/openai/openai-python/blob/v3.49.0/src/openai/_constants.py)、[`_base_client.py`](https://github.com/openai/openai-python/blob/v3.49.0/src/openai/_base_client.py)、[HTTPX2 migration notes](https://github.com/openai/openai-python/blob/v3.49.0/httpx2.md)。源码常量为默认 `Timeout(600, connect=5.0)`、`max_retries=2`、`MAX_RETRY_AFTER_DELAY=120`；默认 HTTPX2 客户端跟随重定向；重试判断检查状态、`x-should-retry`、可重发请求体和 `Retry-After`。
+> - **SDK `v3.49.0` 的超时、重试、请求体与默认 HTTP 客户端**（“SDK 的阶段超时与内部重试”“九轮 SDK 请求流程会发几次 HTTP 请求？”）。OpenAI Python SDK [release `v3.49.0`](https://github.com/openai/openai-python/releases/tag/v3.49.0)（2026-11-10）、[`v3.49.0` README](https://github.com/openai/openai-python/blob/v3.49.0/README.md)、[`_constants.py`](https://github.com/openai/openai-python/blob/v3.49.0/src/openai/_constants.py)、[`_base_client.py`](https://github.com/openai/openai-python/blob/v3.49.0/src/openai/_base_client.py)、[HTTPX2 migration notes](https://github.com/openai/openai-python/blob/v3.49.0/httpx2.md)。源码常量为默认 `Timeout(600, connect=5.0)`、`max_retries=2`、`MAX_RETRY_AFTER_DELAY=120`；默认 HTTPX2 客户端跟随重定向；重试判断检查状态、`x-should-retry`、可重发请求体和 `Retry-After`。
 > - **HTTPX2 的阶段超时与连接池**（“怎样让所有等待共用一个截止时间”“一次尝试要过哪几道边界”）。Pydantic，[Timeouts](https://pydantic.dev/docs/httpx2/advanced/timeouts/)、[connection pool limits](https://pydantic.dev/docs/httpx2/httpcore2/connection-pools/)、[async client](https://pydantic.dev/docs/httpx2/guides/async/)，核对于 2026-11-12；pool、connect、read、write 分别配置，read/write 是等待下一个数据块的时限。
 > - **`asyncio` 的单调时钟、绝对超时与协作式取消**（调用边界、截止时间、假客户端）。Python 3.11 [事件循环的 `loop.time()`](https://docs.python.org/3.11/library/asyncio-eventloop.html#asyncio.loop.time) 和 [`asyncio.timeout_at`](https://docs.python.org/3.11/library/asyncio-task.html#asyncio.timeout_at)。`wait_for` 会等待子任务实际取消，总等待可能超过时限。取消竞态参考 CPython [#86296](https://github.com/python/cpython/issues/86296) 与 [Python 3.11.18 `asyncio/tasks.py`](https://github.com/python/cpython/blob/v3.11.18/Lib/asyncio/tasks.py#L438)。示例在 CPython 3.11.13 实跑。
 > - **Batch 作业、结果映射与取消**（“实例：离线向量任务何时改用 Batch”）。OpenAI，[Batch API](https://developers.openai.com/api/docs/guides/batch)、[Cancel batch](https://developers.openai.com/api/reference/resources/batches/methods/cancel)，核对于 2026-11-12；JSONL 每行一个请求，`custom_id` 标识请求行，输出行的 `response.body.data[].index` 是请求内的输入位置；Batch 有独立限额、24 小时完成窗口，取消后可处于 `cancelling` 最多 10 分钟。
 > - **Batch 创建响应丢失后的对账线索**（同上）。OpenAI，[Create Batch](https://developers.openai.com/api/reference/resources/batches/methods/create) 与 [List Batches](https://developers.openai.com/api/reference/resources/batches/methods/list)，核对于 2026-11-12；创建接受 `input_file_id` 与 `metadata`，列表返回这些字段。用它们匹配应用任务是本文的对账设计，不是 API 的去重承诺。
 > - **Responses 的读取、后台取消与续流**（“实例：Responses 的读取、取消与续流”）。OpenAI，[Background mode](https://developers.openai.com/api/docs/guides/background)、[Retrieve response](https://developers.openai.com/api/reference/resources/responses/methods/retrieve)、[Cancel response](https://developers.openai.com/api/reference/resources/responses/methods/cancel)、[Conversation state](https://developers.openai.com/api/docs/guides/conversation-state)，核对于 2026-11-12；读取已保留的 Response 不限后台模式，后台取消端点只适用于 `background=true`，`background=true, stream=true` 可按事件序号续流，keepalive 不推进游标，保留取决于项目存储设置。
-> - **`Retry-After` 字段**（“哪些错误值得重试”）。IETF，[RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3)，2022；定义服务端给出的最早等待时间。
-> - **阶段超时遗漏端到端开销、重试放大与退避**（“怎样让所有等待共用一个截止时间”“重试为什么只能由一处负责”）。AWS，[Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/)，“Timeouts”“Retries and backoff”“Jitter”。150ms 是本章的教学时限。
-## 28. 请求受理后，怎样保证任务最终被执行且不被两个 worker 同时推进？
+> - **`Retry-After` 字段**（“用例：一条报表问题遇到两秒 Retry-After”）。IETF，[RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3)，2022，定义服务端给出的最短等待时间。150 ms 是本章的教学时限。
+## 28. AI 运行怎样持久受理、补投唤醒，并在接手时守住状态推进权？
 
-客户提交订单 `O-73` 的退款请求后，服务可能在回执送达前重启，或者在拟方案时换 worker (工作进程)。回执丢了，要找回同一次提交。执行者失联了，要接上已经完成的步骤，并且只让一个 worker 有权写入下一步。本章沿用[退款案例](#26.%20%E4%B8%80%E6%AC%A1%20AI%20%E8%BF%90%E8%A1%8C%E6%96%AD%E7%BA%BF%E6%88%96%E5%B4%A9%E6%BA%83%E5%90%8E%EF%BC%8C%E5%87%AD%E4%BB%80%E4%B9%88%E6%81%A2%E5%A4%8D%EF%BC%9F)，从受理走到 `run-o73-1` 等客户确认 `Q-204`。上一章给了单次模型调用的时限，这里把调用所在的整个运行交给能够接手的 worker。
+客户提交订单 `O-73` 的退款请求后，服务可能在回执送达前重启，也可能在拟方案时换 worker (工作进程)。回执丢了，客户要能找回同一次提交。执行者失联了，接手者要能接上已完成的步骤，数据库只接受当前持有推进权的 worker 提交新状态。本章沿用[退款案例](#26.%20%E4%B8%80%E6%AC%A1%20AI%20%E8%BF%90%E8%A1%8C%E6%96%AD%E7%BA%BF%E6%88%96%E5%B4%A9%E6%BA%83%E5%90%8E%EF%BC%8C%E5%87%AD%E4%BB%80%E4%B9%88%E6%81%A2%E5%A4%8D%EF%BC%9F)，从受理走到 `run-o73-1` 等客户确认 `Q-204`。上一章给了单次模型调用的时限，这里让整个运行可由其他 worker 接手。
 
 ### 客户的提交怎样变成唯一的 `runId`？
 
@@ -6219,48 +6207,44 @@ Batch 有独立于同步端点的速率池和待处理词元限制，当前完�
 
 `request_digest` 只识别原始请求。之后客户确认的退款方案另有 `plan_digest`，两者不能互相代替：同一个请求可能先后生成不同版本的方案。
 
-这是应用为 `POST /runs` 定义的契约，适用于去重记录仍保留时的重试。两份相同提交并发到达，数据库用调用者与键的唯一约束裁决：先提交的一方建成 `run-o73-1`，另一方读回该记录并按上表核对。[唯一约束如何裁决并发写入](../../engineering-foundations/data/conditional-writes-and-idempotent-records.md) · [方法幂等和幂等键有什么不同？](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#%E6%96%B9%E6%B3%95%E5%B9%82%E7%AD%89%E5%92%8C%E5%B9%82%E7%AD%89%E9%94%AE%E6%9C%89%E4%BB%80%E4%B9%88%E4%B8%8D%E5%90%8C%EF%BC%9F)
+这是 `POST /runs` 在去重记录保留期内的契约。两份相同提交并发到达时，调用者与键的唯一约束让其中一份创建 `run-o73-1`，另一份读回该记录并按上表核对范围和摘要。[同一操作怎样被认出来？](../../engineering-foundations/data/conditional-writes-and-idempotent-records.md#%E5%90%8C%E4%B8%80%E6%93%8D%E4%BD%9C%E6%80%8E%E6%A0%B7%E8%A2%AB%E8%AE%A4%E5%87%BA%E6%9D%A5%EF%BC%9F) · [方法幂等和幂等键有什么不同？](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#%E6%96%B9%E6%B3%95%E5%B9%82%E7%AD%89%E5%92%8C%E5%B9%82%E7%AD%89%E9%94%AE%E6%9C%89%E4%BB%80%E4%B9%88%E4%B8%8D%E5%90%8C%EF%BC%9F)
 
 ### 返回 `202 Accepted` 之前要存下什么？
 
-只把任务放进内存就返回 `202`，进程退出后，客户手里的运行号就查不到任务。本例在一笔数据库事务里保存 `accepted` 的运行记录、指向它的去重记录，以及一条待发布的唤醒事件。保存待发消息的数据库表叫 outbox (事务发件箱)。这三项一起提交后，服务才回执。
+应用按[持久受理的提交规则](../../engineering-foundations/services/durable-job-acceptance-and-outbox.md#202%20%E4%B9%8B%E5%89%8D%E5%BF%85%E9%A1%BB%E6%8F%90%E4%BA%A4%E4%BB%80%E4%B9%88%EF%BC%9F)，在一笔事务里保存状态为 `accepted` 的 `run-o73-1`、指向它的去重记录和一条待发布的唤醒意图。待发消息存入 transactional outbox (事务发件箱，下文 outbox)。这三项一起提交后，服务才回执。
 
 ```text
 202 Accepted
 {"runId": "run-o73-1", "status": "accepted"}
 ```
 
-按 RFC 9110，`202` 表示请求已被接受处理，最终结果留待之后查询。本例返回的 `runId` 就是查询入口。若回执在路上丢了，客户端还可以凭原提交键[找回运行](#%E8%BF%9E%E5%8F%97%E7%90%86%E5%9B%9E%E6%89%A7%E9%83%BD%E4%B8%A2%E4%BA%86%EF%BC%8C%E6%80%8E%E6%A0%B7%E6%89%BE%E5%9B%9E%E8%BF%90%E8%A1%8C%EF%BC%9F)。[201 和 202 各承诺什么？](../../engineering-foundations/services/durable-job-acceptance-and-outbox.md#201%20%E5%92%8C%20202%20%E6%89%BF%E8%AF%BA%E7%9A%84%E6%98%AF%E4%B8%8D%E5%90%8C%E7%9A%84%E4%BA%8B)
+`202` 表示[请求已受理](../../engineering-foundations/services/durable-job-acceptance-and-outbox.md#201%20%E5%92%8C%20202%20%E6%89%BF%E8%AF%BA%E7%9A%84%E6%98%AF%E4%B8%8D%E5%90%8C%E7%9A%84%E4%BA%8B)，本例用 `runId` 查询进度和结果。若回执丢了，客户端可以凭原提交键[找回运行](#%E8%BF%9E%E5%8F%97%E7%90%86%E5%9B%9E%E6%89%A7%E9%83%BD%E4%B8%A2%E4%BA%86%EF%BC%8C%E6%80%8E%E6%A0%B7%E6%89%BE%E5%9B%9E%E8%BF%90%E8%A1%8C%EF%BC%9F)。
 
-### 运行记录写了，唤醒消息怎样保证发出去？
+### 运行怎样排队，唤醒怎样补投？
 
-写完 `run-o73-1` 后再单独发队列消息，两步之间崩溃会留下已受理、却没人领取的运行。受理事务留下的 outbox 让发布器重启后还有一条待办可以补投。只靠数据库就能承担轮询时，也可以[直接从任务表领取](../../engineering-foundations/services/job-claims-leases-and-fencing.md#%E5%8F%98%E4%BD%93%EF%BC%9A%E7%9B%B4%E6%8E%A5%E6%8A%8A%20SQL%20%E8%A1%A8%E5%BD%93%E9%98%9F%E5%88%97)。
+本例用 message broker (消息代理)投递唤醒。每条 outbox 意图保存 `runId`、唤醒用途（执行或对账）和领取前的预期代次。第一次是普通执行唤醒，预期代次为 `0`。发布器先将仍处于 `accepted` 的运行改为 `queued`，再发出唤醒。补投沿用原消息和预期代次。
 
-发布器先把仍处于 `accepted` 的运行改为可领取的 `queued`，再投递唤醒。消息带 `runId` 和领取前应看到的代次，首次为 `0`。发布器核实 message broker (消息代理)接收后，才把 outbox 标为已发布。
+发布器[核实 broker 接收、路由和持久性](../../engineering-foundations/services/queue-delivery-and-acknowledgement.md#publisher%20confirm%20%E5%8F%AA%E5%9B%9E%E7%AD%94%E2%80%9Cbroker%20%E6%94%B6%E4%B8%8B%E4%BA%86%E6%B2%A1%E6%9C%89%E2%80%9D)后，才标记这条意图已发布。最终送达依赖发布器持续补投和 broker 恢复接收，见[数据库和消息代理之间的缺口怎样补上？](../../engineering-foundations/services/durable-job-acceptance-and-outbox.md#%E6%95%B0%E6%8D%AE%E5%BA%93%E5%92%8C%E6%B6%88%E6%81%AF%E4%BB%A3%E7%90%86%E4%B9%8B%E9%97%B4%E7%9A%84%E7%BC%BA%E5%8F%A3%E6%80%8E%E6%A0%B7%E8%A1%A5%E4%B8%8A%EF%BC%9F)
 
-若在写成 `queued` 后、发布前崩溃，outbox 里还有待办，重启后可补投。若 broker 已接收、发布器还没标记已发布就崩溃，补投可能发出第二条唤醒。两条消息沿用同一个预期代次，由下一节的条件领取裁决。最终送达依赖发布器持续补投、broker 恢复接收。[数据库和消息代理之间的缺口怎样补上？](../../engineering-foundations/services/durable-job-acceptance-and-outbox.md#%E6%95%B0%E6%8D%AE%E5%BA%93%E5%92%8C%E6%B6%88%E6%81%AF%E4%BB%A3%E7%90%86%E4%B9%8B%E9%97%B4%E7%9A%84%E7%BC%BA%E5%8F%A3%E6%80%8E%E6%A0%B7%E8%A1%A5%E4%B8%8A%EF%BC%9F)
+只靠数据库就能承担轮询时，也可以[直接从任务表领取](../../engineering-foundations/services/job-claims-leases-and-fencing.md#%E5%8F%98%E4%BD%93%EF%BC%9A%E7%9B%B4%E6%8E%A5%E6%8A%8A%20SQL%20%E8%A1%A8%E5%BD%93%E9%98%9F%E5%88%97)。
 
-### worker 怎样领取运行，旧 worker 怎样被挡在外面？
+### worker 怎样领取运行并取得状态推进权？
 
-短任务可以持行锁完成更新。拟退款方案还要等模型和网络，长时间占锁会拖住接手和取消。worker A 可以用一笔短事务取得限时的 lease (租约)，放锁后再做耗时工作。租约过期后，worker B 可以接手。数据库靠递增代次认出 A 的迟到写入。[任务领取、租约与栅栏](../../engineering-foundations/services/job-claims-leases-and-fencing.md)
+worker A 收到预期代次为 `0` 的唤醒后，在一次[条件领取](../../engineering-foundations/services/job-claims-leases-and-fencing.md#%E6%9D%A1%E4%BB%B6%E9%A2%86%E5%8F%96%EF%BC%9A%E5%85%88%E5%8D%A0%E6%89%A7%E8%A1%8C%E6%A7%BD%EF%BC%8C%E5%86%8D%E6%94%B9%E7%8A%B6%E6%80%81)中核对运行仍为 `queued`、代次仍为 `0`、没有有效的 lease (租约)。都成立才写 `running`、attempt 1 和有期限的租约。运行再次排队时，代次仍至少为 `1`，带 `0` 的旧消息领不到下一轮。
 
-收到第一次唤醒时，A 在一笔事务里核对运行仍为 `queued`、代次仍为 `0`、没有有效租约。都成立才写 `running`，把代次加一，取得 attempt 1 与有期限的租约。此后再收到带 `0` 的旧消息，即使运行重新排队，代次也已经变了。查租约要用拿到行锁之后的数据库实际时间，否则等锁时流逝的时间就漏算了。[租约要用数据库的时钟判断](../../engineering-foundations/services/job-claims-leases-and-fencing.md#%E7%A7%9F%E7%BA%A6%E8%A6%81%E7%94%A8%E6%95%B0%E6%8D%AE%E5%BA%93%E7%9A%84%E6%97%B6%E9%92%9F%E5%88%A4%E6%96%AD)
-
-代次是 fencing token (栅栏令牌)。每次保存观察、检查点或推进状态时，A 都要在短事务里核对预期状态、代次 `1`、租约仍有效且运行未取消。条件失败就停止这次推进。这个检查只约束本地数据库，旧进程可能仍持有一份先前的发送许可，处理方式见[发送闸门](#%E5%8F%91%E9%80%81%E5%89%8D%EF%BC%8C%E9%97%B8%E9%97%A8%E8%A6%81%E6%A0%B8%E9%AA%8C%E4%BB%80%E4%B9%88%EF%BC%9F)。
+提交观察、检查点或新状态前，A 在同一事务里核对预期状态、代次 `1`、租约仍有效且运行未取消。锁住运行记录后才[读取数据库当前时间](../../engineering-foundations/services/job-claims-leases-and-fencing.md#%E7%A7%9F%E7%BA%A6%E8%A6%81%E7%94%A8%E6%95%B0%E6%8D%AE%E5%BA%93%E7%9A%84%E6%97%B6%E9%92%9F%E5%88%A4%E6%96%AD)判断租约，任何一项不符就停止提交。这里的代次用作 [fencing token (栅栏令牌)](../../engineering-foundations/services/job-claims-leases-and-fencing.md#%E6%A0%85%E6%A0%8F%EF%BC%9A%E6%80%8E%E6%A0%B7%E6%8C%A1%E4%BD%8F%E9%86%92%E6%9D%A5%E7%9A%84%E6%97%A7%20worker%EF%BC%9F)，将持久状态的推进权限制在当前领取。旧进程仍可能持有先前的发送许可，外部请求另由[发送闸门](#%E5%8F%91%E9%80%81%E5%89%8D%EF%BC%8C%E9%97%B8%E9%97%A8%E8%A6%81%E6%A0%B8%E9%AA%8C%E4%BB%80%E4%B9%88%EF%BC%9F)处理。
 
 ### 一步做完后，先写检查点还是先确认消息？
 
-检查点让下一次执行知道哪些步骤做过。consumer ACK (消费者确认)告诉 broker 可以收掉这次投递。先持久化接下来的处理安排，再确认当前消息，否则进程刚确认就挂掉时，broker 已无须重投，应用也没留下可靠的接手路径。[消费者何时可以确认消息？](../../engineering-foundations/services/queue-delivery-and-acknowledgement.md#consumer%20ACK%20%E7%9A%84%E8%A7%84%E5%88%99)
+worker 等数据库有了终态或可恢复的后续安排，才向 broker 发送 [consumer ACK (消费者确认)](../../engineering-foundations/services/queue-delivery-and-acknowledgement.md#consumer%20ACK%20%E7%9A%84%E8%A7%84%E5%88%99)。
 
-本例中，attempt 1 先保存 `call-r1` 读到的订单与资格。模型随后经 `call-r2` 提出退款，应用核验后拟出 `Q-204`，再用一笔条件事务保存方案及其 `plan_digest`、检查点和 `awaiting_approval` 状态，同时结束租约。这笔事务成功后，客户在任何设备上看到的都是同一个待审版本，客户的决定负责唤醒下一步，worker 就可以确认这条队列消息。
+本例中，attempt 1 先保存 `call-r1` 读到的订单与资格。模型随后经 `call-r2` 提出退款，应用核验后拟出 `Q-204`，再用一笔条件事务保存方案及其 `plan_digest`、检查点和 `awaiting_approval` 状态，同时结束租约。事务提交后，服务能从持久记录展示同一份待审方案并接收客户决定，worker 此时可以确认这条队列消息。
 
-等待客户期间没有执行租约。确认当前版本时，应用保存确认和退款操作 `R-204`，同时改回 `queued`，另写一条唤醒。拒绝写 `rejected`，取消写 `canceled`。迟到、重复或针对旧版本的决定按已保存的状态处理。[确认怎样绑定一份不可变方案？](#%E7%A1%AE%E8%AE%A4%E6%80%8E%E6%A0%B7%E7%BB%91%E5%AE%9A%E4%B8%80%E4%BB%BD%E4%B8%8D%E5%8F%AF%E5%8F%98%E6%96%B9%E6%A1%88%EF%BC%9F)
-
-如果 A 在保存 `call-r1` 后就崩溃，原消息可能重投。它还带着代次 `0`，而数据库已经是 `running`、代次 `1`。数据库里的检查点保存了工作进度，下一节的扫描器负责给接手者生成能领取这一轮工作的唤醒。
+等待客户期间没有执行租约。确认当前版本时，应用保存确认和退款操作 `R-204`，同时改回 `queued`，另写一条预期代次为 `1` 的唤醒。拒绝写 `rejected`，取消写 `canceled`。迟到、重复或针对旧版本的决定按已保存的状态处理。[确认怎样绑定一份不可变方案？](#%E7%A1%AE%E8%AE%A4%E6%80%8E%E6%A0%B7%E7%BB%91%E5%AE%9A%E4%B8%80%E4%BB%BD%E4%B8%8D%E5%8F%AF%E5%8F%98%E6%96%B9%E6%A1%88%EF%BC%9F)
 
 ### 扫描器怎样处理租约过期的运行？
 
-一条消息是否重投，由 broker 决定。一次执行能否接手，由数据库里的状态与租约决定。扫描器定期找已经到期的租约，在同一笔事务里复核观察到的代次、租约和运行状态，清除过期租约，并按下表安排下一步。已经登记发送意图的运行要去核对原退款，直接重跑可能再发一笔。[重试与恢复按什么顺序决定？](../../engineering-foundations/services/job-retries-cancellation-and-cleanup.md#%E9%87%8D%E8%AF%95%E4%B8%8E%E6%81%A2%E5%A4%8D%E6%8C%89%E4%BB%80%E4%B9%88%E9%A1%BA%E5%BA%8F%E5%86%B3%E5%AE%9A%EF%BC%9F)
+扫描器按[恢复时的条件重查](../../engineering-foundations/services/job-retries-cancellation-and-cleanup.md#%E9%87%8D%E8%AF%95%E4%B8%8E%E6%81%A2%E5%A4%8D%E6%8C%89%E4%BB%80%E4%B9%88%E9%A1%BA%E5%BA%8F%E5%86%B3%E5%AE%9A%EF%BC%9F)，在事务里核对运行的代次与状态仍和扫描时相同、租约仍然过期，再清除租约并安排下一步。已经登记发送意图的运行要去核对原退款，直接重跑可能再发一笔。
 
 | 过期时的状态 | 扫描器的条件变更 | 之后由谁推进 |
 |---|---|---|
@@ -6269,30 +6253,7 @@ Batch 有独立于同步端点的速率池和待处理词元限制，当前完�
 | `effect_unknown`、`provider_pending` 或 `cancel_requested` 中，对账 attempt 的租约过期 | 保持原状态，写一条新的对账 outbox | 下一个对账 worker 沿用原操作 |
 | `awaiting_input`、`awaiting_approval` | 不处理：这两个挂起状态本来就没有执行 lease | 前者只由答复、超时或取消事务推进，后者只由确认、拒绝或取消事务推进 |
 
-扫描器安排唤醒，由下一位 worker 在领取时增加代次。若原 attempt 抢先保存了 `awaiting_approval`，扫描器的恢复条件就不成立。下图演示 A 在拟方案前失联的变体。主案例里 A 顺利保存了方案，所以后文的 attempt 2 仍负责发送退款。
-
-```mermaid
-%%{init: {"sequence": {"actorMargin": 30, "width": 110, "noteMargin": 6, "mirrorActors": false}}}%%
-sequenceDiagram
-    participant MQ as 队列消息
-    participant A as worker A
-    participant DB as 运行记录<br/>run-o73-1
-    participant B as worker B
-    participant S as 扫描器
-    MQ->>A: 唤醒 run-o73-1<br/>预期代次 0
-    A->>DB: 条件领取：仍为 queued、<br/>代次为 0、无有效 lease
-    Note over DB: running<br/>attempt 1<br/>lease 归 A
-    A->>DB: 保存 call-r1 观察与检查点<br/>同一事务复核：running、<br/>代次 1、lease 有效、未取消
-    Note over A: 停顿，租约到期<br/>进程仍可能醒来
-    S->>DB: 条件恢复<br/>running<br/>lease 到期<br/>无发送意图
-    Note over DB: queued，代次仍为 1<br/>清除过期租约<br/>写普通 outbox
-    MQ->>B: 新唤醒<br/>预期代次 1
-    B->>DB: 条件领取：仍为 queued、<br/>代次为 1、无有效 lease
-    Note over DB: running<br/>attempt 2<br/>lease 归 B
-    DB-->>B: 检查点里的 call-r1 观察<br/>接着拟方案
-    A->>DB: 醒来后继续写入<br/>条件含“代次 = 1”
-    DB-->>A: 条件不成立<br/>回滚并停止
-```
+若 A 保存 `call-r1` 后失联，租约到期时扫描器将 `run-o73-1` 放回 `queued`，新唤醒的预期代次仍是 `1`。接手者领取后才增加代次，从已保存的 `call-r1` 继续拟方案。主案例里 A 顺利保存了 `Q-204`，所以后文的 attempt 2 负责发送已确认的退款。
 
 对账 worker 也按消息中的预期代次领取，但核对的是对账分支及其租约。原消息重投或领取条件失败时，按[已持久化的后续安排](../../engineering-foundations/services/job-claims-leases-and-fencing.md#%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%E5%85%81%E8%AE%B8%E7%A1%AE%E8%AE%A4%E6%89%8B%E4%B8%8A%E7%9A%84%E6%B6%88%E6%81%AF%EF%BC%9F)决定能否确认投递。对账查不出结论时怎样保存下一步，见[保证不了安全重放时怎样收尾？](#%E4%BF%9D%E8%AF%81%E4%B8%8D%E4%BA%86%E5%AE%89%E5%85%A8%E9%87%8D%E6%94%BE%E6%97%B6%E6%80%8E%E6%A0%B7%E6%94%B6%E5%B0%BE%EF%BC%9F)。
 
@@ -6300,14 +6261,14 @@ sequenceDiagram
 
 attempt 1 读订单时发现订单不存在，或生成方案反复违反格式而达到尝试上限，可以保存错误并结束为 `failed`，因为账本里还没有发送意图。已有意图时，是否能写失败取决于[支付方结果的证据](#%E6%8F%90%E4%BE%9B%E6%96%B9%E7%8A%B6%E6%80%81%E6%80%8E%E6%A0%B7%E6%98%A0%E5%B0%84%E5%9B%9E%E8%BF%90%E8%A1%8C%EF%BC%9F)。
 
-### 只被一个 attempt 推进之后，才轮到外部写入
+### 确认方案后，下一次领取接到外部写入
 
 `run-o73-1` 现在停在 `awaiting_approval`，检查点里已经有 `Q-204`。客户确认后，下一条唤醒会让 attempt 2 取得本地推进权。退款请求可能在本地失去响应后仍然生效，下一章从[保存退款操作和发送意图](#29.%20%E9%80%80%E6%AC%BE%E8%AF%B7%E6%B1%82%E8%B6%85%E6%97%B6%E5%90%8E%EF%BC%8C%E6%80%8E%E6%A0%B7%E6%9F%A5%E6%B8%85%E7%BB%93%E6%9E%9C%E8%80%8C%E4%B8%8D%E9%87%8D%E5%A4%8D%E9%80%80%E6%AC%BE%EF%BC%9F)讲起。
 
 > [!info]- 来源
 >
 > - **`202 Accepted` 只表示接受处理；`POST` 不是幂等方法**（“返回 `202 Accepted` 之前要存下什么”“客户的提交怎样变成唯一的 `runId`”）。IETF，[RFC 9110: HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html)，2022，§9.2.2（幂等方法与失败后重试）、§15.3.3（`202 Accepted`），核对日期 2026-11-06。`POST /runs` 的幂等键是应用契约，不是该 RFC 提供的保证。
-> - **客户端重试标识、同键异参和写库后发布的失败窗口**（受理去重与 outbox）。AWS，[Making retries safe with idempotent APIs](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)，“Same client request ID, different intent”，以及 [Transactional outbox pattern](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html)，“Issues and considerations”。
+> - **客户端重试标识与同键异参**（受理去重）。AWS，[Making retries safe with idempotent APIs](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)，“Same client request ID, different intent”。
 ## 29. 退款请求超时后，怎样查清结果而不重复退款？
 
 上一章留下了一个待确认的方案 `Q-204`。客户确认后，attempt 2 要把它发给支付方。若回执丢了，应用怎样才能找到原来那笔退款，又避免多退一次？关键是发出前就给这笔操作一个能沿用的身份，失去回执后再凭它查清结果。本章沿用[运行总图里的退款案例](#%E9%80%80%E6%AC%BE%E8%BF%90%E8%A1%8C%E4%BC%9A%E7%BB%8F%E8%BF%87%E5%93%AA%E4%BA%9B%E7%8A%B6%E6%80%81%EF%BC%9F)，从确认讲到外部写入的终态。
@@ -6375,7 +6336,7 @@ attempt 2 领取后读取 `Q-204`、确认和 `R-204`。首次发送和同键重
 
 这道闸门与取消事务核对同一个运行。取消先提交，后来的发送闸门就会失败。意图先提交，恢复者就要考虑请求尚未发出、在路上或已经受理三种情况。图中从闸门到发请求之间的边界，就是以后对账从哪里开始的依据。[取消为何要看发送意图？](#%E5%8F%96%E6%B6%88%E8%AF%B7%E6%B1%82%E6%80%8E%E6%A0%B7%E6%8C%89%E8%BF%90%E8%A1%8C%E8%BF%9B%E5%BA%A6%E5%A4%84%E7%90%86%EF%BC%9F)
 
-旧 worker 若在提交意图后暂停，醒来时可能还拿着要发送的请求。数据库会挡住它的迟到写入，支付方只会按自己的 API 契约判断这条请求。SDK 的自动重试也可能重新发包。本例由应用管理退款重试，每一次都重新核验并登记意图。[一次 SDK 调用可能实际发送几次？](#%E9%87%8D%E8%AF%95%E4%B8%BA%E4%BB%80%E4%B9%88%E5%8F%AA%E8%83%BD%E7%94%B1%E4%B8%80%E5%A4%84%E8%B4%9F%E8%B4%A3%EF%BC%9F)
+旧 worker 若在提交意图后暂停，醒来时可能还拿着要发送的请求。数据库会挡住它的迟到写入，支付方只会按自己的 API 契约判断这条请求。SDK 的自动重试也可能重新发包。本例由应用管理退款重试，每一次都重新核验并登记意图。[SDK 请求轮次与实际 HTTP 发送次数](#%E4%B9%9D%E8%BD%AE%20SDK%20%E8%AF%B7%E6%B1%82%E6%B5%81%E7%A8%8B%E4%BC%9A%E5%8F%91%E5%87%A0%E6%AC%A1%20HTTP%20%E8%AF%B7%E6%B1%82%EF%BC%9F)
 
 ### 回执回来时，谁能写回结果？
 
@@ -6528,24 +6489,25 @@ sequenceDiagram
     accTitle: 同一图线程里暂停、异常与再次执行
     accDescr: approve 在恢复确认时重跑。第一次写入创建退款后节点抛异常。第二次写入按模拟去重规则取回原退款，图收到回执。
     participant A as 应用
-    participant G as LangGraph 节点
+    participant G as LangGraph
     participant P as 模拟支付方
     A->>G: 初次 graph.invoke(...)
     Note over G: prepare 追加观察和 Q-204<br/>approve 执行至 interrupt()
     G-->>A: 暂停，返回待确认方案
-    A->>G: Command(resume=...)
+    A->>G: graph.invoke(<br/>Command(resume=...), config)
     Note over G: approve 从头执行，追加确认
-    G->>P: 第一次 create_refund，K-R204
+    Note over G: create_refund 节点登记 R-204<br/>模拟账本记为 effect_in_flight
+    G->>P: 第一次调用支付方<br/>幂等键 K-R204
     P-->>G: 创建并返回 re_demo_204
-    G-->>A: 节点抛异常，图未追加回执
+    G-->>A: 写入节点抛异常<br/>图已保存确认，尚无回执
     A->>G: graph.invoke(None, config)
-    G->>P: create_refund 重跑，同键同参
+    G->>P: 写入节点重跑，再调用支付方<br/>沿用原键与参数
     P-->>G: 返回原 re_demo_204
-    Note over G: 账本将 R-204 记为完成<br/>图追加退款回执
+    Note over G: 模拟账本将 R-204 记为 completed<br/>图追加 provider_receipt
     G-->>A: 返回含回执的图状态
 ~~~
 
-本例的两次发送只产生一笔退款，靠的是模拟支付方的去重规则。实际写入结果不明时，重进节点须先查 `R-204`，按前文的发送和对账规则处理。
+本例的两次发送只产生一笔退款，靠的是模拟支付方的去重规则。接收方若把重试当成新操作，节点重跑就可能多退一笔。实际写入结果不明时，重进节点须先查 `R-204`，按前文的发送和对账规则处理。
 
 > [!example]- 可运行代码：LangGraph Python（无密钥，实跑于 1.2.19）
 >
@@ -6667,7 +6629,7 @@ sequenceDiagram
 |---|---|---|---|
 | Agent middleware (智能体中间件) | `langchain.agents.create_agent(...)` 接收 `langchain.agents.middleware` 中的 middleware | 常规模型—工具循环内部的生命周期钩子，围绕模型调用或工具步骤做记录、转换、限流、guardrail (行为约束)或受控重试；底层 agent 图由 LangGraph 执行，它本身不是另一套持久化运行时 | 想在常见 agent loop 里加局部钩子 |
 | `StateGraph` | `langgraph.graph.StateGraph` | 显式声明节点、条件分支、人工审批和恢复边界的图 | 需要由应用精确定义确认点、运行账本与副作用对账，例如本例 |
-| Deep Agents | `from deepagents import create_deep_agent` | 更高层的 agent harness (智能体执行框架)，把计划、虚拟文件系统上下文、子智能体和长期记忆等预制能力组合起来，建立在 LangChain 与 LangGraph 之上 | 任务正好符合这些预制能力 |
+| Deep Agents | `from deepagents import create_deep_agent` | 更高层的 agent harness (智能体运行框架)，把计划、虚拟文件系统上下文、子智能体和长期记忆等预制能力组合起来，建立在 LangChain 与 LangGraph 之上 | 任务正好符合这些预制能力 |
 
 ### 框架恢复的是图，账本仍归应用
 
@@ -6682,7 +6644,7 @@ sequenceDiagram
 > - **middleware 与 Deep Agents 的层次与入口所属包**（“middleware、`StateGraph` 和 Deep Agents 不在同一层”）。LangChain，[Middleware overview](https://docs.langchain.com/oss/python/langchain/middleware/overview)，“Agent loop”“Use middleware inside a LangGraph workflow”；Deep Agents，[Overview](https://docs.langchain.com/oss/python/deepagents/overview) 与 [Quickstart](https://docs.langchain.com/oss/python/deepagents/quickstart)，截至 2026-11-09 核对。
 ## 31. 用户撤权或令牌失效后，进行中的写入怎样安全恢复？
 
-客户 `cust-55` 确认的是退款方案 `Q-204`，支付账户 `acct-M9` 的写权限则来自商户 `M-9` 的 grant (授权委托) `g-58`。沿用[同一笔退款](#%E9%80%80%E6%AC%BE%E5%8A%A9%E6%89%8B%E7%9A%84%E4%B8%80%E7%AC%94%E9%80%80%E6%AC%BE%E5%81%9C%E5%9C%A8%E4%BA%86%E5%93%AA%E9%87%8C%EF%BC%9F)，假设商户在 attempt 2 发送前后断开授权。应用首先要停止放行新的写请求，同时判断原 `R-204` 是否已经有可能发出。两件事的答案分别来自当前授权和操作账本。
+客户 `cust-55` 确认的是退款方案 `Q-204`，支付账户 `acct-M9` 的写权限则来自商户 `M-9` 的 OAuth grant (授权委托) `g-58`。沿用[同一笔退款](#%E9%80%80%E6%AC%BE%E5%8A%A9%E6%89%8B%E7%9A%84%E4%B8%80%E7%AC%94%E9%80%80%E6%AC%BE%E5%81%9C%E5%9C%A8%E4%BA%86%E5%93%AA%E9%87%8C%EF%BC%9F)，假设商户在 attempt 2 发送前后断开授权。应用首先要停止放行新的写请求，同时判断原 `R-204` 是否已经有可能发出。两件事的答案分别来自当前授权和操作账本。
 
 ### 撤权信号到达时，运行时先做什么？
 
@@ -6711,7 +6673,7 @@ flowchart TD
 
 ### 撤权之后，还能查那笔退款吗？
 
-平时 `g-58` 若同时有必要的 read scope (读取权限范围)，就可以用它查询。撤销之后，还能用独立且有效的只读 grant，或获准访问 `acct-M9` 的审计接口。查询者有权读取原账户时，当前对账 attempt 才能核实对象并写回。若 `g-58` 是唯一授权，先保留已有状态和意图，等合法读取能力恢复或转人工。即使已查过一次列表，没找到退款也只是这一查的结果，仍要考虑旧请求晚发或延迟提交。[只读对账怎样查证结果？](#%E5%8F%AA%E8%AF%BB%E5%AF%B9%E8%B4%A6%E6%80%8E%E6%A0%B7%E6%89%BE%E5%88%B0%E9%82%A3%E7%AC%94%E9%80%80%E6%AC%BE%EF%BC%9F) · [查询、重放和披露结果各要什么授权？](#%E6%9F%A5%E8%AF%A2%E3%80%81%E9%87%8D%E6%94%BE%E5%92%8C%E6%8A%AB%E9%9C%B2%E7%BB%93%E6%9E%9C%E5%90%84%E8%A6%81%E4%BB%80%E4%B9%88%E6%8E%88%E6%9D%83%EF%BC%9F)
+平时 `g-58` 的 scope (授权范围) 若也允许读取退款，就可以用它查询。撤销之后，还能用独立且有效的只读 grant，或获准访问 `acct-M9` 的审计接口。查询者有权读取原账户时，当前对账 attempt 才能核实对象并写回。若 `g-58` 是唯一授权，先保留已有状态和意图，等合法读取能力恢复或转人工。即使已查过一次列表，没找到退款也只是这一查的结果，仍要考虑旧请求晚发或延迟提交。[只读对账怎样查证结果？](#%E5%8F%AA%E8%AF%BB%E5%AF%B9%E8%B4%A6%E6%80%8E%E6%A0%B7%E6%89%BE%E5%88%B0%E9%82%A3%E7%AC%94%E9%80%80%E6%AC%BE%EF%BC%9F) · [查询、重放和披露结果各要什么授权？](#%E6%9F%A5%E8%AF%A2%E3%80%81%E9%87%8D%E6%94%BE%E5%92%8C%E6%8A%AB%E9%9C%B2%E7%BB%93%E6%9E%9C%E5%90%84%E8%A6%81%E4%BB%80%E4%B9%88%E6%8E%88%E6%9D%83%EF%BC%9F)
 
 ### 重新授权得到的是一份新 grant
 
@@ -6769,7 +6731,7 @@ flowchart TD
 
 ### 取消请求怎样按运行进度处理？
 
-客户点取消时，应用先核验他有权取消这次运行。取消和登记首次发送意图争用同一条运行记录。下图对比尚无可信回执时，两种提交顺序会留下什么状态。
+客户点取消时，应用先核验他有权取消这次运行。取消和登记首次发送意图都要先取得同一条运行记录的更新权，再按当时的状态核验提交条件。下图对比尚未核实支付方结果时，两种提交顺序怎样改变运行状态，以及何时结束已有的 lease (租约)。
 
 ~~~mermaid
 %%{init: {"theme": "neutral", "sequence": {"actorMargin": 28, "width": 125, "height": 38, "mirrorActors": false, "messageFontSize": 16, "noteFontSize": 15}}}%%
@@ -6777,20 +6739,20 @@ sequenceDiagram
     accTitle: 取消与登记发送意图竞争同一次退款运行
     accDescr: 取消先提交且没有意图时可以直接结束。意图先提交、结果尚未确定时进入只读对账。
     participant C as 取消处理器
-    participant D as 运行记录
+    participant D as 运行记录与账本
     participant W as 发送 worker
     alt 取消先提交
-        C->>D: 核验尚无发送意图<br/>提交 canceled，结束租约并关闭待答
+        C->>D: 核验运行可取消且无发送意图<br/>同一事务改为 canceled<br/>结束已有租约，关闭待答记录
         W->>D: 尝试登记发送意图
         D-->>W: 闸门拒绝，停止发送
     else 发送意图先提交
-        W->>D: 登记 R-204 的意图<br/>提交 effect_in_flight
-        C->>D: 提交 cancel_requested<br/>结束旧租约，唤醒只读对账
-        Note over D,W: 请求可能尚未发出、在途<br/>或已被支付方受理
+        W->>D: 同一事务登记 R-204 的发送意图<br/>并改为 effect_in_flight
+        C->>D: 同一事务改为 cancel_requested<br/>结束旧租约，登记只读对账唤醒
+        Note over D,W: 旧 worker 仍可能发出原请求<br/>请求也可能在途或已被支付方受理
     end
 ~~~
 
-刚受理、排队、执行或等待客户的运行，只要尚无发送意图，都可以直接取消。待答记录一旦关闭，迟到的答复无法唤醒这次运行。
+刚受理、排队、执行、等待答复或等待确认的运行，只要尚无发送意图，都可以直接取消。待答记录一旦关闭，迟到的答复无法唤醒这次运行。
 
 已经是 `effect_unknown` 时，取消也沿图中的只读对账分支。处于 `provider_pending` 时，保存取消决定，停止其余步骤并跟踪已核实的退款对象。运行已结束或收到重复取消时，读回已保存的结果或决定。更新权怎样裁决，见[取消和领取同时发生，谁赢？](../../engineering-foundations/services/job-retries-cancellation-and-cleanup.md#%E5%8F%96%E6%B6%88%E5%92%8C%E9%A2%86%E5%8F%96%E5%90%8C%E6%97%B6%E5%8F%91%E7%94%9F%EF%BC%8C%E8%B0%81%E8%B5%A2%EF%BC%9F)。
 
@@ -6810,7 +6772,7 @@ sequenceDiagram
 
 回到还没拟出 `Q-204` 的时候。假设 `O-73` 有两件商品，客户只说要退“坏了的那件”。attempt 1 要等客户指出商品才能定金额，却可以先查两件商品通用的退货政策。若后续每一步都依赖答案，直接挂起就够了。
 
-应用在展示问题之前，保存待答记录，包含问题内容、提问的 `tool_call_id=call-q1`、发问时刻、等待版本和绝对截止时刻 `deadline_at`。这条记录属于 `run-o73-1`，会从待答转为 `answered` (已答)或 `no_answer` (到期无答)，也会在运行取消时关闭。运行的 `awaiting_input` 表示 worker 已经交还 lease (租约)，正在等这条记录的结果。下图画的是查完政策准备挂起时，会不会已经有答复或超时结果。
+应用在展示问题之前，保存待答记录，包含问题内容、提问的 `tool_call_id=call-q1`、发问时刻、等待版本和绝对截止时刻 `deadline_at`。这条记录属于 `run-o73-1`，会从待答转为 `answered` (已答)或 `no_answer` (到期无答)，也会在运行取消时关闭。运行的 `awaiting_input` 表示 worker 已经交还 lease，正在等这条记录的结果。下图画的是查完政策准备挂起时，会不会已经有答复或超时结果。
 
 ```mermaid
 %%{init: {"sequence": {"actorMargin": 20, "width": 100, "noteMargin": 6, "mirrorActors": false}}}%%
@@ -7155,8 +7117,8 @@ $$
 读这张表时有几处要说清：
 
 - **B 刚好通过底线。** 180 道题对应的下界只比门槛高约 0.06 个百分点。如果 B 只通过 179 道，下界就降到约 84.48%，低于门槛。小流量阶段要继续按同口径监测诊断质量。
-- **零次越权不等于越权概率为零。** 20 个用例是专门设计的边界情况，不是随机样本。即使把它们当随机样本，0/20 的 Wilson 上界也约为 16%。权限要另外审查授权实现和边界覆盖，并规定小流量期间只要确认一次越权就回滚。
-- **费用要写清分子和分母。** 分子是这 200 次运行的全部推理费用。除以 200 得每个符合条件请求 0.024 美元；除以 180 个契约通过的任务，约每个通过任务 0.0267 美元。真实的单位成本还要计入重试、人工复核等，完整口径见[每个成功任务的完整成本](#41.%20%E6%9C%88%E6%8A%A5%E5%8A%A9%E6%89%8B%E8%AF%A5%E9%80%89%E5%93%AA%E4%B8%AA%E6%A8%A1%E5%9E%8B%EF%BC%8C%E6%AF%8F%E4%BB%BD%E6%88%90%E5%8A%9F%E6%8A%A5%E5%91%8A%E8%A6%81%E8%8A%B1%E5%A4%9A%E5%B0%91%E9%92%B1%EF%BC%9F)。
+- **零次越权不等于越权概率为零。** 20 个用例是专门设计的边界情况，不是随机样本。即使把它们当随机样本，0/20 的 Wilson 上界也约为 16%。权限要另外审查授权实现和边界覆盖。小流量期间一旦确认越权，立即停止向 B 发送新请求，再按[回退核验结果](#%E5%9B%9E%E6%BB%9A%E5%8F%AA%E6%81%A2%E5%A4%8D%E5%B9%B3%E5%8F%B0%E7%AE%A1%E7%90%86%E7%9A%84%E9%83%A8%E5%88%86)恢复 A 或转入预定人工流程。
+- **费用要写清分子和分母。** 分子是这 200 次运行的全部推理费用。除以 200 得每个符合条件的诊断请求 0.024 美元，除以 180 个契约通过的任务约为每个通过任务 0.0267 美元。算线上完整成本时，失败与重试的推理费都计入，再加人工复核等支出。月报案例演示了[怎样按成功报告数分摊完整成本](#%E6%AF%8F%E4%BB%BD%E6%88%90%E5%8A%9F%E6%8A%A5%E5%91%8A%E7%9A%84%E5%AE%8C%E6%95%B4%E6%88%90%E6%9C%AC)。
 - **时延来自另一个环境。** p95 是独立压测测得的，不是在这 200 道离线题上算的。报告要写明负载条件、并发和配置。
 
 B 通过离线门槛，保持冻结并登记 A 为回滚目标。现在拿到的是进入[容量与生产准入核验](#42.%20%E5%80%99%E9%80%89%E7%89%88%E6%9C%AC%E4%BB%8E%E7%A6%BB%E7%BA%BF%E9%80%9A%E8%BF%87%E5%88%B0%E5%85%A8%E9%87%8F%EF%BC%8C%E8%A6%81%E7%BB%8F%E8%BF%87%E5%93%AA%E4%BA%9B%E5%85%B3%EF%BC%8C%E5%9B%9E%E6%BB%9A%E5%8F%88%E6%92%A4%E5%BE%97%E5%9B%9E%E4%BB%80%E4%B9%88%EF%BC%9F)的资格。
@@ -7194,7 +7156,7 @@ B 通过离线门槛，保持冻结并登记 A 为回滚目标。现在拿到的
 > - **基准污染。** Sainz et al., [arXiv:2310.18018](https://arxiv.org/abs/2310.18018)；Singh et al., [arXiv:2411.03923](https://arxiv.org/abs/2411.03923)。污染测量依具体模型、数据和方法。
 ## 35. 上线后，怎样从一条错误建议找回可修复的证据？
 
-回到候选 B 出现之前。线上的 A（提示词 p12）把 build 73 误诊成业务断言失败。请求返回 HTTP 200，JSON 也通过校验，用户却点了踩。值班人员要用[任务契约](#33.%20%E2%80%9C%E5%9B%9E%E7%AD%94%E5%BE%97%E5%A5%BD%E2%80%9D%E6%80%8E%E6%A0%B7%E5%86%99%E6%88%90%E5%8F%AF%E6%A3%80%E6%9F%A5%E7%9A%84%E4%BB%BB%E5%8A%A1%E5%A5%91%E7%BA%A6%EF%BC%9F)和当时的运行记录解决两个问题：这一份诊断究竟错在哪一步，同类错误在线上有多常见。第一个问题靠追踪和复核，第二个还需要明确计数单位和有代表性的审核样本。
+回到候选 B 出现之前。线上的 A（提示词 p12）把 build 73 误诊成业务断言失败。请求返回 HTTP 200，JSON 也通过校验，用户却点了踩。值班人员要用[任务契约](#33.%20%E2%80%9C%E5%9B%9E%E7%AD%94%E5%BE%97%E5%A5%BD%E2%80%9D%E6%80%8E%E6%A0%B7%E5%86%99%E6%88%90%E5%8F%AF%E6%A3%80%E6%9F%A5%E7%9A%84%E4%BB%BB%E5%8A%A1%E5%A5%91%E7%BA%A6%EF%BC%9F)和当时的运行记录解决两个问题：这一份诊断究竟错在哪一步，同类错误在线上有多常见。第一个问题靠 trace (追踪) 和复核，第二个还需要明确计数单位和有代表性的审核样本。
 
 ### HTTP 200 和点踩各证明了什么
 
@@ -7217,7 +7179,7 @@ flowchart LR
 
 ### 一次请求留下哪些可关联的记录
 
-单进程里按请求 ID 查日志，通常能找到操作的起止和结果。若同一个 build 被诊断两次，只按构建号就可能把第一次读到的日志接到第二次的回答上。这个助手为每次诊断尝试建立 trace (追踪)，用 span (追踪片段) 记录各阶段的耗时和状态，由 trace ID 串起同一次尝试里的记录。跨服务传递标识的做法见[追踪：哪个阶段慢或失败](../../engineering-foundations/practice/incident-diagnosis-and-recovery.md#%E8%BF%BD%E8%B8%AA%EF%BC%9A%E5%93%AA%E4%B8%AA%E9%98%B6%E6%AE%B5%E6%85%A2%E6%88%96%E5%A4%B1%E8%B4%A5)。
+单进程里按请求 ID 查日志，通常能找到操作的起止和结果。若同一个 build 被诊断两次，只按构建号就可能把第一次读到的日志接到第二次的回答上。这个助手为每次诊断尝试建立 trace，用 span (操作区间) 记录各阶段的起止和状态，由 trace ID 串起同一次尝试里的记录。跨服务传递标识的做法见[追踪：哪个阶段慢或失败](../../engineering-foundations/practice/incident-diagnosis-and-recovery.md#%E8%BF%BD%E8%B8%AA%EF%BC%9A%E5%93%AA%E4%B8%AA%E9%98%B6%E6%AE%B5%E6%85%A2%E6%88%96%E5%A4%B1%E8%B4%A5)。
 
 AI 应用的一次任务往往不止一次调用，所以关联键要分层：
 
@@ -7258,7 +7220,7 @@ AI 应用的一次任务往往不止一次调用，所以关联键要分层：
 
 从输出往回查，`assertion_failure` 引用了第 20 行，但这行只记录连接被拒。再查组装记录，足以归类的第 21、22 行也进了模型输入。对照同版本制品复核后，可以确认这次误诊出在解释环节。若输入缺行，就沿引用向前查，确定制品本身是否缺行，检索是否漏取，或组装时有没有丢掉已取到的片段。
 
-这条追踪回答的是“助手为什么误诊”。审阅者据原日志给诊断标记分类错误。要查构建服务为什么未就绪，还需要进程与探针记录。把这两个问题分开，才知道修助手的规则之后，构建故障还有什么待调查。
+这条 trace 回答的是“助手为什么误诊”。审阅者据原日志给诊断标记分类错误。要查构建服务为什么未就绪，还需要进程与探针记录。把这两个问题分开，才知道修助手的规则之后，构建故障还有什么待调查。
 
 在报表服务的告警调查中，报表请求的 trace 用来定位服务故障。如果怀疑 Codex 的调查报告漏读或误读了证据，就像复核 build 73 一样，沿调查助手的运行 trace 查工具返回、实际输入和版本，再由审阅者查原始证据。见 [Codex 怎样调查报表服务告警](../../engineering-foundations/practice/incident-diagnosis-and-recovery.md#%E5%91%8A%E8%AD%A6%E8%A7%A6%E5%8F%91%E5%90%8E%EF%BC%8CCodex%20%E8%83%BD%E6%8A%8A%E8%B0%83%E6%9F%A5%E6%8E%A8%E8%BF%9B%E5%88%B0%E5%93%AA%E4%B8%80%E6%AD%A5%EF%BC%9F)。
 
@@ -7274,7 +7236,7 @@ AI 应用的一次任务往往不止一次调用，所以关联键要分层：
 
 ### 指标分母：先定观察单位
 
-除了任务结果，线上还要看端到端时延、time to first token (TTFT，首个词元时延)、吞吐、排队、超时、错误、尝试成本、工具调用成功率、权限拒绝、交付、人工升级和用户纠正。计算比例或单位成本时，**先确定观察单位，再写分子和分母。**
+对流式交付，time to first token (首词元时延，TTFT) 从客户端发出请求计到它收到首个输出词元。[后端 TTFT](#%E6%B5%8B%E9%87%8F%E6%97%B6%E5%BB%B6%EF%BC%9A%E5%85%88%E6%8B%86%E9%98%B6%E6%AE%B5%EF%BC%8C%E5%86%8D%E6%8C%89%E8%AF%B7%E6%B1%82%E5%8F%96%E5%88%86%E4%BD%8D%E6%95%B0) 从应用收到请求计到应用收到模型首词元，应单独报告。线上还要看完整任务时延、吞吐、排队、超时、错误、尝试成本、工具调用成功率、权限拒绝、交付、人工升级和用户纠正。计算比例或单位成本时，**先确定观察单位，再写分子和分母。**
 
 先为同一个观察窗口圈出符合条件的任务，再从其中取尝试、工具调用和审核记录。重试一次会增加尝试数，用户仍只提交了一个任务。build 73 完成了诊断交付，经过审核却没有通过契约，所以交付与正确性分别计数。通用口径见[先决定数什么：request、job、attempt](../../engineering-foundations/practice/slis-slos-and-error-budgets.md#%E5%85%88%E5%86%B3%E5%AE%9A%E6%95%B0%E4%BB%80%E4%B9%88%EF%BC%9Arequest%E3%80%81job%E3%80%81attempt)。
 
@@ -7308,13 +7270,13 @@ AI 应用的一次任务往往不止一次调用，所以关联键要分层：
 时延指标常按阶段拆开看。一个常见错误是把各阶段的 p95（第 95 百分位）相加，当作端到端 p95。这样算出的数可能偏低，也可能偏高，取决于慢请求是不是同一批。
 
 > [!example] 两个阶段，两种结果（合成数据，100 个请求）
-> 请求先做检索，再等模型生成，端到端耗时取两段之和。检索的常速和慢速分别是 0.2 秒和 1.2 秒，生成分别是 1.0 秒和 3.0 秒。两组慢请求互不重叠。
+> 请求先做检索，再等模型生成，端到端耗时取两段之和。检索的常速和慢速分别是 0.2 秒和 1.2 秒，生成分别是 1.0 秒和 3.0 秒。两组慢请求互不重叠。本例按耗时从短到长排序，p95 取第 95 个值。
 >
 > 下图比较每段各有 4 个和 6 个慢请求时，检索、生成与逐请求合计的第 95 个值各落在哪一组。
 >
 > ![每段各慢 4 个请求时，阶段 p95 相加为 1.2 秒，端到端 p95 为 2.2 秒。各慢 6 个时，相加为 4.2 秒，端到端 p95 为 3.2 秒。](../../ai-engineering/evaluation-and-release/resources/latency-percentiles-by-request.svg)
 >
-> 如果各阶段的耗时都按请求逐段相加，且各阶段从快到慢的请求顺序完全相同，分位数也会取到同一个请求，这时可以相加。
+> 当端到端耗时等于各阶段之和，且各阶段从快到慢的请求顺序相同时，逐请求相加后也会保持这个顺序。按本例的取位规则，各阶段与端到端的 p95 都会取到同一个请求，这时可以相加。
 
 同一请求的两个阶段是否一起变慢，会改变端到端排序。验收直接在每个请求的端到端耗时上取分位数，再用阶段 span 查是哪段消耗了预算。
 
@@ -7392,7 +7354,7 @@ AI 应用的一次任务往往不止一次调用，所以关联键要分层：
 
 ### 改进对象分层，一次只改一层
 
-先用已核实的失败决定改动从哪里切入。build 73 的证据已在模型输入里，写清分类规则是最小的对照实验。下面的 harness (运行脚手架) 包括模型外面的提示词、取证、工具接入和控制代码。先看哪部分能改变观察到的行为，再决定实验范围。
+先用已核实的失败决定改动从哪里切入。build 73 的证据已在模型输入里，写清分类规则是最小的对照实验。下面讨论的 agent harness (智能体运行框架) 包括模型外部的提示词、取证、工具接入和控制代码。先看哪部分能改变观察到的行为，再决定实验范围。
 
 | 改动对象 | 什么迹象说明值得试 | 要验证什么 |
 |---|---|---|
@@ -7861,13 +7823,7 @@ $$
 L=\frac{-\ln(1/3)-\ln(1/2)}{2}=\frac{\ln 6}{2}\approx 0.895880.
 $$
 
-这个数说明两行预测离目标多远，但没有列出每个 logit 的影响。单行交叉熵可以写成
-
-$$
-\ell(z,y)=\log\!\left(\sum_j e^{z_j}\right)-z_y.
-$$
-
-对第 `j` 个 logit 求导，第一项给出 $e^{z_j}/\sum_k e^{z_k}$，也就是 softmax 概率 $p_j$。第二项只在正确类别减去 `1`。目标向量因此用 one-hot (独热) 表示，`[a,c]` 顺序下两行分别是 `[0,1]`、`[1,0]`。两个位置等权取平均，所以每一行的梯度还要除以 2。
+按[单个位置的 logit 梯度公式](#logit%20%E7%9A%84%E6%A2%AF%E5%BA%A6%E4%B8%BA%E4%BB%80%E4%B9%88%E6%98%AF%20p%20%E2%88%92%20onehot)，每行用概率减去 one-hot (独热) 标签。按 `[a,c]` 排列，两个位置的标签分别是 `[0,1]` 和 `[1,0]`。损失对两个位置取平均，梯度的每一行还要除以 2。
 
 $$
 D=\frac{\partial L}{\partial Y}=\frac{P-\operatorname{onehot}([c,a])}{2}
@@ -7876,7 +7832,7 @@ $$
 
 ![logits、目标概率、平均损失与 logits 梯度 D](../../ai-engineering/evaluation-and-release/resources/training-gradients-loss-to-logit-gradients.svg)
 
-$D$ 与 $Y$ 同为 `2×2`，但它不是概率矩阵，而是每个 logit 微小变化会怎样改变 $L$ 的局部斜率。正值表示提高这个分数会让损失上升，负值表示会让损失下降。第一行的 `a` 是错词，对应 `+1/3`；正确的 `c` 对应 `−1/3`。
+$D$ 与 $Y$ 同为 `2×2`。$D_{tj}$ 是损失 $L$ 对位置 `t`、候选 `j` 的 logit 的变化率。接下来用这两行梯度计算同一个 $W$ 在两个位置得到的更新信号。
 
 #### 参数梯度 $X^TD$ 与输入梯度 $DW^T$
 
@@ -7919,9 +7875,7 @@ $$
 
 ### 反向模式自动微分怎样把局部规则串成整张图？
 
-复核刚才的 $G_{W_{11}}$ 时，可以给 $W_{11}$ 加一个很小的量，重算损失，再用损失差除以扰动量。这叫有限差分。逐个坐标这样算，要为每个可训练参数再跑一次前向。
-
-reverse-mode automatic differentiation (反向模式自动微分) 沿用上一节的链式法则，从 $\partial L/\partial L=1$ 开始逆序传播。每个算子用局部规则（例如 $X^TD$ 和 $DW^T$）接着往前传。对一个标量损失，一次反向遍历就能求出所有所需梯度，代价是要保存或重算前向的中间激活。
+按[reverse-mode automatic differentiation (反向模式自动微分)](#%E5%8F%8D%E5%90%91%E4%BC%A0%E6%92%AD%E6%80%8E%E6%A0%B7%E6%8A%8A%E8%AF%AF%E5%B7%AE%E5%88%86%E5%88%B0%E6%AF%8F%E4%B8%AA%E5%8F%82%E6%95%B0%EF%BC%9F)，把 $X^TD$ 和 $DW^T$ 用作各线性层的局部反向规则。前者需要前向的输入 $X$，所以这类中间激活要在反向时从保存的结果取得，或重新计算。
 
 接下来追踪一个 decoder-only (纯解码器) block。原始 Transformer 在加回残差后归一化，Xiong 等人发现，在其初始化假设下，输出附近的梯度容易偏大，学习率预热可以缓和这个问题。下面用 pre-norm (前置归一化)，进子层前先归一化，残差旁路直接传输入。第 $\ell$ 层的输入 $H_\ell$ 有 $T$ 个位置和 $d_{model}$ 个特征。前半段过 self-attention (自注意力) 得到中间状态 $U_\ell$，后半段过 feed-forward network (前馈网络，FFN) 得到下一层输入 $H_{\ell+1}$。
 
@@ -7995,23 +7949,23 @@ A=\operatorname{softmax}_{keys}(S),\qquad
 Z=AV.
 $$
 
-以下假设每个参与计算的 query 至少有一个可读的 key。整行都被屏蔽时，输入全为 $-\infty$，普通 softmax 公式不适用。
+$S$、$A$ 的形状都是 $T_q\times T_k$，$Z$ 是 $T_q\times d_h$。以下假设每个参与计算的 query 至少有一个可读的 key。整行都被屏蔽时，输入全为 $-\infty$，普通 softmax 公式不适用。
 
-下图跟踪 $G_Z$ 怎样分到 $Q$、$K$、$V$，小格取 3 个 query 位置、4 个 key 位置和 2 个特征坐标来对照形状。
+下图沿无 dropout 的路径跟踪 $G_Z$ 怎样分到 $Q$、$K$、$V$。小格取 3 个 query 位置、4 个 key 位置和 2 个特征坐标来对照形状。
 
 ![单头从 G_Z 分出 G_V 和 G_A。G_A 沿 key 轴逐行穿过 softmax 得到 G_S，再传给 Q 和 K。](../../ai-engineering/evaluation-and-release/resources/training-gradients-attention-head.svg)
 
-提高 query 位置 `t` 对 key `j` 的分数，会把权重分给 `j`、从同一行其他位置收回权重。因此它对损失的影响，取决于这一位置的权重梯度高出整行加权平均多少。用 `k` 遍历该行的 key：
+一行有多个可读 key 时，提高 query 位置 `t` 对其中一个 key `j` 的分数，会把权重分给 `j`、从同一行其他位置收回权重。因此它对损失的影响，取决于这一位置的权重梯度高出整行加权平均多少。用 `k` 遍历该行的 key：
 
 $$
 (G_S)_{tj}=A_{tj}\left((G_A)_{tj}-\sum_k A_{tk}(G_A)_{tk}\right).
 $$
 
 > [!example] 一行 softmax 的反向
-> 设某行 $A=(1/4,\ 3/4)$、$G_A=(2,\ 0)$。加权平均 $\sum_k A_{tk}(G_A)_{tk}=1/2$，所以
+> 设某行有两个可读的 key，只写出这两项的 $A=(1/4,\ 3/4)$ 和 $G_A=(2,\ 0)$。加权平均 $\sum_k A_{tk}(G_A)_{tk}=1/2$，所以
 > $G_S=(1/4\cdot 3/2,\ 3/4\cdot(-1/2))=(3/8,\ -3/8)$，一行之和为零。
 
-因果掩码让屏蔽位置的 $A_{tj}$ 为零，所以上式在这些位置也给出零梯度。$\mathrm{Mask}$ 是常量。
+因果掩码让屏蔽位置的 $A_{tj}$ 为零，所以上式在这些位置也给出零梯度。$\mathrm{Mask}$ 是固定的加数，$G_S$ 原样传回缩放后的点积，再沿图中两路分给 $Q$ 和 $K$。
 
 ### Attention 的反向（二）：从 Q、K、V 回到投影、输入和多个头
 
@@ -8050,7 +8004,7 @@ $$
 
 Q 的梯度回到 query 的来源；K 和 V 共享 key/value 输入，在那里相加。$T_q\ne T_k$ 的另一个常见场景是增量解码：当前 query 只有一行，K/V 轴包含整个可读前缀。
 
-两个位置的键向量完全相同时，单看点积无法区分它们。用 [rotary positional embedding (旋转位置编码，RoPE)](#RoPE%20%E6%80%8E%E6%A0%B7%E6%8A%8A%E4%BD%8D%E7%BD%AE%E5%86%99%E8%BF%9B%E5%88%86%E6%95%B0%EF%BC%9F) 时，点积前按位置旋转 Q/K，反向再乘同一个旋转矩阵的转置。行向量记法下，若 $q'=q\operatorname{Rot}_t$，就有
+采用 [rotary position embedding (旋转位置编码，RoPE)](#RoPE%20%E6%80%8E%E6%A0%B7%E6%8A%8A%E4%BD%8D%E7%BD%AE%E5%86%99%E8%BF%9B%E5%88%86%E6%95%B0%EF%BC%9F) 时，点积前按位置旋转 Q/K，反向再乘同一个旋转矩阵的转置。行向量记法下，若 $q'=q\operatorname{Rot}_t$，就有
 
 $$
 G_q=G_{q'}\operatorname{Rot}_t^T,
@@ -8078,7 +8032,7 @@ $$
 
 梯度最终到达最底层的 embedding。embedding lookup (嵌入查表) 从 $E\in\mathbb{R}^{N\times d}$ 中按整数 ID 取一行：位置 `t` 的 ID 是 `q` 时，$X_t=E_{q,:}$。反向把该位置的 $G_{X,t}$ 加到 $G_E$ 的第 `q` 行。同一 ID 出现多次，贡献累加；ID 本身是离散整数，不从连续损失得到普通梯度。
 
-记刚才由输入查表积累的梯度为 $G_{lookup}$。embedding 和 language model head (语言模型头，LM head) 若分别存大小为 $N\times d$ 的表，共有 $2Nd$ 个参数。采用 weight tying (权重共享) 后，模型用同一张 $E$ 查表，也用它的转置 $W=E^T$ 给词表打分，只存 $Nd$ 个参数。词表打分一侧的 $G_W$ 对应转置后的坐标，转回去才能和 $G_{lookup}$ 相加。
+记输入查表积累的梯度为 $G_{lookup}$。采用 [weight tying (权重绑定)](#LM%20head%20%E4%B8%BA%E6%95%B4%E4%B8%AA%E8%AF%8D%E8%A1%A8%E6%89%93%E5%88%86) 时，language model head (语言模型头，LM head) 用同一张 $E$ 的转置 $W=E^T$ 给词表打分。把该侧的 $G_W$ 转回 $E$ 的坐标后，才能与 $G_{lookup}$ 相加。
 
 $$
 G_E=G_{lookup}+G_W^T.
@@ -8110,13 +8064,7 @@ $$
 
 #### SGD：沿梯度反方向走一步
 
-数据少时，可以算完全体样本的平均梯度再更新。训练集变大后，做一步也要等整批梯度算完。stochastic gradient descent (随机梯度下降，SGD) 沿用同一更新式，用抽取的小批量估计梯度，各批的方向会有波动。
-
-$$
-W_t=W_{t-1}-\eta G_t.
-$$
-
-$\eta$ 是学习率，决定这一步走多远。沿用第一节的 $G_W$、取 $\eta=0.01$ 对整张矩阵走一步，再用新矩阵对同一批数据重算交叉熵，损失从 `0.895880` 降到约 `0.894492`。实际训练不保证每一步损失都下降。学习率调度器可以随训练步调整 $\eta$，但它本身不保证到达全局最优。
+按 [stochastic gradient descent (随机梯度下降，SGD) 的更新式](#%E4%B8%80%E6%AD%A5%E6%9B%B4%E6%96%B0%E6%80%8E%E6%A0%B7%E8%AE%A9%E6%8D%9F%E5%A4%B1%E4%B8%8B%E9%99%8D%EF%BC%9F)，用第一节的 $G_W$ 和学习率 $\eta=0.01$，第一步后 $W_{11}=\ln2-0.01/12\approx0.692314$。下一节用同一初始权重与梯度，比较 AdamW 在这个坐标走了多远。
 
 #### AdamW：逐坐标按历史缩放
 
@@ -8198,7 +8146,8 @@ DeepSeek-V4 要在沿用 AdamW 学习率的同时控制每个矩阵的更新幅�
 > - **前置与后置归一化的初始化梯度对照。** Xiong et al., [*On Layer Normalization in the Transformer Architecture*](https://proceedings.mlr.press/v119/xiong20b.html)，ICML 2020，§§2–4：归一化位置、输出端梯度与学习率 warm-up，结论限于论文的初始化分析和实验。
 > - **RMSNorm 的输入与缩放梯度。** [PyTorch `RMSNorm` 的前向定义](https://github.com/pytorch/pytorch/blob/main/torch/nn/modules/normalization.py)，主分支于 2026-12-03 核对。正文从共享的均方根分母和逐特征缩放用链式法则推导。
 > - **FFN 激活与门控、输入输出词嵌入共享。** Shazeer, [*GLU Variants Improve Transformer*](https://arxiv.org/abs/2002.05202)，2020，§§1–3；Press and Wolf, [*Using the Output Embedding to Improve Language Models*](https://aclanthology.org/E17-2025/)，EACL 2017，§§2–3。梯度与参数量按正文形状推导。
-> - **交叉熵与反向模式（第一、二节；“冻结、detach”一节）。** [PyTorch `CrossEntropyLoss` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.nn.CrossEntropyLoss.html)：输入为未归一化 logits，类别索引目标、忽略位置与平均规则；本例取无类别权重、无 label smoothing。[PyTorch Autograd mechanics 2.15](https://docs.pytorch.org/docs/2.15/notes/autograd.html)：“How autograd encodes the history” 说明计算图沿链式法则反向求导，“Setting `requires_grad`” 说明只有启用梯度的叶参数累积参数梯度、所需输入梯度仍沿已记录运算传播。[`torch.Tensor.detach` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.Tensor.detach.html)：detach 返回与当前图分离的张量。[Baydin et al., *Automatic Differentiation in Machine Learning: A Survey*, arXiv v4, 2018-02-05, §§3.2、4.2](https://arxiv.org/html/1502.05767v4#S3.SS2)：反向模式从标量目标沿计算图计算对多个输入的导数。
+> - **交叉熵的平均范围与忽略位置**（矩阵梯度算例）。[PyTorch `CrossEntropyLoss` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.nn.CrossEntropyLoss.html) 给出类别索引目标、忽略位置和平均规则。本例取无类别权重、无 label smoothing。
+> - **冻结权重与切断计算图**（“冻结、detach 和离散选择各切断了什么？”）。[PyTorch Autograd mechanics 2.15](https://docs.pytorch.org/docs/2.15/notes/autograd.html) 的 “Setting `requires_grad`” 说明参数梯度的累积条件和哪些运算继续被记录。[`torch.Tensor.detach` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.Tensor.detach.html) 说明 detach 返回与当前图分离的张量。
 > - **Attention 与位置旋转（两节 attention 反向）。** [*Attention Is All You Need*, v7, §3.2](https://arxiv.org/html/1706.03762v7#S3.SS2) 给出 $QK^T$、softmax 与 $AV$ 的前向结构；[RoFormer, v5, §3.2.2, equations 14–16](https://arxiv.org/html/2104.09864v5#S3.SS2) 定义 Q/K 位置旋转。反向式由本章按链式法则从这些前向关系推导，RoPE 的转置来自对右乘矩阵求导。
 > - **AdamW（“AdamW”小节）。** [Kingma and Ba, *Adam: A Method for Stochastic Optimization*, arXiv v9, Algorithm 1](https://arxiv.org/abs/1412.6980v9)：矩估计与偏差校正；[Loshchilov and Hutter, *Decoupled Weight Decay Regularization*, arXiv v3, §2](https://arxiv.org/html/1711.05101v3#S2)：权重衰减与自适应更新解耦；[PyTorch `AdamW` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.optim.AdamW.html)：更新公式与参数。
 > - **Muon 机制（“Muon”小节）。** Jordan, [*Muon: An optimizer for hidden layers in neural networks*](https://kellerjordan.github.io/posts/muon/), 2024-12-08：面向隐藏层二维权重，用 Newton–Schulz 近似正交化，其余参数交给标准优化器；Liu et al., [*Muon is Scalable for LLM Training*, arXiv v1](https://arxiv.org/html/2502.16982v1), §§2.1–2.3、§3.2：大模型中的更新缩放与分布式实现，训练 FLOPs 来自本文缩放比较。
@@ -8430,31 +8379,32 @@ $$
 
 这条训练线的 AIME 2024 单次采样通过率从 15.6% 升到 77.9%，是训练前后的对照。要判断值不值得跳过 SFT，还要和同预算的含 SFT 路线比较。作者观察到回看和探索，也遇到回答变长、语言混杂的问题。
 
-下图对比两条训练线，标出第二次 SFT 从哪里取初始权重、从哪里取示范。
+最终 R1 加入冷启动示范和语言一致性奖励来改善可读性。下图对比两条训练线，标出两次 SFT 各从哪里取初始权重和示范。
 
 ~~~mermaid
 %%{init: {"theme": "neutral", "themeVariables": {"fontSize": "17px"}, "flowchart": {"nodeSpacing": 16, "rankSpacing": 26, "padding": 8, "wrappingWidth": 220, "curve": "linear"}}}%%
 flowchart TB
     accTitle: DeepSeek-R1-Zero 与最终 R1 的两条训练线
-    accDescr: R1-Zero 从 Base 直接做强化学习。最终 R1 首轮强化学习生成推理训练样本，第二次 SFT 用这些样本和非推理样本从 Base 权重重新起训。
+    accDescr: R1-Zero 从 Base 直接做强化学习，部分轨迹加工成最终 R1 的冷启动示范。最终 R1 首轮强化学习后筛出推理样本，与非推理样本一起用于第二次 SFT，两次 SFT 都从 Base 权重起训。
     Base["DeepSeek-V3-Base"]
     Zero["直接做 GRPO<br/>规则检查准确性与格式"] --> ZeroOut["DeepSeek-R1-Zero"]
     Base --> Zero
-    Base --> Cold["冷启动 SFT<br/>数千条对话式推理示范"]
+    Base -->|初始权重| Cold["冷启动 SFT"]
+    ColdData["数千条对话式推理示范<br/>部分来自 R1-Zero 轨迹"] -.->|示范| Cold
     Cold --> First["第一阶段推理 RL<br/>规则奖励 + 语言一致性奖励"]
     First -->|生成候选回答| Reason["拒绝采样与过滤<br/>约 60 万推理样本"]
-    NonReason["约 20 万非推理样本"] -.-> Second["第二次 SFT"]
+    NonReason["约 20 万非推理样本"] -.->|示范| Second["第二次 SFT"]
     Reason -.->|示范| Second
     BaseAgain["重新加载<br/>DeepSeek-V3-Base"] -->|初始权重| Second
-    Second --> Final["第二阶段 RL<br/>推理用规则奖励<br/>末段加入模型奖励"]
+    Second --> Final["第二阶段 RL<br/>推理仍用规则奖励<br/>末 400 步加入通用偏好训练"]
     Final --> Out["DeepSeek-R1"]
 ~~~
 
-R1-Zero 在数学、代码和逻辑任务上用规则评分。最终 R1 在第一阶段加入语言一致性奖励以减少中英混杂。制作第二次 SFT 的推理数据时，每题生成多个回答，只保留正确轨迹。对部分难写成规则的题，由 DeepSeek-V3 对照参考答案辅助判断，再滤掉语言混杂、段落过长或含代码块的难读样例。
+R1-Zero 在数学、代码和逻辑任务上用规则评分。冷启动示范的一部分来自 R1-Zero 答对的轨迹，经筛选和改写后用于 SFT。第一阶段的语言一致性奖励用来减少中英混杂。制作第二次 SFT 的推理数据时，由第一阶段 RL 的 checkpoint 为每题生成多个回答，只保留正确轨迹。对部分难写成规则的题，由 DeepSeek-V3 对照参考答案辅助判断，再滤掉语言混杂、段落过长或含代码块的难读样例。
 
 论文分别报告了两条线的配置：R1-Zero 每题采样 16 条、$\beta=0.001$、每 400 步刷新参考模型，最大回答长度在第 8.2K 步之前为 32,768 词元、之后增至 65,536。最终 R1 第一阶段推理 RL 同样每题 16 条、$\beta=0.001$、每 400 步刷新参考模型，最大长度 32,768，GRPO clip ratio $\epsilon_{clip}=10$。这些是论文的阶段配置，尤其 `10` 不是通用默认值。
 
-第二阶段继续使用语言一致性奖励，最后 400 步才加入通用指令数据与偏好奖励。模型奖励中，帮助性主要评估最终的总结部分，安全性检查整条回答。作者报告了一个 reward hacking (奖励投机) 的例子：帮助性奖励模型的分数在上升，Codeforces 上的表现却在下降。他们没有在大规模推理 RL 中用神经过程奖励模型，理由是推理步骤难定义、步骤标注难扩展、奖励模型本身可能被策略利用；但他们认为这类模型仍可用于重排候选或引导搜索。
+第二阶段继续使用语言一致性奖励，末 400 步加入通用指令数据和偏好奖励。帮助性奖励只评估最终总结，安全性奖励检查整条回答。作者报告了一个 reward hacking (奖励投机) 的例子：帮助性奖励模型的分数在上升，Codeforces 上的表现却在下降。他们没有在大规模推理 RL 中用神经过程奖励模型，理由是推理步骤难定义、步骤标注难扩展、奖励模型本身可能被策略利用；但他们认为这类模型仍可用于重排候选或引导搜索。
 
 对帮助性等难写成规则的要求，R1 用独立的奖励模型给一个分数。DeepSeek-V4 改用 generative reward model (生成式奖励模型，GRM)，让答题模型按评分准则生成评审，并把答题与评审一起训练。相应成本包括准备准则、生成评审和检查同一模型评估自身输出的偏差。两种做法的效果需要同标注、同算力比较，有可靠程序判据的任务仍可用规则奖励。
 
@@ -8568,7 +8518,7 @@ TRL 的 GRPO 指南提供了用 `GRPOTrainer`、提示数据集和数学准确�
 > - **verl DAPO recipe 的超长处理（实例小节）。** verl-project [`verl-recipe` 固定 commit `b27e321`](https://github.com/verl-project/verl-recipe/blob/b27e321a57427a23159c167ca12a7ea381a2453d/dapo/README.md#L146-L180)（“Overlong Reward Shaping”与 FAQ）。只适用于此 recipe 与其记录的实验。
 ## 40. 研究里的自动改进方法，哪些证据能借到工程里？
 
-[选择改动对象](#36.%20%E8%AE%A9%E5%8A%A9%E6%89%8B%E4%BB%A5%E5%90%8E%E4%B8%8D%E5%86%8D%E8%AF%AF%E8%AF%8A%EF%BC%8C%E8%AF%A5%E6%94%B9%E6%8F%90%E7%A4%BA%E8%AF%8D%E3%80%81%E5%B7%A5%E5%85%B7%E3%80%81%E8%84%9A%E6%89%8B%E6%9E%B6%E8%BF%98%E6%98%AF%E6%9D%83%E9%87%8D%EF%BC%9F)已经用 build 73 走过一轮：从失败找到改动，之后用真实输出的判分决定去留。如果每次试跑都贵，能否先用预测筛一轮？如果系统还会把成功经验留给下一次任务，又怎样知道新题从中获益？先区分证据是怎样来的，再看研究分别怎样产生候选、更新脚手架或权重，以及怎样验证更新带来的收益。
+[选择改动对象](#36.%20%E8%AE%A9%E5%8A%A9%E6%89%8B%E4%BB%A5%E5%90%8E%E4%B8%8D%E5%86%8D%E8%AF%AF%E8%AF%8A%EF%BC%8C%E8%AF%A5%E6%94%B9%E6%8F%90%E7%A4%BA%E8%AF%8D%E3%80%81%E5%B7%A5%E5%85%B7%E3%80%81%E8%84%9A%E6%89%8B%E6%9E%B6%E8%BF%98%E6%98%AF%E6%9D%83%E9%87%8D%EF%BC%9F)已经用 build 73 走过一轮：从失败找到改动，之后用真实输出的判分决定去留。如果每次试跑都贵，能否先用预测筛一轮？如果系统还会把成功经验留给下一次任务，又怎样知道新题从中获益？先区分证据是怎样来的，再看研究分别怎样产生候选、更新 agent harness (智能体运行框架) 或权重，以及怎样验证更新带来的收益。
 
 ### 骨架：按证据来源分级
 
@@ -8658,26 +8608,26 @@ CodeContests 的对照固定生成模型、候选数和测试流程，最多给 
 
 **证据边界。** 在训练进度相同的第六个窗口，新池方案的 Macro11（11 个基准准确率的等权平均）为 60.40%，继续旧池为 58.35%，差 2.05 个百分点；但每个策略臂只训练一次，且混在一起的有换题、刷新时机、池规模从 500 变 400，作者还指出完成/截断的变化参与了得分差异。没有固定三窗换题的随机刷新对照，不能断言自适应时机更好。这个信号负责训练时机，不是发布门禁；阈值依赖论文的奖励与训练设置，不能照搬。
 
-对固定权重、更新脚手架的系统，可以用 [EvoLink-Bench 的任务流对照](#%E5%AE%9E%E4%BE%8B%EF%BC%9AEvoLink-Bench%20v1%20%E6%80%8E%E6%A0%B7%E6%B5%8B%E8%B7%A8%E4%BB%BB%E5%8A%A1%E6%9B%B4%E6%96%B0%EF%BC%9F)检查更新对后续任务的影响。
+对固定权重、更新 harness 的系统，可以用 [EvoLink-Bench 的任务流对照](#%E5%AE%9E%E4%BE%8B%EF%BC%9AEvoLink-Bench%20v1%20%E6%80%8E%E6%A0%B7%E6%B5%8B%E8%B7%A8%E4%BB%BB%E5%8A%A1%E6%9B%B4%E6%96%B0%EF%BC%9F)检查更新对后续任务的影响。
 
-### 改进整个脚手架
+### 改进整个 harness
 
 像 build 73 这样，取证步骤已能取得完整日志，离线改提示词就能产生候选。到了陌生任务，如果助手一直用错工具，原样重跑只会再采一条轨迹。临时改工具指引可以试出差异，但开放式任务通常没有即时真值，还要判断这条改动能否复用。
 
-**机制。** Harness² 冻结模型权重，以 `H0` 为基础脚手架，允许修改八种运行时组件：system prompt (系统提示词)、guardrails (防护规则)、memory (记忆)、skills (技能)、tool guidance (工具指引)、scripts (脚本)、subagents (子智能体) 和 middleware (中间件)。例如先提议改工具指引，再让原版和改动版处理同一输入。论文把这次观察行为差异的试跑称为 Probe，结果用来决定哪些编辑值得组合。可复用的经验另存，供后续任务检索，见 [Agent 记忆的设计与评估](#18.%20%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%E5%80%BC%E5%BE%97%E6%8A%8A%E5%8E%86%E5%8F%B2%E5%8A%A0%E5%B7%A5%E6%88%90%20Agent%20%E8%AE%B0%E5%BF%86%EF%BC%9F)。
+**机制。** Harness² 冻结模型权重，以 `H0` 为基础 harness，允许修改八种运行时组件：system prompt (系统提示词)、guardrails (防护规则)、memory (记忆)、skills (技能)、tool guidance (工具指引)、scripts (脚本)、subagents (子智能体) 和 middleware (中间件)。例如先提议改工具指引，再让原版和改动版处理同一输入。论文把这次观察行为差异的试跑称为 Probe，结果用来决定哪些编辑值得组合。可复用的经验另存，供后续任务检索，见 [Agent 记忆的设计与评估](#18.%20%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%E5%80%BC%E5%BE%97%E6%8A%8A%E5%8E%86%E5%8F%B2%E5%8A%A0%E5%B7%A5%E6%88%90%20Agent%20%E8%AE%B0%E5%BF%86%EF%BC%9F)。
 
 **能借什么。** 先单独比较各项变化，再验收整个组合。试跑要限制外部写入和费用。观察到的行为变化还要放在独立任务里验证。
 
-**证据边界。** Probe 多花执行预算，结果会受模型波动、评审和工具状态影响。在线编辑阶段没有每题真值或可靠 verifier，行为差异只能提示编辑效果。论文另用 WorkBuddy-Bench、JobBench 和 Harvey Legal Agent Benchmark 评分，并与原始脚手架、多次采样择优、离线改好后固定部署等做法比较。以下是四组执行器–脚手架配置中，单步相对各自初始脚手架的各基准最高增益：WorkBuddy-Bench +11.5 分、JobBench +4.5 分、Harvey LAB Partial 评分条目通过率 +11.8 个百分点。固定流程已满足契约，或现场无法隔离候选的写入时，仍适合离线改版和验收。
+**证据边界。** Probe 多花执行预算，结果会受模型波动、评审和工具状态影响。在线编辑阶段没有每题真值或可靠 verifier，行为差异只能提示编辑效果。论文另用 WorkBuddy-Bench、JobBench 和 Harvey Legal Agent Benchmark 评分，并与原始 harness、多次采样择优、离线改好后固定部署等做法比较。以下是四组执行器–harness 配置中，单步相对各自初始 harness 的各基准最高增益：WorkBuddy-Bench +11.5 分、JobBench +4.5 分、Harvey LAB Partial 评分条目通过率 +11.8 个百分点。固定流程已满足契约，或现场无法隔离候选的写入时，仍适合离线改版和验收。
 
-**权重分支：Harness-S。** 在 `H0` 采样 8 次全失败时，这组二元奖励没有相对优势。再次用同一脚手架采样，仍可能卡在原来的工具或取证步骤。于是换一组脚手架变体，让同一策略在不同指引下尝试产生有差异的轨迹，然后用这些轨迹更新模型权重。验收时回到 `H0`，才能观察新权重在原运行条件下的表现。论文观察到对 `H0` 留出题和部分外部脚手架的迁移，总算力对照仍待验证。
+**权重分支：Harness-S。** 在 `H0` 采样 8 次全失败时，这组二元奖励没有相对优势。再次用同一 harness 采样，仍可能卡在原来的工具或取证步骤。于是换一组 harness 变体，让同一策略在不同指引下尝试产生有差异的轨迹，然后用这些轨迹更新模型权重。验收时回到 `H0`，才能观察新权重在原运行条件下的表现。论文观察到对 `H0` 留出题和部分外部 harness 的迁移，总算力对照仍待验证。
 
 > [!info]- Harness-S 的采样、路由与成本细节
-> 离线先从 `H0` 生成兄弟脚手架池，针对失败修改提示词、技能、上下文、记忆、钩子或工具视图；局部测试同时检查原本成功的任务，观察回归，再按变体覆盖的验证任务选择编辑父代。训练开始后固定有效变体池。
+> 离线先从 `H0` 生成兄弟 harness 池，针对失败修改提示词、技能、上下文、记忆、钩子或工具视图；局部测试同时检查原本成功的任务，观察回归，再按变体覆盖的验证任务选择编辑父代。训练开始后固定有效变体池。
 >
 > 每题先由当前策略在 `H0` 采样 8 条；至少一条成功就保留原 8 条。只有 8 条全失败时，主配置才路由到 8 个不同 sibling，各从任务初始状态运行 1 条，以救援轨迹组替换失败组。论文用二元奖励；本地若用分档奖励，不能只按成功标签推断组内奖励差异是否恢复。路由依据 `H0` 与 sibling 的配对验证轨迹、检查点行为档案、任务描述和相似任务结果汇总后的 LLM 排名。
 >
-> 更新时在同一脚手架和生成上下文下比较新旧策略对策略生成词元的概率；辅助指令和工具观察是条件上下文，不进入训练损失。H0-rescue 对照也在全失败时从 `H0` 重采 8 条替换旧组，两组都做 40 次更新；但救援触发次数不同，AppWorld Qwen3.5-4B 上 H0-rescue 为 3,616 rollouts / 97.77 GPU 小时，Harness-S 为 3,032 / 67.19，不能称为总算力匹配。
+> 更新时在同一 harness 和生成上下文下比较新旧策略对策略生成词元的概率；辅助指令和工具观察是条件上下文，不进入训练损失。H0-rescue 对照也在全失败时从 `H0` 重采 8 条替换旧组，两组都做 40 次更新；但救援触发次数不同，AppWorld Qwen3.5-4B 上 H0-rescue 为 3,616 rollouts / 97.77 GPU 小时，Harness-S 为 3,032 / 67.19，不能称为总算力匹配。
 
 > [!info] 实例：子 Agent 是否并回主循环（Anthropic，2026-10-22）
 > 如果诊断者每一步都要对照原日志，而子 Agent 的摘要经常漏掉时间戳，可以试着把查日志并回主循环。保留子 Agent 还是合并，要在同一批任务上比较完成质量、时延与上下文开销。见[什么时候拆出子智能体](#%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%E6%8B%86%E5%87%BA%E5%AD%90%E6%99%BA%E8%83%BD%E4%BD%93)。
@@ -8771,7 +8721,7 @@ L2 测学到的办法能否用在新任务上。助手先做几道需要同一�
 > - **无反馈重写与内容标记。** Guo et al., [*How Feedback-Free Self-Evolution Reshapes Agent Skills: A Systematic Study* v1](https://arxiv.org/abs/2611.25534v1)，2026-11-19，§§2–4：六个模型、三个基准；SkillsBench 30 轮重写平均降 14.6 个百分点，SkillDiff 平均升 4.8 个百分点。作者[仓库](https://github.com/LitaoGuo/How-Self-Evolution-Reshapes-Skills)含脚本和数据。
 > - **按训练信号更换任务池。** [*A-RSI: Adaptive Task Refresh for Zero-Data Multimodal Self-Improvement* v1](https://arxiv.org/html/2610.38568v1)，2026-10-28，§§3.1–3.4、5.3、6、Appendix 14、27；截至 2026-11-12 仅见 v1，[项目页](https://seerray-lab.github.io/A-RSI/)标记代码即将发布。Qwen 配置每窗 100 次更新；每次刷新从预生成 reservoir 换入 400 题并保留权重；每个续训窗口无论是否换池都重置优化器和学习率调度器。四个模型自评 AUC 约 0.50；控制器读训练日志，不读验证/测试分数。
 > - **冻结权重下的 harness 递归编辑。** [Harness² v1](https://arxiv.org/html/2610.14224v1)，2026-10-09，§§2.1、2.2.1、2.3、3.2、Appendices C、F：在线无真值验证器的编辑过程、外部基准评价、八种运行时组件、单步结果和对照定义。
-> - **兄弟脚手架救援与权重迁移。** [*Harness-S: Learning from Sibling Harnesses for Generalizable Agent Training* v1](https://arxiv.org/html/2611.04277v1)，2026-11-03，§§3.1–3.4、4.1–4.7、Appendices A–C、F、G；Appendix G 成本对照见正文折叠块。[官方仓库](https://github.com/DeepExperience/Harness-S)公开配方默认用本地 TF-IDF 余弦相似度找最近 5 条验证任务、按其平均成功率路由，关闭 profile 校准与 LLM voting；论文的 Top-8 指被路由的 sibling 数。仓库报告 CPU 契约检查完成、便携 GPU 启动器尚未完成端到端训练，不构成论文结果的复现。
+> - **兄弟 harness 救援与权重迁移。** [*Harness-S: Learning from Sibling Harnesses for Generalizable Agent Training* v1](https://arxiv.org/html/2611.04277v1)，2026-11-03，§§3.1–3.4、4.1–4.7、Appendices A–C、F、G；Appendix G 成本对照见正文折叠块。[官方仓库](https://github.com/DeepExperience/Harness-S)公开配方默认用本地 TF-IDF 余弦相似度找最近 5 条验证任务、按其平均成功率路由，关闭 profile 校准与 LLM voting；论文的 Top-8 指被路由的 sibling 数。仓库报告 CPU 契约检查完成、便携 GPU 启动器尚未完成端到端训练，不构成论文结果的复现。
 > - **子 Agent 合并的工程经验。** Anthropic, [*Building agents: When to fold subagents into your main agent loop*](https://claude.com/resources/articles/building-agents-when-to-fold-subagents-into-your-main-agent-loop)，2026-10-22。
 > - **轮内重试、三组对照、末次提交计分。** Chen et al.，arXiv v1，2026-11-25，§§3–4、图 1–2、§5.1 式 8、附录 A.1 表 6、附录 A.3。Prime Agent 的 L2 分差及其局限见表 3、§5.5 图 9–10、附录 C.7 表 14、§§6.3、6.5。CI 通过率图使用合成数字。[EvoLink-Bench](https://arxiv.org/html/2611.34400v1)
 > - **共享产物的声明、访问、主动复用与祖先链。** [GitSwarm v1](https://arxiv.org/html/2610.04862v1)，2026-10-04，§3.4、Appendices F.1–F.2：ProgramBench 中 99.9% 合格 episode 声明前序引用，94.7% 已发布贡献被下游作为 parent 或 informed_by 引用；另一分母下 79.9%–82.5% 合格自愿产物包有主动复用证据。胜者祖先链可达节点占 ProgramBench 图 81.6%–92.6%、IMOProofBench-Advanced 图 21.3%–33.0%；证明任务 759 个探针包中 583 个被打开，172 个被执行/改编并引用提供者（分母是 759，不是 583）。各分母与边定义不同，不可互换。
@@ -8927,21 +8877,21 @@ flowchart TD
 
 ### 测量时延：先拆阶段，再按请求取分位数
 
-time to first token (首 token 时延，TTFT)、完整响应时延、吞吐量和每份成功任务成本回答的是不同问题。更早输出部分文本，不一定减少总工作量。只看模型生成速度，会漏掉排队、数据访问和应用校验。
+后端的 time to first token (首词元时延，TTFT) 从请求进入应用后端计到后端收到模型首词元。完整响应时延还包括生成剩余内容和应用校验。吞吐量和每份成功报告的成本也要分别测量。
 
 下面单取一条请求来解释怎样打点。月报助手先读取已授权的汇总数据并组装上下文，再等待模型调用、生成和应用校验。预筛表中的 1.7 秒是甲在一组假设负载下的 p95，这里算的是一条请求从进入后端到结果可用的耗时。
 
-> [!example] 一条合成 trace：各阶段相加与首 token
-> 计时从请求进入后端开始。读取与上下文组装 0.12 秒，应用排队 0.08 秒，从发起模型调用到收到首 token 0.62 秒（不含前面的排队），首 token 后生成剩余内容 0.58 秒，schema 和行号校验 0.10 秒。示例假设五段串行、不重叠。
+> [!example] 一条合成 trace (追踪) 的后端计时
+> 计时从请求进入后端开始。读取与上下文组装 0.12 秒，应用排队 0.08 秒，从发起模型调用到后端收到首词元 0.62 秒，生成剩余内容 0.58 秒，schema 和行号校验 0.10 秒。示例假设五段串行，所以可直接相加。
 >
 > - 后端完成时延：0.12 + 0.08 + 0.62 + 0.58 + 0.10 = **1.50 秒**。
 > - 后端 TTFT：0.12 + 0.08 + 0.62 = **0.82 秒**。
 >
-> 后端在 0.82 秒收到首个词元，完整报告校验通过、可以交付是在 1.50 秒。实测阶段有重叠时，直接取请求进入后端和结果可用的时间戳之差。
+> 后端在 0.82 秒收到首词元，在 1.50 秒得到可交付的报告。实测阶段有重叠时，直接取对应起止点的时间戳之差。
 
 ![单条合成请求的后端时延时间线](../../ai-engineering/evaluation-and-release/resources/ai-latency-trace.svg)
 
-*各段宽度按示例持续时间成比例；TTFT 在应用收到首 token 时结束。*
+*各段宽度按示例持续时间成比例。TTFT 在应用收到首词元时结束。*
 
 线上测量时，用同一个运行标识记录每个阶段的起止时间，分别报告后端时延和客户端观测时延的 p50 与 p95（必要时加 p99）。
 
@@ -8952,7 +8902,7 @@ time to first token (首 token 时延，TTFT)、完整响应时延、吞吐量�
 
 - **分位数只算成功请求时，会把难样本排除掉。** 同一窗口里要同时报告全部任务的超时率、失败率、重试和验收通过数，否则“变快了”可能只是失败的请求没被计入。
 - **标明测量条件。** 每组测量都写明模型、提示词、检索与数据版本、服务区域、并发、输入/输出 token 长度和硬件配置，并在给定并发下报告完成请求的吞吐（如请求/秒）。尾部时延可能来自高并发下的排队，只看平均值定位不了。
-- **客户端时延另外打点。** 上例从请求进入后端开始计时。用户从点击到拿到可用报告的等待，还包括入站网络、返回网络和页面显示。
+- **客户端时延另外打点。** 流式交付的客户端 TTFT 从客户端发出请求计到它收到首词元。用户从点击到看到可用报告的完整等待，还包括入站网络、返回网络和页面显示。
 
 > [!info] 实例：自托管引擎的时延指标（vLLM，核对于 2026-11-12）
 > 应用的模型调用计时能发现变慢，却分不清时间花在引擎排队还是生成。自托管时，保留外层打点，再用 vLLM 的 `vllm:request_queue_time_seconds`、`vllm:request_prefill_time_seconds` 和 `vllm:request_decode_time_seconds` 直方图区分排队、处理输入和生成。外层时延仍用于交付验收，采集引擎指标要多维护一套监控口径。
@@ -9128,7 +9078,7 @@ flowchart LR
 | ④ 上线前容量回放 | ③ 已通过，目标硬件、运行时与端点明确 | 用代表性峰值负载和输入输出长度实测吞吐、端到端 p95 与限流 |
 | ⑤ 生产影子（可选） | ③④ 通过，生产授权、监控、值班、故障与回滚责任就绪 | 用真实载荷检查候选处理表现。执行过影子时，要通过后才能进入 ⑥ |
 | ⑥ 受控小流量 | 通过生产准入，执行过的影子检查已通过 | 少量获准用户实际使用候选，按预设窗口观察质量、时延、失败重试与费用 |
-| ⑦ 扩至全面生产 | ⑥ 已覆盖代表性的真实峰值窗口（月报助手是月末），真实表现和完整 TCO 都达标 | 扩量后延续同一监控口径，触发停止门槛时回退 |
+| ⑦ 扩至全面生产 | ⑥ 已覆盖代表性的真实峰值窗口（月报助手是月末），真实表现和完整 TCO 都达标 | 扩量后延续同一监控口径，触发停止门槛时先停止候选的新请求，再按[回退条件](#%E5%9B%9E%E6%BB%9A%E5%8F%AA%E6%81%A2%E5%A4%8D%E5%B9%B3%E5%8F%B0%E7%AE%A1%E7%90%86%E7%9A%84%E9%83%A8%E5%88%86)处理 |
 
 > [!info] 实例：真实端点测试的凭据与支出控制（OpenAI，核对于 2026-11-12）
 > 开发者可以用个人身份跑一次合成测试。共享应用继续用这份凭据，会受该人员权限变更影响。OpenAI 建议应用使用项目服务账号，按“替换 → 验证 → 撤销”的顺序轮换密钥。硬支出上限在已跟踪的费用触顶时停止受影响的 API 流量。② 阶段仍要有人负责查看用量并能主动停测。
@@ -9149,8 +9099,8 @@ CI 诊断助手的 A（提示词 p12）正在服务，B（提示词 p13）到了
 
 | 小流量观测 | 动作 |
 |---|---|
-| 确认系统实际执行了越权读取或写入 | 立即停止 B 的流量，恢复 A。按授权规则正确拒绝的 403 不算越权 |
-| 没有越权，但已触发预设的质量、服务或成本回滚条件 | 停止 B 的流量，恢复 A，保留调查证据 |
+| 确认系统实际执行了越权读取或写入 | 立即停止向 B 发送新请求。[确认 A 能安全承接](#%E5%9B%9E%E6%BB%9A%E5%8F%AA%E6%81%A2%E5%A4%8D%E5%B9%B3%E5%8F%B0%E7%AE%A1%E7%90%86%E7%9A%84%E9%83%A8%E5%88%86)后恢复 A，否则转入预定人工流程。符合授权规则的 `403` 记为正确拒绝 |
+| 没有越权，但已触发预设的质量、服务或成本回滚条件 | 停止向 B 发送新请求，保留调查证据，再按同一回退条件恢复 A 或转入预定人工流程 |
 | 没触发回滚条件，也还没满足放量条件 | 维持当前小流量，不扩量。核验没完成就继续预定核验；已完成却不达标，就调查原因 |
 | 独立核验完成，质量、服务与成本都达到预设放量门槛 | 进入下一阶段放量，继续监控 |
 
@@ -9336,8 +9286,8 @@ B 预定核验 20 个任务，若眼下只取得 12 个可信标签，且没有�
 接回运行主线的退款案例。客户要求对订单 `O-73` 的原支付 `P-73` 退款 20.00 USD。少量请求可由客服查资格、征得确认后操作。固定工作流沿用这条路径。若支付方已退了首笔却没有返回回执，余额足够时换键重发可能再退 20.00 USD。自动化必须能找回原操作，并把“等待核实”告知客户。
 
 1. **把口头请求变成可确认的方案。** 模型可以解析意图和解释步骤，应用查身份、订单归属、当前政策和资格。客户确认的是包含订单、原支付、金额和币种的 `Q-204`。金额或目标变化时，重新确认具体方案。见[动作放行的几道关](#22.%20%E6%A8%A1%E5%9E%8B%E6%8F%90%E5%87%BA%20create_issue%20%E5%90%8E%EF%BC%8C%E5%BA%94%E7%94%A8%E8%A6%81%E8%BF%87%E5%93%AA%E5%87%A0%E9%81%93%E5%85%B3%E6%89%8D%E8%83%BD%E6%94%BE%E8%A1%8C%EF%BC%9F)。
-2. **先留下能恢复的操作，再写入。** 消费确认与保存 `R-204`、原参数和幂等键 `K-R204` 在同一事务里完成。20.00 USD 按美分记为 `amount=2000`。获准发送时登记意图，再调用支付方。这样即使 worker 改换，也能从[应用的权威记录](#26.%20%E4%B8%80%E6%AC%A1%20AI%20%E8%BF%90%E8%A1%8C%E6%96%AD%E7%BA%BF%E6%88%96%E5%B4%A9%E6%BA%83%E5%90%8E%EF%BC%8C%E5%87%AD%E4%BB%80%E4%B9%88%E6%81%A2%E5%A4%8D%EF%BC%9F)找回原操作。
-3. **超时后继续跟踪这笔操作。** `R-204` 进入 `effect_unknown`，带着原参数和原键转只读对账。找到匹配的退款对象后，根据支付方核实的状态告诉客户已退款或仍在处理。只有满足支付方去重窗口与发送前提时才同键重放。Stripe API v1 的键至少保留 24 小时，不能确认前提时继续对账或交人工。见[退款的外部写入与对账](#29.%20%E9%80%80%E6%AC%BE%E8%AF%B7%E6%B1%82%E8%B6%85%E6%97%B6%E5%90%8E%EF%BC%8C%E6%80%8E%E6%A0%B7%E6%9F%A5%E6%B8%85%E7%BB%93%E6%9E%9C%E8%80%8C%E4%B8%8D%E9%87%8D%E5%A4%8D%E9%80%80%E6%AC%BE%EF%BC%9F)。
+2. **先留下能恢复的操作，再写入。** [确认事务](#%E7%A1%AE%E8%AE%A4%E6%80%8E%E6%A0%B7%E7%BB%91%E5%AE%9A%E4%B8%80%E4%BB%BD%E4%B8%8D%E5%8F%AF%E5%8F%98%E6%96%B9%E6%A1%88%EF%BC%9F)把客户对 `Q-204` 的确认标为已用，同时保存退款操作 `R-204`、原参数和幂等键 `K-R204`。20.00 USD 按美分记为 `amount=2000`。获准发送时先登记意图，再调用支付方。
+3. **超时后继续跟踪这笔操作。** 等待支付方回执超时，运行 `run-o73-1` 进入 [`effect_unknown`](#%E9%80%80%E6%AC%BE%E8%BF%90%E8%A1%8C%E4%BC%9A%E7%BB%8F%E8%BF%87%E5%93%AA%E4%BA%9B%E7%8A%B6%E6%80%81%EF%BC%9F)，沿用 `R-204` 只读对账。找到匹配的退款对象后，根据核实的状态通知客户。只有满足[同键重放的全部前提](#%E5%90%8C%E9%94%AE%E9%87%8D%E6%94%BE%E8%A6%81%E6%BB%A1%E8%B6%B3%E5%93%AA%E4%BA%9B%E5%89%8D%E6%8F%90%EF%BC%9F)才可重发，否则继续对账或交人工。
 
 发布前用同一订单演练重复提交、资格边界、政策冲突和“退款已执行但回执丢失”，核对只产生一笔获准的退款。工具失败或结果未知时，要测系统是否保留操作记录并给出恢复入口。线上把状态迁移关联到交易 ID，原始个人和支付数据留在受控来源。
 
@@ -9376,8 +9326,8 @@ sequenceDiagram
         A-->>C: 发送错误响应
     else 改用 void 的一种可能顺序
         H->>P: 发起 persist(change)
-        H-->>A: 返回 200，写入仍未结束
-        A-->>C: 发送成功响应
+        H-->>A: 返回 { status: 200 }<br/>写入仍未结束
+        A-->>C: 发送 HTTP 200
         Note over P: 写入随后失败<br/>Promise reject
         Note over A,H: 处理函数已返回<br/>失败无法更正已发的响应
     end

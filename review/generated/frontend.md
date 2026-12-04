@@ -351,15 +351,26 @@ console.log("end");
 
 仍用用户实际点击“最早优先”这一次操作。为了看清检查点，在排序监听器 A 里加上刚才的微任务和计时器，再加一个只记日志的监听器 B，排在 A 之后。
 
-1. A 同步把 May → April 改成 April → May，并把两个按钮的 `aria-pressed` 从 `true`/`false` 换成 `false`/`true`。A 返回时 DOM 已经更新，画面还要等渲染。
-2. 这次点击由浏览器发起，A 返回后外面没有仍在执行的脚本。于是浏览器在**同一次点击任务内**排空微任务，顺序仍是 Promise reaction、`queueMicrotask()` 的回调、reaction 运行中新加的回调。
-3. 排空后恢复事件分发，B 才运行。整个点击任务结束再走一次任务边界检查点，然后才选其他任务。这时渲染和计时器都有可能已在等待，谁先仍由队列选择决定。
+A 返回时，DOM 已按 April → May 排好，两个按钮的 `aria-pressed` 也已互换，画面还要等渲染。下图对照两种点击在 A 返回时的调用栈，说明为什么 B 会排在微任务前面或后面。
+
+~~~mermaid
+%%{init: {"flowchart": {"rankSpacing": 32, "nodeSpacing": 34, "wrappingWidth": 300}}}%%
+flowchart TD
+  A["监听器 A 更新 DOM、排入微任务后返回"] --> S{"调用栈<br/>为空吗？"}
+  S -->|"浏览器派发，栈已空"| M1["在同一次点击任务内<br/>排空微任务"]
+  M1 --> B1["恢复事件分发，运行 B"]
+  S -->|"脚本调用 .click()，栈未空"| B2["继续事件分发，运行 B"]
+  B2 --> C[".click() 返回<br/>外层脚本继续运行"]
+  C --> M2["外层脚本结束，栈变空<br/>排空微任务"]
+  B1 --> T["当前任务结束<br/>再次检查微任务队列"]
+  M2 --> T
+~~~
+
+两条路径都按前例的入队顺序运行 A 安排的微任务。实际点击时，B 返回后也经过检查点。本例 B 只记日志，此时微任务队列已空。当前任务结束后，渲染任务和计时器任务谁先执行仍取决于队列选择。
 
 #### 脚本调用 `.click()` 时为什么不同
 
-A 的微任务先于 B，前提是 A 返回时调用栈已空。如果点击由脚本调用 `element.click()` 同步触发，A 返回时外层脚本还在栈上。A、B 先运行完，`.click()` 返回，等外层脚本也结束时才排空微任务。
-
-所以同一组监听器，真实用户点击时“A 的微任务在 B 之前”，脚本 `.click()` 时“A、B 都在微任务之前”。测试里用 `.click()` 模拟点击、又依赖微任务时序的代码，可能观察到与真实点击不同的顺序。
+`element.click()` 在调用它的脚本内同步分发事件，因此分发过程中这个调用者始终在栈上。测试里用 `.click()` 模拟点击、又依赖微任务时序的代码，可能观察到与真实点击不同的顺序。
 
 ### 计时器：`setTimeout(0)` 与已兑现的 Promise 各等什么
 
@@ -609,7 +620,17 @@ console.log(JSON.stringify({ literal, visibleLines }));
 
 #### 输入框的 value：默认值与当前值
 
-报表筛选框初始显示 May。应用要能改下次重置时的默认值，同时保留用户正在输入的内容。`value` attribute 提供默认值，`input.value` 保存当前值。开始时两者一起变。用户输入或脚本写 `input.value` 后，HTML 会设上 dirty value flag (值已修改标记)，此后改 attribute 只改默认值。`form.reset()` 把当前值恢复为默认值并清除标记。
+报表筛选框初始显示 May。应用要能改下次重置时的默认值，同时保留用户正在输入的内容。`input.defaultValue` 反射 `value` attribute，`input.value` 是当前值。用户输入或脚本写入当前值时会设置 dirty value flag (值已修改标记)。标记未设时，修改 attribute 会让当前值跟着默认值一起变。标记设上后，修改 attribute 只会更新默认值。下图用同一个输入框演示两种情况，以及 `form.reset()` 怎样恢复当前值并清除标记。
+
+~~~mermaid
+%%{init: {"flowchart": {"rankSpacing": 28, "wrappingWidth": 340}}}%%
+flowchart TD
+  A["初始或重置后<br/>默认 May · 当前 May · dirty 未设"]
+  A -->|"value attribute 改为 April"| B["默认 April · 当前 April · dirty 未设"]
+  B -->|"写 input.value 为 Ada"| C["默认 April · 当前 Ada · dirty 已设"]
+  C -->|"value attribute 改回 May"| D["默认 May · 当前 Ada · dirty 已设"]
+  D -->|"form.reset()"| A
+~~~
 
 ~~~html
 <form id="filter-form">
@@ -632,8 +653,6 @@ console.log(JSON.stringify({ beforeEdit, afterEdit, afterReset }));
 // {"beforeEdit":["April","April"],"afterEdit":["Ada","May"],
 //  "afterReset":["May","May"]}
 ~~~
-
-`defaultValue` property 反射的正是 `value` attribute。
 
 #### 布尔属性只看存不存在
 
@@ -971,14 +990,7 @@ controls.addEventListener("click", (event) => {
 
 下面单独做一张可移动的 May 报表卡片，关注用户用鼠标、手指或笔按住并拖出卡片的情况。若只在卡片上监听鼠标移动和松开，出界后就可能收不到事件。用统一的指针事件，再让卡片捕获发起拖动的那根指针，拖出卡片后也能继续更新位置。
 
-Pointer Events (指针事件)把鼠标、触摸和笔统一成 `pointer*` 事件。一次拖动有一个开始和三种结束：
-
-- `pointerdown` 开始，可调用 `setPointerCapture(pointerId)`，让这个指针的后续事件都发给被拖元素，即使指针移出了它。
-- `pointerup`：正常松开。
-- `pointercancel`：系统接管手势，例如转成页面滚动。
-- `lostpointercapture`：捕获被释放时派发，包括 `pointerup` 或 `pointercancel` 之后的自动释放，也包括意外丢失捕获。
-
-结束事件要按 `pointerId` 匹配当前拖动，避免另一根手指或过期事件结束这次拖动。指针坐标有三个参照系：
+Pointer Events (指针事件)把鼠标、触摸和笔统一成 `pointer*` 事件。`setPointerCapture(pointerId)` 让这根指针的后续事件继续发给卡片。移动和结束都要匹配当前的 `pointerId`，避免另一根指针干扰拖动。指针坐标有三个参照系：
 
 | 属性 | 参照系 | 回答的问题 |
 |---|---|---|
@@ -986,7 +998,21 @@ Pointer Events (指针事件)把鼠标、触摸和笔统一成 `pointer*` 事件
 | `pageX / pageY` | 文档 | 指针在页面内容坐标中的哪里 |
 | `screenX / screenY` | 屏幕 | 指针相对设备显示区域的位置 |
 
-卡片放在定位容器里。当容器不滚动、未缩放和旋转时，指针在视口里的位移就是卡片在容器里要加上的位移。按下时保存两份起点，指针的 `clientX` / `clientY`，以及卡片的 `offsetLeft` / `offsetTop`。例如卡片从 `(0, 0)` 开始，指针由 `(100, 60)` 移到 `(128, 76)`，卡片就写到 `(28, 16)`。有变换或滚动时，要先统一坐标参照。卡片起点怎样测，见[几何 API 一章](#offsetLeft%20%E7%9B%B8%E5%AF%B9%E8%B0%81%EF%BC%9AoffsetParent%20%E7%9A%84%E4%B8%89%E7%A7%8D%E6%83%85%E5%86%B5)。
+卡片放在定位容器里。当容器不滚动、未缩放和旋转时，指针在视口里的位移就是卡片在容器里要加上的位移。按下时保存两份起点，指针的 `clientX` / `clientY`，以及卡片的 `offsetLeft` / `offsetTop`。有变换或滚动时，要先统一坐标参照。卡片起点怎样测，见[几何 API 一章](#offsetLeft%20%E7%9B%B8%E5%AF%B9%E8%B0%81%EF%BC%9AoffsetParent%20%E7%9A%84%E4%B8%89%E7%A7%8D%E6%83%85%E5%86%B5)。
+
+正常松手会触发 `pointerup`，系统接管手势时可能触发 `pointercancel`。若拖动中先收到 `lostpointercapture`，说明捕获已提前释放。下图对照指针从 `(100, 60)` 移到 `(128, 76)` 后，这三种结束怎样改变卡片的位置。
+
+~~~mermaid
+%%{init: {"flowchart": {"rankSpacing": 30, "nodeSpacing": 32, "wrappingWidth": 290}}}%%
+flowchart TD
+  A["卡片在 (0, 0)，drag = null"]
+  A -->|"有效的 pointerdown"| B["记录指针起点 (100, 60) 和卡片起点<br/>调用 setPointerCapture(pointerId)"]
+  B -->|"pointermove，指针移到 (128, 76)"| C["卡片移到 (28, 16)"]
+  C -->|"pointerup"| D["清空 drag<br/>保留 (28, 16)"]
+  C -->|"pointercancel 或先收到<br/>lostpointercapture"| E["清空 drag<br/>恢复 (0, 0)"]
+~~~
+
+浏览器处理完 `pointerup` 或 `pointercancel` 会自动释放捕获。若随后收到 `lostpointercapture`，此时 `drag` 已清空，处理器直接返回。
 
 ~~~html
 <div id="report-canvas">
@@ -1049,7 +1075,7 @@ card.addEventListener("keydown", (event) => {
 });
 ~~~
 
-同一次拖动以 `drag.pointerId` 为准。正常松开时，`pointerup` 先清空 `drag`，卡片留在 `(28, 16)`，接着到来的 `lostpointercapture` 看到没有当前拖动就返回。若先收到 `pointercancel` 或意外丢失捕获，卡片回到 `(0, 0)`。方向键则走单独的路径，每次 `keydown` 移 8 个 CSS 像素，按住 Shift 时移 24 个。`preventDefault()` 阻止这些方向键再滚动页面。
+方向键走单独的路径，每次 `keydown` 移 8 个 CSS 像素，按住 Shift 时移 24 个。`preventDefault()` 阻止这些方向键再滚动页面。
 
 `touch-action: none` 禁止从卡片上开始的平移和缩放，否则触摸拖动会被浏览器当作滚动并触发 `pointercancel`。它只放在确实需要拖动的小控件上，页面其余区域照常滚动。同理，`contextmenu`、`selectstart` 的默认动作可以在特定的自定义交互上取消，但全页禁用右键菜单或文字选择会拿走浏览器本身的操作，也起不到任何安全作用。
 
@@ -1899,7 +1925,7 @@ function initializeReportControls() {
 
 `pushState()` 的第一个参数可以把普通对象等可结构化克隆的值随历史项保存。切换到这项时从 `event.state` 读，平时可从 `history.state` 读。本例传 `null`，排序的来源始终是 URL。
 
-用户继续后退到另一个文档时，浏览器可能从 back/forward cache (前进/后退缓存)恢复整个旧页面，包括当时的 DOM 和 JavaScript 状态。重新加载时，HTTP 缓存可以提供旧响应，再由浏览器建立文档。页面怎样感知恢复，见[浏览器能把状态存在哪里，标签页和窗口之间怎样互相通知？](#47.%20%E6%B5%8F%E8%A7%88%E5%99%A8%E8%83%BD%E6%8A%8A%E7%8A%B6%E6%80%81%E5%AD%98%E5%9C%A8%E5%93%AA%E9%87%8C%EF%BC%8C%E6%A0%87%E7%AD%BE%E9%A1%B5%E5%92%8C%E7%AA%97%E5%8F%A3%E4%B9%8B%E9%97%B4%E6%80%8E%E6%A0%B7%E4%BA%92%E7%9B%B8%E9%80%9A%E7%9F%A5%EF%BC%9F)。
+用户继续后退到另一个文档时，浏览器可能从 back/forward cache (前进/后退缓存，BFCache) 恢复整个旧页面，包括当时的 DOM 和 JavaScript 状态。重新加载时，HTTP 缓存可以提供旧响应，再由浏览器建立文档。[页面恢复时怎样重连和对账](#%E9%A1%B5%E9%9D%A2%E7%A6%BB%E5%BC%80%E5%92%8C%E8%BF%94%E5%9B%9E%E6%97%B6%EF%BC%8C%E5%85%B3%E9%97%AD%E9%80%9A%E9%81%93%E5%B9%B6%E9%87%8D%E6%96%B0%E5%AF%B9%E8%B4%A6)
 
 ### 只改片段时发生什么
 
@@ -2203,7 +2229,7 @@ cancel.addEventListener("click", () => {
 
 超时和离页只结束页面这一侧的等待：
 
-- **离页时调用 `dispose()`。** 它清掉计时器，以本地错误结束所有等待；之后才到的 Android 回复或 Apple Promise 结果，因为 `id` 已不在 `pending` 里而被丢弃。使用 BFCache 时，页面恢复后重建代号和通道，不沿用旧的等待项。
+- **离页时调用 `dispose()`。** 它清掉计时器，以本地错误结束所有等待。随后到达的 Android 回复或 Apple Promise 结果会被丢弃，因为对应的 `id` 已从 `pending` 清除。页面从 back/forward cache (前进/后退缓存，BFCache) 恢复后，分配新的页面实例代号并重建通道。
 - **没收到回复不等于没发生。** 宿主可能已经打开了详情。有业务副作用的操作要另定取消、查状态或幂等策略，不能自动盲目重放。
 - **宿主也要清理。** 更换或销毁 WebView 时撤销 handler，取消对旧页面的回调，释放等待对象。
 
@@ -2489,7 +2515,11 @@ May 的 `r-104`、April 的 `r-103` 仍是脚本用来识别记录的 `data-id`�
 </tbody>
 ~~~
 
-四列表格里，第一行写满四个单元格；第二行的第一列已被 `Q2` 占住，所以只写三个。若第二行仍写四个，最后一个会被挤到第五列，整列错位。`scope="rowgroup"` 说明 `Q2` 是整个 `tbody` 的标题。
+下图把每个 `tr` 写入的单元格与最终格位对齐，说明 April 行为什么少写一个单元格。
+
+![Q2 占住 May 和 April 两行的第一列，April 行的三个单元格从第二列开始](../../frontend/html-css/resources/table-rowspan-quarter.svg)
+
+若 April 行仍写四个单元格，最后一个会落到第五列。`scope="rowgroup"` 说明 `Q2` 是整个 `tbody` 的标题。
 
 #### 窄屏上让表格自己横向滚动
 
@@ -2709,8 +2739,6 @@ HTML 和 URL 只规定怎样把选择编码成 `name=value`，不规定 `region=
 
 换到独立的通知邮箱表单，专看同一个输入框怎样从出错走到修正。靠 `required` 和 `type="email"`，浏览器已经能拦下空值或格式不符的提交。若希望提示留在字段旁，用户修改时也能看到反馈，可以接管浏览器的提示。`invalid` 事件报告哪个控件没通过约束，取消这个事件会关掉浏览器自己的提示，拦截仍然生效。
 
-一次空值提交应该显示“请输入通知邮箱”，把焦点带回输入框。用户进一步输入时，反馈从“缺值”变成“格式不符”，随后变成“格式有效”。若用户是在邮箱框里按 Enter 提交，焦点可能一直在输入框，此时也需要报告更新。
-
 ~~~html
 <form action="/notification-settings" method="post">
   <label for="email">Notification email</label>
@@ -2759,14 +2787,18 @@ email.addEventListener("input", () => {
 });
 ~~~
 
-`validity` 提供错因，`aria-invalid` 报告字段是否出错，实时区域提供可读的反馈文字。首次提交失败后，后续输入才会更新反馈。多字段表单可以把焦点移到第一个无效字段，或者移到列有全部错误的摘要。
+`validity` 提供错因，`aria-invalid` 报告字段是否出错，实时区域提供可读的反馈文字。下图从一次空值提交开始，说明何时开始随输入更新提示，以及焦点何时回到邮箱框。
 
-| 时刻 | 字段值 | 可见与程序化状态 | 焦点 |
-| --- | --- | --- | --- |
-| 初始 | 空 | 显示帮助文字和占位样例，反馈为空，尚无 `aria-invalid` | 由用户决定 |
-| 提交空值后 | 空 | `valueMissing` 为真，显示 `Enter your notification email.`，设置 `aria-invalid="true"` | 回到邮箱字段 |
-| 输入 `person@` | `person@` | `typeMismatch` 为真，更新为 `Enter a valid email address.`，保留 `aria-invalid="true"` | 留在字段 |
-| 改成 `team@example.com` | `team@example.com` | `validity.valid` 为真，更新为 `Email format looks valid.`，移除 `aria-invalid` | 留在字段，可继续 Tab |
+~~~mermaid
+%%{init: {"flowchart": {"rankSpacing": 30, "wrappingWidth": 380}}}%%
+flowchart TD
+  A["初始值为空，无反馈，无 aria-invalid"]
+  A -->|"空值提交触发 invalid<br/>启用随输入更新反馈"| B["valueMissing · 设置 aria-invalid = true<br/>Enter your notification email.<br/>写入反馈后聚焦邮箱框"]
+  B -->|"输入 person@"| C["typeMismatch · 保留 aria-invalid = true<br/>Enter a valid email address."]
+  C -->|"改成 team@example.com"| D["validity.valid · 移除 aria-invalid<br/>Email format looks valid."]
+~~~
+
+若在邮箱框里按 Enter，焦点可能一直在框内，反馈仍会通过实时区域更新。后续输入无需再次移动焦点。多字段表单可以聚焦第一个无效字段，或者聚焦列出全部错误的摘要。
 
 修正后再次提交，字段满足浏览器约束，表单按默认行为 POST 到服务器。`Email format looks valid.` 确认的是输入格式，通知设置要等服务器校验和保存成功后才能确认。
 
@@ -3638,21 +3670,18 @@ Flex 和 Grid 项目的 `min-width`、`min-height` 默认是 `auto`。在下面�
 </section>
 ~~~
 
-Grid 先按 `min(100%, 15rem)` 给列定下限，再数这样的列和 `gap` 能放几组。主栏至少有 `15rem` 宽时，下限就是 `15rem`。容器比一列还窄时，下限退到容器宽度。卡片是 `.cards` 的直接子项，按顺序放进格子。`auto-fit` 折叠未用的列，余下的列再用 `1fr` 平分空间。
+Grid 先按 `min(100%, 15rem)` 给列定下限，再数这样的列和 `gap` 能放几组。容器比 `15rem` 窄时，下限退到容器宽度。卡片是 `.cards` 的直接子项，按顺序放进格子。`auto-fit` 和 `auto-fill` 算出的重复次数相同，剩余空间由仍占位的 `1fr` 轨道平分。
 
 > [!example] 880px 主栏里的列数
 > 根字号 `16px`，轨道下限 `15rem = 240px`，间距 `16px`。
 >
-> - 3 列需要 `3 × 240 + 2 × 16 = 752px`，放得下；4 列需要 `4 × 240 + 3 × 16 = 1008px`，放不下。所以最多 3 列。
-> - 三张卡片：每列 `(880 − 2 × 16) ÷ 3 ≈ 282.67px`。第四张会进入下一行。
-> - 两张卡片：仍能容纳 3 条重复轨道，但 `auto-fit` 折叠没有项目的第三条轨道及其相邻间距，两列各 `(880 − 16) ÷ 2 = 432px`。
-> - 主栏缩到 `220px`：`min(100%, 15rem)` 取 `220px`，单列轨道宽 `220px`。
+> 3 列需要 `3 × 240 + 2 × 16 = 752px`，放得下；4 列需要 `4 × 240 + 3 × 16 = 1008px`，第四张卡片要换行。下图对照空轨道是否还占着宽度和间距，以及主栏窄到 `220px` 时怎样排。
+>
+> ![880px 主栏中，auto-fill 保留空轨道，auto-fit 折叠空轨道及相邻间距；窄容器只放一列](../../frontend/html-css/resources/grid-auto-repeat-track-widths.svg)
 >
 > headless Chrome `157.0.8103.51` 实测：三张各约 `282.66px`，两张各 `432px`，`220px` 容器中轨道 `220px`。
 
 轨道宽度和卡片自身的尺寸约束是两回事：卡片若写了 `min-inline-size: 300px`，在 `220px` 轨道里仍会撑到 `300px` 并溢出轨道（同一探针实测）。
-
-`auto-fill` 和 `auto-fit` 算出的重复次数相同，区别只在空轨道：`auto-fill` 保留空轨道的位置，两张卡片后留出一个空槽，卡片不被拉宽；`auto-fit` 折叠空轨道，让现有卡片伸展。
 
 ### 对齐与流内居中
 
@@ -3728,7 +3757,7 @@ Grid 版把项目在格内两个方向对齐；Flex 版分别沿主轴和交叉�
 | `display` | 生成什么盒子，内部怎样排布？ | `block`、`flex`、`grid` 选择盒子类型和内部布局；`none` 不为元素及其后代生成盒子 |
 | `position` | 盒子是否保留流中位置，偏移怎样解释？ | `relative` 保留原位置再视觉偏移；`absolute` 脱离普通流 |
 | containing block (包含块) | 定位坐标相对哪个矩形计算？ | 卡片为徽标提供偏移的参照 |
-| stacking context (堆叠上下文) | 哪些盒子作为一组参与前后绘制？ | 组内先排序，再由父级把整个组和别人比较 |
+| stacking context (层叠上下文) | 哪些盒子作为一组参与前后绘制？ | 组内先排序，再由父级把整个组和别人比较 |
 
 偏移用 inset properties (偏移属性) 表达：物理方向的 `top`、`right`、`bottom`、`left`，或逻辑方向的 `inset-block-start`、`inset-inline-end` 等；`inset` 是四边的简写。padding edge 是 padding box 的外缘。`display: none` 怎样影响布局、焦点和读屏，见[隐藏内容时各受什么影响](#16.%20%E9%9A%90%E8%97%8F%E5%86%85%E5%AE%B9%E6%97%B6%EF%BC%8C%E5%B8%83%E5%B1%80%E3%80%81%E6%8C%87%E9%92%88%E3%80%81%E7%84%A6%E7%82%B9%E5%92%8C%E8%AF%BB%E5%B1%8F%E5%90%84%E5%8F%97%E4%BB%80%E4%B9%88%E5%BD%B1%E5%93%8D%EF%BC%9F)。
 
@@ -3772,7 +3801,7 @@ Grid 版把项目在格内两个方向对齐；Flex 版分别沿主轴和交叉�
 
 ![卡片 padding box 与绝对定位徽标的尺寸、边距和计算坐标](../../frontend/html-css/resources/css-position-badge-containing-block.svg)
 
-Grid 容器建立包含块时，绝对定位子项还可以通过 `grid-area` 等放置属性改用其中一个网格区域。对于接下来要盖住整个视口的 `fixed` 遮罩，沿祖先链查的是**固定定位包含块**。普通的 `position: relative` 只为 `absolute` 提供参照。以下属性可为两者都建立包含块，并且还会创建堆叠上下文。
+Grid 容器建立包含块时，绝对定位子项还可以通过 `grid-area` 等放置属性改用其中一个网格区域。对于接下来要盖住整个视口的 `fixed` 遮罩，沿祖先链查的是**固定定位包含块**。普通的 `position: relative` 只为 `absolute` 提供参照。以下属性可为两者都建立包含块，并且还会创建 stacking context。
 
 - `transform` 或 `perspective` 不为 `none`。
 - `filter` 不为 `none`，根元素除外。
@@ -3856,14 +3885,14 @@ Grid 容器建立包含块时，绝对定位子项还可以通过 `grid-area` �
 .other { z-index: 2; background: #cfe2fa; }
 ~~~
 
-`z-index` 只在同一个堆叠上下文里比较。`.stage` 的 `position: relative` 给子元素提供坐标，`z-index` 仍是 `auto`，所以这一层不建堆叠上下文。`.shell` 和 `.other` 各自建组，在根上下文里比较 `1` 与 `2`。图左画出所属关系，右侧上下两幅只改变 `.shell` 的 `z-index`，图顶则画出下文要用的 top layer (顶层)。
+`z-index` 只在同一个 stacking context 里比较。`.stage` 的 `position: relative` 给子元素提供坐标，`z-index` 仍是 `auto`，所以这一层沿用根上下文。`.shell` 和 `.other` 各自建组，在根上下文里比较 `1` 与 `2`。图左画出所属关系，右侧上下两幅只改变 `.shell` 的 `z-index`，图顶则画出下文要用的 top layer (顶层)。
 
-![.stage 内 .shell（z-index 1，建立堆叠上下文）包含 .dialog（z-index 9999），兄弟 .other 为 z-index 2；外层上下文只比较 1 与 2，蓝色 .other 盖住紫色弹窗，改为 z-index 3 后弹窗可见；top layer 画在整个文档之上](../../frontend/html-css/resources/css-stacking-context-z-index.svg)
+![.shell 建立层叠上下文，包含 z-index 为 9999 的 .dialog。外层比较 .shell 的 1 和 .other 的 2，蓝色 .other 盖住紫色弹窗。把 .shell 改为 3 后弹窗可见。Top layer 画在整个文档之上](../../frontend/html-css/resources/css-stacking-context-z-index.svg)
 
 把 `.dialog` 再加大仍只影响 `.shell` 组内。若这个局部结构允许整组抬高，就把 `.shell` 改到 `3`，整组会画在 `.other` 的 `2` 上方。也可以调整结构，让浮层和它要盖住的盒子在同一层比较。
 
-> [!info] 常见的堆叠上下文创建条件
-> 定位盒配非 `auto` 的 `z-index`；`fixed` 或 `sticky`（即使 `z-index: auto`）；Flex/Grid 项目配非 `auto` 的 `z-index`；非 `none` 的 `transform`、`perspective` 或 `filter`；小于 `1` 的 `opacity`；`isolation: isolate`；`contain: layout` 或 `contain: paint`。`will-change` 只有在它指向的属性本来就会产生这些效果时，才提前建立包含块或堆叠上下文。这些条件不都会建立包含块：例如 `opacity` 只建堆叠上下文。
+> [!info] 哪些条件会创建 stacking context
+> 常见条件包括带非 `auto` 层级的定位盒或 Flex/Grid 项目、`fixed` 或 `sticky`（包括 `z-index: auto`）、非 `none` 的 `transform`、`perspective` 或 `filter`、小于 `1` 的 `opacity`、`isolation: isolate`，以及 `contain: layout` 或 `contain: paint`。`will-change` 可提前创建所指属性会建立的包含块或 stacking context。`opacity` 小于 `1` 时只建立 stacking context。
 
 若浮层需要盖过整个页面，可以移到文档根部，由应用协调各浮层的顺序。原生 `<dialog>` 调用 `showModal()` 和显示 popover 则使用浏览器的顶层，绘制时绕开祖先裁切和堆叠限制。导出弹窗要让用户专注于当前操作，可以用模态对话框限制背景交互。背景仍要可操作时，可以用非模态 popover。两者仍要有清楚的名称和关闭入口。
 
@@ -3874,7 +3903,7 @@ Grid 容器建立包含块时，绝对定位子项还可以通过 `grid-area` �
 | 兄弟节点被推开或覆盖 | 普通流位置；绝对定位的包含块 |
 | `fixed` 遮罩没铺满视口 | 祖先上的 `transform`、`perspective`、`filter`、`contain` |
 | sticky 不贴边 | 偏移是否非 `auto`；最近滚动容器；包含块剩余空间 |
-| 高 `z-index` 元素仍被遮住 | 实际参与比较的祖先堆叠上下文及其层级 |
+| 高 `z-index` 元素仍被遮住 | 实际参与比较的祖先 stacking context 及其层级 |
 | 浮动没有计入父元素高度 | [BFC 与浮动](#%E7%88%B6%E7%BA%A7%E4%B8%BA%E4%BB%80%E4%B9%88%E5%8C%85%E4%B8%8D%E4%BD%8F%E6%B5%AE%E5%8A%A8%E7%9A%84%E5%BE%BD%E6%A0%87) |
 
 ### 下一步：尺寸不再固定时
@@ -3886,7 +3915,7 @@ Grid 容器建立包含块时，绝对定位子项还可以通过 `grid-area` �
 > - **top layer 绘制顺序**（“z-index 为什么还在下面”）：W3C CSS Positioned Layout Level 4，Working Draft 2025-10-07，§§3.1、4，<https://www.w3.org/TR/css-position-4/>。
 > - **`display: none`、blockification**（“先分清四个问题”“position 的五个值”）：W3C CSS Display Module Level 3，Candidate Recommendation Draft 2026-06-05，§§2.5、2.7，<https://www.w3.org/TR/css-display-3/>。
 > - **Flex/Grid 项目的 `z-index` 与绝对定位、Grid 容器作包含块**（堆叠条件 callout、“包含块”）：W3C CSS Flexible Box Layout Module Level 1，Candidate Recommendation Draft 2025-10-14，§§4.1、4.3，<https://www.w3.org/TR/css-flexbox-1/>；CSS Grid Layout Module Level 1，Candidate Recommendation Draft 2025-03-26，§§6.5、9.1、9.2，<https://www.w3.org/TR/css-grid-1/>。
-> - **`transform`、`perspective`、`contain` 建立包含块与堆叠上下文**（“包含块”与堆叠条件 callout）：W3C CSS Transforms Module Level 1，Candidate Recommendation 2019-02-14，§3，<https://www.w3.org/TR/css-transforms-1/>；CSS Transforms Module Level 2，Working Draft 2021-11-09，§8，<https://www.w3.org/TR/css-transforms-2/>；CSS Containment Module Level 2，Working Draft 2022-09-17，§§3.2、3.4，<https://www.w3.org/TR/css-contain-2/>。
+> - **`transform`、`perspective`、`contain` 建立包含块与 stacking context**（“包含块”与“哪些条件会创建 stacking context”）：W3C CSS Transforms Module Level 1，Candidate Recommendation 2019-02-14，§3，<https://www.w3.org/TR/css-transforms-1/>；CSS Transforms Module Level 2，Working Draft 2021-11-09，§8，<https://www.w3.org/TR/css-transforms-2/>；CSS Containment Module Level 2，Working Draft 2022-09-17，§§3.2、3.4，<https://www.w3.org/TR/css-contain-2/>。
 > - **`filter`、`will-change`、`opacity`、`isolation`**（同上）：W3C Filter Effects Module Level 1，Working Draft 2018-12-18，§5，<https://www.w3.org/TR/filter-effects-1/>；CSS Will Change Module Level 1，Candidate Recommendation Draft 2022-05-05，§2，<https://www.w3.org/TR/css-will-change-1/>；CSS Color Module Level 4，Candidate Recommendation Draft 2026-11-03，§3.3，<https://www.w3.org/TR/css-color-4/>；Compositing and Blending Level 1，Candidate Recommendation Draft 2024-03-21，§3.4.2，<https://www.w3.org/TR/compositing-1/>。
 > - **`showModal()` 与 popover 进入 top layer**（“z-index 为什么还在下面”“让未知尺寸的浮层居中”）：WHATWG HTML Living Standard，更新于 2026-11-11，§4.11.4，<https://html.spec.whatwg.org/multipage/interactive-elements.html#dom-dialog-showmodal>；The popover attribute，<https://html.spec.whatwg.org/multipage/popover.html#the-popover-attribute>。
 > - 对话框的模态交互与 popover 的非模态交互见 [WHATWG HTML — Modal dialogs and inert subtrees](https://html.spec.whatwg.org/multipage/interaction.html#modal-dialogs-and-inert-subtrees) 和 [MDN — Popover API](https://developer.mozilla.org/en-US/docs/Web/API/Popover_API)。
@@ -4042,16 +4071,11 @@ Grid 容器建立包含块时，绝对定位子项还可以通过 `grid-area` �
 }
 ~~~
 
-根字号 `16px` 时，下限 `1.25rem = 20px`，上限 `2rem = 32px`，`0.75rem = 12px`：
+根字号 `16px` 时，下限 `1.25rem = 20px`，上限 `2rem = 32px`，`0.75rem = 12px`。下图对照首选值和最终字号，标出字号从哪里开始增长、又在哪里停止增长。
 
-| 视口宽度 | `2vw + 0.75rem` | 最终字号 |
-| --- | --- | --- |
-| `300px` | `6 + 12 = 18px` | `20px`，下限生效 |
-| `600px` | `12 + 12 = 24px` | `24px`，随视口变化 |
-| `1000px` | `20 + 12 = 32px` | `32px`，正好到上限 |
-| `1200px` | `24 + 12 = 36px` | `32px`，上限生效 |
+![根字号为 16px 时，最终字号在视口宽 400px 以下保持 20px，400px 到 1000px 随视口增长，此后保持 32px](../../frontend/html-css/resources/clamp-font-size-by-viewport.svg)
 
-首选值里的 `2vw` 让字号随视口连续变化，`0.75rem` 让根字号变化也能反映到结果上。表里的 `20px` 和 `32px` 只对应根字号 `16px`，根字号变化后两条边界也会跟着变。
+首选值里的 `2vw` 让字号随视口连续变化，`0.75rem` 让根字号变化也能反映到结果上。根字号变了，上下限和对应的两个视口宽度也会随之变化。
 
 ### 文字放不下时怎样省略和裁切
 
@@ -4420,7 +4444,7 @@ transform (变换) 里的 `translate` 移动盒子，`rotate` 改变朝向，`sc
 
 两个面都有 `backface-visibility: hidden`，只有朝向读者时才绘制。初始内层转角为 `0deg`，蓝色正面朝前，橙色背面因自身的 `180deg` 而朝后。加上 `is-flipped` 后，内层给两面再加 `180deg`，于是蓝色朝后，橙色合计转过 `360deg`，回到朝前的方向。切换类改变目标朝向，`transition` 负责画内层旋转的过程。
 
-这些普通 CSS 盒子的 `transform-origin` 默认为中心，内外层都绕同一条轴转，所以本例的角度可以直接相加。一个 `transform` 值里的多个函数按书写顺序组合，交换平移和旋转可能得到不同位置。变换也可能扩大可滚动溢出区域，并改变后代的[包含块与堆叠上下文](#%E5%8C%85%E5%90%AB%E5%9D%97%EF%BC%9A%E7%BB%9D%E5%AF%B9%E5%AE%9A%E4%BD%8D%E5%92%8C%E5%9B%BA%E5%AE%9A%E5%AE%9A%E4%BD%8D%E5%8F%82%E7%85%A7%E8%B0%81)。
+这些普通 CSS 盒子的 `transform-origin` 默认为中心，内外层都绕同一条轴转，所以本例的角度可以直接相加。一个 `transform` 值里的多个函数按书写顺序组合，交换平移和旋转可能得到不同位置。变换也可能扩大可滚动溢出区域。非 `none` 的 `transform` 会为定位后代建立包含块，同时建立自己的 stacking context (层叠上下文)。[变换怎样改变定位参照和绘制层级](#%E5%8C%85%E5%90%AB%E5%9D%97%EF%BC%9A%E7%BB%9D%E5%AF%B9%E5%AE%9A%E4%BD%8D%E5%92%8C%E5%9B%BA%E5%AE%9A%E5%AE%9A%E4%BD%8D%E5%8F%82%E7%85%A7%E8%B0%81)
 
 ### 小例子：无缝循环的图片条带
 
@@ -4517,7 +4541,7 @@ transform (变换) 里的 `translate` 移动盒子，`rotate` 改变朝向，`sc
 
 条带每帧的位置在变，图片本身可以保持原样。浏览器若能复用已经画好的内容，就可能只在合成阶段移动它。`transform` 和 `opacity` 常有这个机会，能否跳过逐帧的布局和绘制还取决于元素内容和浏览器实现。要解释一段实际卡顿，先在目标页录下动画，检查每帧主要耗在[布局、绘制还是合成](#5.%20DOM%20%E6%94%B9%E5%8A%A8%E5%90%8E%E6%B5%8F%E8%A7%88%E5%99%A8%E9%87%8D%E5%81%9A%E4%BA%86%E4%BB%80%E4%B9%88%EF%BC%8C%E8%AF%BB%E5%87%A0%E4%BD%95%E5%80%BC%E4%B8%BA%E4%BB%80%E4%B9%88%E4%BC%9A%E5%8D%A1%E4%BD%8F%E8%84%9A%E6%9C%AC%EF%BC%9F)。
 
-默认让引擎自行安排合成。若翻牌的首帧卡在图层准备，可以用 `will-change` 提前提示浏览器哪项属性将变化，再用同样的操作复测。提示可能增加内存占用，也可能提前建立堆叠上下文或包含块。确有改善时，只给少量即将变化的元素加提示，动画结束后移除。
+默认让引擎自行安排合成。若翻牌的首帧卡在图层准备，可以用 `will-change` 提前提示浏览器哪项属性将变化，再用同样的操作复测。提示可能增加内存占用，也可能提前建立 stacking context 或包含块。确有改善时，只给少量即将变化的元素加提示，动画结束后移除。
 
 > [!info] 在 Chrome DevTools 里检查未合成的动画（核对于 2026-11-12）
 > Performance 面板的 Animations 轨道会标出未合成的动画，选中后可以查看未合成的原因。
@@ -4533,7 +4557,7 @@ transform (变换) 里的 `translate` 移动盒子，`rotate` 改变朝向，`sc
 > - `opacity` 越界值限制在 `[0,1]`：W3C CSS Color Module Level 4，Candidate Recommendation Draft（2026-11-03），§3.3，[CSS Color](https://www.w3.org/TR/css-color-4/)，检查于 2026-11-12。
 > - flex 项目默认交叉轴拉伸与 `align-items: flex-start`：W3C CSS Flexible Box Layout Module Level 1，Candidate Recommendation Draft（2025-10-14），§8.3；自动最小尺寸：§4.5，[CSS Flexbox](https://www.w3.org/TR/css-flexbox-1/#align-items-property)，检查于 2026-11-12。
 > - `min-inline-size` 在水平书写模式下对应宽度：W3C CSS Logical Properties and Values Level 1，Working Draft（2025-12-04），§4.1，[CSS Logical Properties](https://www.w3.org/TR/css-logical-1/)，检查于 2026-11-12。
-> - 变换函数顺序、变换原点、平移百分比相对 reference box、可滚动溢出、包含块与堆叠上下文：W3C CSS Transforms Level 1，Candidate Recommendation（2019-02-14），§§3–6、9.1，[CSS Transforms](https://www.w3.org/TR/css-transforms-1/)，检查于 2026-11-12。
+> - 变换函数顺序、变换原点、平移百分比相对 reference box、可滚动溢出、包含块与 stacking context：W3C CSS Transforms Level 1，Candidate Recommendation（2019-02-14），§§3–6、9.1，[CSS Transforms](https://www.w3.org/TR/css-transforms-1/)，检查于 2026-11-12。
 > - 三维变换、`preserve-3d`、透视与背面可见性：W3C CSS Transforms Level 2，Working Draft（2021-11-09），§§4.1、7、8、10，[backface-visibility](https://www.w3.org/TR/css-transforms-2/#backface-visibility-property)，检查于 2026-11-12。
 > - 轮播控制、焦点进入时停止、悬停停止：W3C WAI [ARIA APG Carousel Pattern](https://www.w3.org/WAI/ARIA/apg/patterns/carousel/)，About This Pattern，检查于 2026-11-12。
 > - 自动移动内容超过 5 秒的暂停、停止或隐藏机制：W3C WCAG 2.2 Recommendation（2024-12-12），成功准则 2.2.2，[Pause, Stop, Hide](https://www.w3.org/TR/WCAG22/#pause-stop-hide)，检查于 2026-11-12。
@@ -5485,7 +5509,23 @@ class UninitializedReport extends ReportService {
 try { new UninitializedReport(); } catch (error) { error.name; } // "ReferenceError"
 ~~~
 
-再把层次加深一层，观察一个例外。如果基类显式返回对象，`super()` 交回的是那个对象。即使 `newTarget` 是最外层的 `LeafLayer`，中间层和最外层也都在基类返回的普通对象上继续写入。
+再把继承加深一层。基类照常按 `newTarget.prototype` 创建自己的接收者，随后显式返回另一个普通对象。下图追踪向下传递的 `newTarget`，以及这个返回对象怎样成为两个派生构造器的 `this`。
+
+~~~mermaid
+%%{init: {"sequence": {"mirrorActors": false, "actorMargin": 42}}}%%
+sequenceDiagram
+    participant L as LeafLayer
+    participant M as MiddleLayer
+    participant B as ReplacementBase
+    Note over L: new LeafLayer()
+    L->>M: super()<br/>newTarget = LeafLayer
+    M->>B: super()<br/>newTarget = LeafLayer
+    Note over B: 显式返回另一个对象<br/>seenByBase 记为<br/>LeafLayer
+    B-->>M: 返回该对象
+    Note over M: 绑定为 this<br/>写入 fromMiddle
+    M-->>L: 返回同一个对象
+    Note over L: 绑定为 this<br/>写入 seenByLeaf<br/>返回同一个对象
+~~~
 
 ~~~javascript
 class ReplacementBase {
@@ -5516,13 +5556,13 @@ const leaf = new LeafLayer();
 // [true, true, true, true, false]
 ~~~
 
-`leaf` 是基类返回的普通对象，原型是 `Object.prototype`，所以不是 `LeafLayer` 的实例。`seenByBase` 也是 `LeafLayer`，原因见下一节。
+`leaf` 的原型是 `Object.prototype`，因此 `leaf instanceof LeafLayer` 为 `false`。
 
 ### new.target 是沿一次构造传递的目标
 
 `new.target` 读的是本次构造的 `newTarget`。普通 `new C()` 中它是 `C`；普通调用时是 `undefined`。派生类每次 `super()` 都把同一个 `newTarget` 传给基类，所以多层继承里每一层看到的都是最初那次 `new` 的目标——上例基类里的 `new.target` 是 `LeafLayer`，不是“当前正在执行的构造器”。
 
-回看正常的区域服务，`regional.createdBy === RegionalReportService` 为 `true`，基类也用的正是这个目标来选原型。三层例子里的 `leaf` 则跟着显式返回的对象走，因此保留最外层的 `new.target` 记录，同时没有 `LeafLayer.prototype` 这段继承关系。
+回看正常的区域服务，`regional.createdBy === RegionalReportService` 为 `true`，基类也用的正是这个目标来选原型。
 
 箭头函数没有自己的 `new.target`，沿词法环境读外层那次调用收到的值：
 
@@ -5625,7 +5665,9 @@ const simple = emulateNew(SimpleReport, "West");
 
 一次 `new` 交出的是：一个原型取自 `newTarget.prototype` 的接收者（或构造器显式返回的对象），上面带着函数体写入的自有属性。派生类改由 `super()` 提供接收者，`new.target` 沿整次构造传递，绑定函数构造时丢弃保存的 `this`。
 
-之后对这个对象的每次读写，按原型链和属性描述符进行，见[读写一个属性时，JavaScript 沿什么规则查找、落在哪里？](#19.%20%E8%AF%BB%E5%86%99%E4%B8%80%E4%B8%AA%E5%B1%9E%E6%80%A7%E6%97%B6%EF%BC%8CJavaScript%20%E6%B2%BF%E4%BB%80%E4%B9%88%E8%A7%84%E5%88%99%E6%9F%A5%E6%89%BE%E3%80%81%E8%90%BD%E5%9C%A8%E5%93%AA%E9%87%8C%EF%BC%9F)。若要拦截构造本身——代理一个构造器、在 `construct` trap 里转发 `newTarget`——见[Proxy 能拦截什么，又在哪里拦不住？](#%E5%87%BD%E6%95%B0%E4%BB%A3%E7%90%86%E4%BF%9D%E7%95%99%E8%B0%83%E7%94%A8%E4%B8%8E%E6%9E%84%E9%80%A0%E8%83%BD%E5%8A%9B)。
+之后的属性读写由原型链和属性描述符决定。[读写一个属性时，JavaScript 沿什么规则查找、落在哪里？](#19.%20%E8%AF%BB%E5%86%99%E4%B8%80%E4%B8%AA%E5%B1%9E%E6%80%A7%E6%97%B6%EF%BC%8CJavaScript%20%E6%B2%BF%E4%BB%80%E4%B9%88%E8%A7%84%E5%88%99%E6%9F%A5%E6%89%BE%E3%80%81%E8%90%BD%E5%9C%A8%E5%93%AA%E9%87%8C%EF%BC%9F)
+
+代理构造器时，`construct` trap 要把 `newTarget` 交给 `Reflect.construct`，才能为实例选到预期原型。[构造代理怎样转发 `newTarget`](#%E5%87%BD%E6%95%B0%E4%BB%A3%E7%90%86%E4%BF%9D%E7%95%99%E8%B0%83%E7%94%A8%E4%B8%8E%E6%9E%84%E9%80%A0%E8%83%BD%E5%8A%9B)
 
 > [!info]- 来源
 > - `new` 先求值实参、再检查构造能力（“一次 new 的全过程”“目标必须可构造”）：[ECMAScript 2026 EvaluateNew](https://tc39.es/ecma262/2026/multipage/ecmascript-language-expressions.html#sec-evaluatenew)（§13.3.5.1.1）。
@@ -6276,7 +6318,11 @@ oldest[0] === records[1];            // true：只是新顺序，行对象仍共
 
 ### 展平：flat 与旧写法的空位差异
 
-只有一层、且输入很小的稠密数组，用 `[].concat(...items)` 就能拼接。输入像下例那样有空位或多层时，外层展开会把空位变成 `undefined`，`concat` 又会保留里面的空位，而且一次只展一层。`flat(depth)` 返回展平后的新数组，由调用者选层数，默认一层。它跳过被访问层级中的空位。它只展平数组，不处理 `Set`。`flat(Infinity)` 不检测循环，深度仍要受控。
+只有一层、且输入很小的稠密数组，用 `[].concat(...items)` 就能拼接。`flat(depth)` 返回展平后的新数组，由调用者选层数，默认一层；可展开的元素必须是数组。`flat(Infinity)` 不检测循环，深度仍要受控。
+
+下图把两个空位放在不同的嵌套层，比较展开后拼接、`flat` 和按索引递归会留下哪些元素。
+
+![外层和内层各有一个空位，三种展平写法分别留下 undefined 和空位、只留下 1、留下两个 undefined 和 1](../../frontend/javascript/resources/sparse-array-flattening.svg)
 
 ~~~javascript
 const sparseNested = [, [, 1]];
@@ -6286,9 +6332,7 @@ sparseNested.flat(Infinity);    // [1]
 [1, [2, [3]], 4].flat(Infinity); // [1, 2, 3, 4]
 ~~~
 
-第一行结果可以拆成两步。`...sparseNested` 先交出两个实参 `undefined` 和 `[, 1]`，然后 `concat` 追加第一个值、拼接第二个数组，保留其中索引 `0` 的空位。`flat(Infinity)` 则在两层都跳过空位，只交出 `1`。
-
-另一种旧写法是递归循环。两层都按索引读取时，两个空位都会变成 `undefined`。嵌套极深时，递归还可能耗尽调用栈。
+`flat` 只跳过它访问的层中的空位。下面的递归循环会读取每层的所有索引，即使该索引没有元素；嵌套极深时还可能耗尽调用栈。
 
 ~~~javascript
 function flattenNested(items) {
@@ -6580,7 +6624,7 @@ const concatOnly = { 0: "x", length: 1, [Symbol.isConcatSpreadable]: true };
 // [...concatOnly];     // TypeError：没有迭代器
 ~~~
 
-对象的浅复制用展开 `{ ...source }` 或 `Object.assign`：二者都复制自有可枚举属性，`Object.assign` 写入已有目标并可能触发 setter，展开在新对象上直接定义属性，细节见[读写一个属性时，JavaScript 沿什么规则查找、落在哪里？](#%E5%88%97%E4%B8%BE%E4%B8%8E%E5%A4%8D%E5%88%B6%E5%B1%9E%E6%80%A7%EF%BC%9Akeys%E3%80%81entries%E3%80%81assign%20%E4%B8%8E%E5%B1%95%E5%BC%80)。
+对象展开 `{ ...source }` 和 `Object.assign` 都会浅复制自有可枚举属性。前者在新对象上直接定义属性，后者写入目标对象时可能触发 setter。[对象展开与 `Object.assign` 怎样复制属性](#%E5%88%97%E4%B8%BE%E4%B8%8E%E5%A4%8D%E5%88%B6%E5%B1%9E%E6%80%A7%EF%BC%9Akeys%E3%80%81entries%E3%80%81assign%20%E4%B8%8E%E5%B1%95%E5%BC%80)
 
 浅复制够用的条件很明确：只改最外层，或者内层对象本来就不会被修改。不可变更新（每层改动都新建该层对象，未改的层沿用旧引用）就是有意利用这一点：它只复制改动路径上的节点，其余节点共享。
 
@@ -6721,7 +6765,11 @@ cloneErrorName({ format: () => "r-104" });   // "DataCloneError"：嵌套的函�
 
 ### 转移与共享：transfer 和 SharedArrayBuffer
 
-报表行的副本改变的是对象引用。若页面改用二进制数据，把一块缓冲区交给 Worker 时，还要决定新对象看到的是哪份字节。两边各需保留一份数据时用普通 `ArrayBuffer` 复制；只有 Worker 接着用时，可以用 transfer (转移)把字节交出去，省下一份复制的空间。原缓冲区随即进入 detached (已分离)状态，`byteLength` 变为 `0`。
+报表行的副本改变的是对象引用。若页面改用二进制数据，把缓冲区交给专用 Worker 时，还要决定新对象看到的是哪份字节。两边各需一份独立数据时复制普通 `ArrayBuffer`。只有 Worker 接着用时，可用 transfer (转移)省下一份复制，原缓冲区进入 detached (已分离)状态。双方要读到彼此持续写入的值，则可用 `SharedArrayBuffer` (共享数组缓冲区)。
+
+下图对照交接后两边各能访问哪些字节。复制和转移各从一个 8 字节的普通缓冲区开始，共享用下文的 1 字节缓冲区演示。
+
+![复制得到两块独立字节，转移使原缓冲区分离，共享让两个包装对象指向同一块字节](../../frontend/javascript/resources/buffer-copy-transfer-share.svg)
 
 ~~~javascript
 const buffer = new ArrayBuffer(8);
@@ -6730,7 +6778,7 @@ transferred.buffer.byteLength; // 8
 buffer.byteLength;             // 0：原 buffer 已分离
 ~~~
 
-页面和 Worker 若各自处理一份固定数据，复制即可。若两边都要读对方持续写入的同一块缓冲区，转移后只有一方持有字节，复制则要反复发送才会看到新值。`SharedArrayBuffer` (共享数组缓冲区)允许两边持有各自的包装对象，同时读写同一块字节。在浏览器中克隆它要求页面处于 cross-origin isolated (跨源隔离)状态，读写双方也要约定何时读写。要保留独立快照，仍把字节复制到普通 `ArrayBuffer`。
+在浏览器中结构化克隆 `SharedArrayBuffer` 要求页面处于 cross-origin isolated (跨源隔离)状态，读写双方也要约定何时读写。要为共享数据保留独立快照，仍把字节复制到普通 `ArrayBuffer`。
 
 ~~~javascript
 const sharedBuffer = new SharedArrayBuffer(1);
@@ -6749,7 +6797,7 @@ copiedByte[0];               // 7：共享缓冲区继续变化
 independentByte[0];          // 42：复制出的快照不随之变化
 ~~~
 
-两个 `Uint8Array` 都是看缓冲区字节的视图，`independentByte.set(sourceByte)` 才把值写入另一块缓冲区。其他线程若在复制期间仍然修改原字节，要由读写双方协调，才能保证多字节快照对应同一时刻。`TypedArray.prototype.set()` 在两端元素类型相同时按字节复制，同为 Number 类或同为 BigInt 类但类型不同时逐元素转换。Number 类与 BigInt 类之间复制会抛 `TypeError`。
+`sourceByte` 和 `copiedByte` 是同一份字节的两个视图。`independentByte.set(sourceByte)` 把这些值写进另一块缓冲区。其他线程若在复制期间仍然修改原字节，要由读写双方协调，才能保证多字节快照对应同一时刻。`TypedArray.prototype.set()` 在两端元素类型相同时按字节复制，同为 Number 类或同为 BigInt 类但类型不同时逐元素转换。Number 类与 BigInt 类之间复制会抛 `TypeError`。
 
 ### 手写深拷贝：先写类型范围
 
@@ -8398,18 +8446,11 @@ Promise.resolve().then(() => console.log(1))
 // 0, 1, 2, 3, 4, 5, 6
 ~~~
 
-下表追踪它的微任务队列，最左侧是下一个要运行的作业：
+下图从两条链刚注册完的队列开始。每一行画的是左侧动作执行完后的队列，用来追踪输出 `4` 的处理器为何排在 `3` 后面。
 
-| 步骤 | 动作 | 队列 |
-| --- | --- | --- |
-| 起始 | 两条链的首个处理器注册在已履行的 Promise 上 | `[输出 0, 输出 1]` |
-| 1 | 输出 0 的处理器返回 `Promise.resolve(4)`，解析流程安排采用作业 | `[输出 1, 采用]` |
-| 2 | 输出 1 运行，下游处理器入队 | `[采用, 输出 2]` |
-| 3 | 采用作业调用所返回 Promise 的 `then`；它已以 `4` 履行，转发作业入队 | `[输出 2, 转发 4]` |
-| 4 | 输出 2 运行，输出 3 排到队尾 | `[转发 4, 输出 3]` |
-| 5 | 转发作业履行第一条链的下游 Promise，输出 4 才入队 | `[输出 3, 输出 4]` |
+![采用和转发各占一轮作业；转发 4 履行第一条链的下游 Promise 时，输出 3 已在队首](../../frontend/javascript/resources/promise-interleaving-job-queue.svg)
 
-队首的 `3` 执行后，把同链的 `5` 排到 `4` 后面。`4` 输出时，队列里已有 `5`，随后再由 `5` 安排 `6`。下面两段沿用这个读法，逐段独立运行。
+下面两段沿用这个读法，逐段独立运行。
 
 ~~~javascript
 Promise.resolve().then(() => console.log(0))
@@ -8524,7 +8565,7 @@ function timeLimit(fn, millis) {
 > - 函数同步抛错时，立即构造一个拒绝的 `work`，竞速通过 Promise 处理器传播它并清掉计时器。
 > - 函数同步占用 80 ms，再返回一个已履行的 Promise。80 ms 里计时器无法抢占 JavaScript；同步代码让出后，`work` 的处理器是微任务，先于已到期的计时器任务运行，所以这次调用成功。50 ms 不是硬实时截止线。
 
-如果超时后还要停止 Fetch，可以设一个计时器，到期调用 `controller.abort()`，请求先结束则清理计时器。只需要超时信号时，可直接把 `AbortSignal.timeout(50)` 传给 Fetch，超时原因是名为 `TimeoutError` 的 `DOMException`。这里的 50 ms 按活动时间计，例如文档进入往返缓存时会暂停计时。需要主动中止或指定中止原因时，仍应保留自己的控制器。
+如果超时后还要停止 Fetch，可以设一个计时器，到期调用 `controller.abort()`，请求先结束则清理计时器。只需要超时信号时，可直接把 `AbortSignal.timeout(50)` 传给 Fetch，超时原因是名为 `TimeoutError` 的 `DOMException`。这里的 50 ms 按活动时间计，例如文档进入 back/forward cache (前进/后退缓存，BFCache) 时会暂停计时。需要主动中止或指定中止原因时，仍应保留自己的控制器。
 
 > [!info] TypeScript 的 this 参数不改变运行时调用
 > 显式 `this` 参数描述接收者，传参列表仍由 `Args` 表示。如果 `Result` 是原函数的返回类型，包装后得到 `Promise<Awaited<Result>>`：普通值变成履行值，原函数返回 Promise 时则采用它的结果。`Awaited` 的类型含义见[工具类型一章](#%E5%B8%B8%E7%94%A8%E5%B7%A5%E5%85%B7%E7%B1%BB%E5%9E%8B%E9%80%9F%E6%9F%A5)。
@@ -10465,11 +10506,11 @@ console.log(rowMetadata.get(first).row === first); // true
 console.log(rowMetadata.has(retry));              // false：业务 id 相同，对象身份不同
 ```
 
-`WeakMap` 的规则可以归成三条：
+`rowMetadata` 仍可达时，只要别处还持有键，就能从映射读到值。下图假设外部已不直接持有 `first`，对照取出的元数据被保留与否会怎样改变它的强引用路径。
 
-- **只要别处还持有键，就能读到值。** 键一旦没有其他强引用，这个条目不会让它继续存活。
-- **值对键有反向引用时，仍先看外面从哪里进来。** 上例的元数据通过 `row` 引用 `first`。如果程序另用长期存活的 `metadata` 变量保存这个值，就有 `metadata → row → first` 这条强路径。若外面不再持有 `first` 或它的元数据，只剩 `WeakMap` 里的这一条关联，两者都可被回收。
-- **它不替你断开其他路径。** 上一节忘记移除的监听器仍会让 `first` 存活，`WeakMap` 对此无能为力。
+![仅靠 WeakMap 中的关联，键和值都可回收；长期存活的 metadata 变量可经 row 强引用保住 first](../../frontend/javascript/resources/weak-map-value-back-reference.svg)
+
+上一节忘记移除的监听器也可能保住 `first`；判断时要查所有从根出发的强引用路径。
 
 `WeakMap` 没有 `size`、键枚举和 `forEach`。回收时机不确定，如果允许枚举，程序就能观察到键何时被回收，而这正是语言刻意不暴露的。
 
@@ -11391,14 +11432,11 @@ React 把多个状态更新合起来处理，这叫 batching (批处理)。本�
 
 协调时，React 要确定哪一项新描述可以继续使用原来的组件状态。默认按它在父节点下的位置和组件类型对应。列表里的兄弟项会换位，可以给出 `key`，让同一父节点下类型和 key 都相同的项继续使用原状态。组件类型改变或组件从树里移除时，那份状态随之销毁。组件保留之后，React 再按它的新旧输出决定哪些 DOM 节点可以复用。
 
-完全静态的列表上，位置可以作为身份。报表会重排还会插入，位置不再代表同一条记录。设想每行有一个保存局部输入的子组件：May 行输入了“检查空名称”，April 行输入了“核对响应码”。如果位置仍作 key，顶部插入一条草稿后，原来的 May 输入就会交给草稿。改用稳定的业务 ID，可让状态随记录移动。草稿还没有服务端 ID，要自己生成并保存一次。
+完全静态的列表上，位置可以作为身份。报表会重排和插入，原位置可能显示另一条记录。设想每行有一个保存局部输入的 `ReportRow` 组件。下图在列表顶部插入草稿，比较 `key={index}` 和 `key={report.id}` 时，每份输入会跟着哪个组件走。
 
-| key 方案 | 插入后位置 0 | 位置 1 | 位置 2 |
-| --- | --- | --- | --- |
-| 下标 `key={index}` | 草稿，却带着 May 的“检查空名称” | May，却带着 April 的“核对响应码” | April，输入为空 |
-| 业务 ID `key={row.id}` | 草稿，输入为空 | May，“检查空名称” | April，“核对响应码” |
+![头插草稿时，下标 key 让两份输入留在原来的位置，报表 ID key 让输入随 May 和 April 移动](../../frontend/ui-state/resources/react-list-key-state-on-insert.svg)
 
-本例列表写成 `<li key={report.id}>`。May 的 `r-104`、April 的 `r-103` 换序后仍对应原来的节点。key 只需在同一列表的兄弟之间唯一且稳定。下标作 key 时原节点留在位置上，焦点与未受控值也可能关联到另一行。草稿可在创建它的处理器里生成一次 ID（例如 `draft:${crypto.randomUUID()}`），每次 render 都生成则会使该行重新挂载。
+把 `key` 写在 `map()` 直接返回的项上。有行组件时写 `<ReportRow key={report.id} … />`，本章的代码直接返回 `<li key={report.id}>`。key 只需在同一列表的兄弟之间唯一且稳定。下标作 key 时，焦点与未受控值也可能关联到另一行。草稿可在创建它的处理器里生成一次 ID（例如 `draft:${crypto.randomUUID()}`），每次 render 都生成则会使该行重新挂载。
 
 **换 key 就是有意重置。** 同一位置上的组件换了 `key`，React 会销毁旧组件、挂载新组件，所有 state 从头初始化。这是丢弃一整块状态的标准做法：切换账户时写 `<ReportsPage key={accountId} … />`，旧账户的成功数据、等待状态和失败记录就不会留到新账户下。反过来，组件一旦被卸载（例如路由离开了整个列表），key 也保不住其中的状态，需要由更高层的所有者保存，见[一份界面状态该由谁持有？](#39.%20%E4%B8%80%E4%BB%BD%E7%95%8C%E9%9D%A2%E7%8A%B6%E6%80%81%E8%AF%A5%E7%94%B1%E8%B0%81%E6%8C%81%E6%9C%89%EF%BC%9F)。
 
@@ -11684,7 +11722,7 @@ React 用新数组重新计算一组 element。`key={report.id}` 让协调器在
 reports.map(report => <ReportRow key={report.id} report={report} />)
 ~~~
 
-把 `key` 换成数组下标，第一位上原属 May 的输入框会被 April 复用，草稿和焦点留在第一个位置。key 的完整规则（包括下标 key 错位的逐行推演）见[React 怎样把一次用户操作变成界面更新？](#key%20%E5%86%B3%E5%AE%9A%E7%8A%B6%E6%80%81%E5%B1%9E%E4%BA%8E%E8%B0%81)。
+把 `key` 换成数组下标，第一位上原属 May 的输入框会被 April 复用，草稿和焦点留在第一个位置。[列表的 `key` 怎样保住行身份](#key%20%E5%86%B3%E5%AE%9A%E7%8A%B6%E6%80%81%E5%B1%9E%E4%BA%8E%E8%B0%81)
 
 路由是否把导航标为可延后的更新，影响 React 何时计算这组元素。优先级与行身份可以分开看。[昂贵更新时，怎样让输入保持即时？](#45.%20%E6%98%82%E8%B4%B5%E6%9B%B4%E6%96%B0%E6%97%B6%EF%BC%8C%E6%80%8E%E6%A0%B7%E8%AE%A9%E8%BE%93%E5%85%A5%E4%BF%9D%E6%8C%81%E5%8D%B3%E6%97%B6%EF%BC%9F)
 
@@ -13552,15 +13590,15 @@ export const useAppSelector = useSelector.withTypes<RootState>();
 
 ### 案例：从报表列表打开报表 42 的编辑抽屉
 
-从报表目录 `/reports?sort=recent&status=published&page=1#summary` 开始。这里每行代表一整份报表，`42` 就是前几章的 `/reports/42`，其中才有 May 和 April 明细。账户 `acct-a` 的已发布报表每页两条，第 1 页是 `17`、`42`，第 2 页只有 `61`。管理员选中 `42`，翻到第 2 页，再从工具栏的“已选 1 项”打开抽屉。数据和响应均为合成示例。
+管理员打开账户 `acct-a` 的报表目录 `/reports?sort=recent&status=published&page=1#summary`。目录每行代表一份报表，其中 `42` 是前几章的 `Monthly summary`，包含 May 和 April 两条明细。已发布报表每页两条，第 1 页是 `17`、`42`，第 2 页只有 `61`。管理员选中 `42`，翻到第 2 页，再从工具栏的“已选 1 项”打开抽屉。数据和响应均为合成示例。
 
-抽屉持有报表 42 的详情作为 baseline (基线)，用另一个副本接用户输入。服务端在同一响应返回强 ETag (实体标签) `"report-42-v7"`。保存时把这个标签一起发回，请服务端在标签仍匹配时才写入。
+抽屉持有报表 42 的详情作为 baseline (基线)，用另一个副本接用户输入。服务端在同一响应返回 strong ETag (强实体标签) `"acct-a-report-42-v7"`。保存时随 `If-Match` 发回这个标签，服务端在标签仍匹配时才写入。
 
 ~~~json
 {"id":42,"title":"Monthly summary","delivery":{"channel":"email","recipients":["reader@example.test"]},"note":"Draft"}
 ~~~
 
-第 1 步编辑通知方式和收件人，第 2 步编辑备注并确认。标题只读，后面用它观察另一位管理员的改动是否保留下来。保存使用 JSON Merge Patch (JSON 合并补丁) 和 `If-Match`，读写的授权由服务端逐次执行。[两个客户端同时修改同一资源时，API 怎样防止互相覆盖？](../../engineering-foundations/services/conditional-updates-and-etags.md)
+第 1 步编辑通知方式和收件人，第 2 步编辑备注并确认。标题只读，后面用它观察另一位管理员的改动是否保留下来。保存使用 JSON Merge Patch (JSON 合并补丁)，读写的授权由服务端逐次执行。工程基础章换用 `acct-17` 的 `Service health`，说明[`If-Match` 怎样用强 ETag 防止覆盖](../../engineering-foundations/services/conditional-updates-and-etags.md#%E5%BC%BA%20ETag%20%E6%80%8E%E6%A0%B7%E6%A0%87%E8%AE%B0%E4%B8%80%E4%B8%AA%E7%89%88%E6%9C%AC)。
 
 示例的本地验证组合是 React 19.3.1、React Router 8.5.1 Declarative Mode（组件用 `useSearchParams` 读查询、`useNavigate` 写地址，不用 loader）、TanStack Query 5.107.1。
 
@@ -13625,7 +13663,7 @@ URL 不编码选择，所以 Back/Forward 恢复的是地址和查询键，不�
 详情校验通过后，编辑器新建会话：
 
 1. **基线**：GET 返回的规范表示，保存一份用于比较。
-2. **ETag**：与基线同一响应返回的强版本，例如 `"report-42-v7"`；提交时与基线一起作为前提。
+2. **ETag** 与基线在同一响应里返回，例如 `"acct-a-report-42-v7"`。提交时服务器用它核对基线对应的版本。
 3. **草稿**：从基线复制出来的用户输入。键入只改草稿，列表查询的更新不会覆盖它。
 4. **字段状态**：同步错误、异步校验票据与结果、dirty 标记、服务器返回的字段错误。
 5. **会话身份**：沿用发 GET 前生成的 `sessionId`。表单子树用它作 React `key`，重新打开同一记录也会有一份新草稿。[key 决定状态属于谁](#key%20%E5%86%B3%E5%AE%9A%E7%8A%B6%E6%80%81%E5%B1%9E%E4%BA%8E%E8%B0%81)
@@ -13644,15 +13682,28 @@ URL 不编码选择，所以 Back/Forward 恢复的是地址和查询键，不�
 
 能等到提交才检查的字段，可以只把服务端错误映射回控件。若希望输入时就反馈，旧地址的校验可能晚于新地址返回。只比较当前文本也挡不住切换组织、删掉再加一行或重新打开会话。把这一轮检查的条件一起记录下来，返回时才能确定错误属于哪个字段和哪次输入。
 
-每次异步请求生成一个 validation ticket (校验票据)。用 `sessionId` 和 `clientId` 找到哪次打开里的哪一行，用 generation (代次) 计数区分该行的历次校验。快照记下去掉首尾空格的地址，以及检查收件人可用性时使用的组织 `organizationId`。地址或组织一变，就在同一事件里让旧票据失效，并为仍需异步检查的值创建新票据。切到 download、删行或关抽屉时只作废旧票据。返回的结果只有和当前票据对得上，才能改字段错误。
+每次异步请求生成一个 validation ticket (校验票据)。用 `sessionId` 和 `clientId` 找到哪次打开里的哪一行，用 generation (代次) 计数区分该行的历次校验。快照记下去掉首尾空格的地址，以及检查收件人可用性时使用的组织 `organizationId`。地址或组织变化后，若仍需校验，就在同一事件里递增代次并用新票据替换旧票据。只需作废时，例如切到 download、删行或关抽屉，则递增代次并删除旧票据。返回的结果只有和当前票据对得上，才能改字段错误。
 
-| 事件 | `recipient-1` 当前的票据 | 可接受的响应 |
-|---|---|---|
-| 输入旧地址并请求校验 | `edit-A / recipient-1 / gen=1 / old@example.test / org-a` | 只有 gen 1 且快照匹配的结果 |
-| 改成新地址；第二次请求先返回 | `edit-A / recipient-1 / gen=2 / reader@example.test / org-a` | gen 2 更新当前错误；gen 1 更晚返回也被忽略 |
-| 切到 download | 收件人隐藏；作废把代次推到 3 并删除票据 | 请求 1、2 都不能改写隐藏字段的错误 |
-| 切回 email | 以当前草稿值发起 gen 4 | 只接受这次快照 |
-| 关闭并重开 | `edit-B / recipient-1`，即使 `clientId` 相同 | `edit-A` 的 Promise 不能写进新会话 |
+下图让两次邮箱校验乱序返回，再切换通知方式并重开抽屉，追踪每份结果返回时还能否写入字段错误。
+
+~~~mermaid
+%%{init: {"sequence": {"mirrorActors": false, "actorMargin": 54}}}%%
+sequenceDiagram
+    participant E as 编辑器
+    participant V as 可用性接口
+    Note over E,V: 会话 edit-A，收件人 recipient-1，组织 org-a
+    E->>V: gen 1，old@example.test
+    E->>V: 改地址：gen 2，reader@example.test
+    V-->>E: gen 2 先返回
+    Note over E: 票据匹配<br/>更新字段错误
+    V-->>E: gen 1 后返回
+    Note over E: 票据已过期<br/>忽略结果
+    Note over E,V: 切到 download，隐藏字段<br/>代次增至 3，删除票据
+    E->>V: 切回 email：按当前草稿发 gen 4
+    Note over E,V: 关闭抽屉，作废 edit-A 票据<br/>重开为 edit-B，仍用 recipient-1
+    V-->>E: edit-A 的 gen 4 返回
+    Note over E: 旧会话票据已作废<br/>忽略结果
+~~~
 
 每行返回 `valid`、`invalid`、`unavailable` 或 `stale`。步骤协调器知道这次检查的是哪一行，遇到 `invalid` 就能回到对应步骤并聚焦字段。网络失败返回 `unavailable`，保留草稿、允许重试。票据已过期返回 `stale`，当前错误提示保持原状。`ok: false` 且没有可读消息时，用“该地址未通过校验”兜底。
 
@@ -13707,7 +13758,7 @@ flowchart TD
 ~~~http
 PATCH /api/accounts/acct-a/reports/42 HTTP/1.1
 Content-Type: application/merge-patch+json
-If-Match: "report-42-v7"
+If-Match: "acct-a-report-42-v7"
 
 {"delivery":{"recipients":["reader@example.test","analyst@example.test"]},"note":"Send after review"}
 ~~~
@@ -13717,7 +13768,7 @@ PATCH 的目标由快照里的账户和报表 ID 构造。下面是从 v7 出发
 ~~~http
 HTTP/1.1 200 OK
 Content-Type: application/json
-ETag: "report-42-v8"
+ETag: "acct-a-report-42-v8"
 
 {"id":42,"title":"Monthly summary","delivery":{"channel":"email","recipients":["reader@example.test","analyst@example.test"]},"note":"Send after review"}
 ~~~
@@ -13753,7 +13804,7 @@ ETag 是不透明的标签，只比较相等，不按字符串推断新旧；图
 
 ### 412：三份值比较后由用户确认
 
-回到同一个 v7 起点，换一条结果分支。原收件人 R（`reader@example.test`）之外，本地新增了 A（`analyst@example.test`），备注改成 “Send after review”。另一位管理员先把标题写成 “Monthly summary — May”、备注写成 “Reviewed”，产生了这条分支的 v8。原 PATCH 带着 v7 标签，收到 412 后，本地改动仍只在草稿中。图中从这次拒绝接到重新读取和下一次提交。
+回到同一个 v7 起点，换一条结果分支。原收件人 R（`reader@example.test`）之外，本地新增了 A（`analyst@example.test`），备注改成 “Send after review”。另一位管理员先把标题写成 “Monthly summary — May”、备注写成 “Reviewed”。这份 v8 表示带自己的强标签 `"acct-a-report-42-v8-review"`。原 PATCH 带着 v7 标签，收到 412 后，本地改动仍只在草稿中。图中从这次拒绝接到重新读取和下一次提交。
 
 ~~~mermaid
 %%{init: {"sequence": {"mirrorActors": false}}}%%
@@ -13762,17 +13813,17 @@ sequenceDiagram
     participant S as 服务器
     participant O as 另一位管理员
     E->>S: GET 报表 42
-    S-->>E: 基线 v7，ETag "report-42-v7"
+    S-->>E: 基线 v7<br/>ETag "acct-a-report-42-v7"
     O->>S: 改 title 与 note
     Note over S: 当前版本 v8
-    E->>S: PATCH，If-Match "report-42-v7"<br/>（新增收件人 A、改 note）
+    E->>S: PATCH（新增收件人 A、改 note）<br/>If-Match "acct-a-report-42-v7"
     S-->>E: 412，补丁未应用
     Note over E: 等 mutation 结算，取消同键旧 GET
     E->>S: GET，cache: "no-cache"
-    S-->>E: v8 表示，ETag "report-42-v8"
+    S-->>E: v8 表示<br/>ETag "acct-a-report-42-v8-review"
     Note over E: 三方比较，用户逐组确认，以 v8 为新基线
-    E->>S: PATCH，If-Match "report-42-v8"<br/>（只有 recipients）
-    S-->>E: 200，ETag "report-42-v9"
+    E->>S: PATCH（只有 recipients）<br/>If-Match "acct-a-report-42-v8-review"
+    S-->>E: 200，ETag "acct-a-report-42-v9"
     Note over E: 按成功回执的三种情况核对缓存
 ~~~
 
@@ -13787,7 +13838,7 @@ sequenceDiagram
 ~~~http
 PATCH /api/accounts/acct-a/reports/42 HTTP/1.1
 Content-Type: application/merge-patch+json
-If-Match: "report-42-v8"
+If-Match: "acct-a-report-42-v8-review"
 
 {"delivery":{"recipients":["reader@example.test","analyst@example.test"]}}
 ~~~
@@ -13797,7 +13848,7 @@ v8 期间没有再变化时，服务器返回 v9：
 ~~~http
 HTTP/1.1 200 OK
 Content-Type: application/json
-ETag: "report-42-v9"
+ETag: "acct-a-report-42-v9"
 
 {"id":42,"title":"Monthly summary — May","delivery":{"channel":"email","recipients":["reader@example.test","analyst@example.test"]},"note":"Reviewed"}
 ~~~
@@ -14493,17 +14544,22 @@ Error Boundary (错误边界)是一个包住子树的组件：子树出错时，
 
 #### 用 key 让边界随数据域重置
 
-`<ReportBoundary key={accountId}>` 让切换账户时边界和列表子树整个重新创建，边界里的失败状态不会带到新账户。换 key 重置状态的规则见[React 怎样把一次用户操作变成界面更新？](#key%20%E5%86%B3%E5%AE%9A%E7%8A%B6%E6%80%81%E5%B1%9E%E4%BA%8E%E8%B0%81)。它只重置 React 子树的身份，不隔离查询缓存，也不校验数据；多个账户共用查询缓存时，查询键同样必须包含账户，见[服务端数据怎样缓存、刷新和乐观更新，迟到的响应又归谁？](#42.%20%E6%9C%8D%E5%8A%A1%E7%AB%AF%E6%95%B0%E6%8D%AE%E6%80%8E%E6%A0%B7%E7%BC%93%E5%AD%98%E3%80%81%E5%88%B7%E6%96%B0%E5%92%8C%E4%B9%90%E8%A7%82%E6%9B%B4%E6%96%B0%EF%BC%8C%E8%BF%9F%E5%88%B0%E7%9A%84%E5%93%8D%E5%BA%94%E5%8F%88%E5%BD%92%E8%B0%81%EF%BC%9F)。
+`<ReportBoundary key={accountId}>` 让切换账户时重新创建边界和列表子树，新账户从初始状态开始。[更换 `key` 怎样重置子树状态](#key%20%E5%86%B3%E5%AE%9A%E7%8A%B6%E6%80%81%E5%B1%9E%E4%BA%8E%E8%B0%81) 多个账户共用查询缓存时，还要用查询键里的账户隔离缓存，并校验收到的数据。[服务端数据怎样缓存、刷新和乐观更新，迟到的响应又归谁？](#42.%20%E6%9C%8D%E5%8A%A1%E7%AB%AF%E6%95%B0%E6%8D%AE%E6%80%8E%E6%A0%B7%E7%BC%93%E5%AD%98%E3%80%81%E5%88%B7%E6%96%B0%E5%92%8C%E4%B9%90%E8%A7%82%E6%9B%B4%E6%96%B0%EF%BC%8C%E8%BF%9F%E5%88%B0%E7%9A%84%E5%93%8D%E5%BA%94%E5%8F%88%E5%BD%92%E8%B0%81%EF%BC%9F)
 
 ### “重试”按钮到底重试了什么
 
-fallback 里的“重新渲染列表”只是把边界的 `hasError` 设回 `false`，让 React 再试一次渲染子树。它不修复数据，也不重新发请求。跟着一组输入走一遍：
+fallback 里的“重新渲染列表”把边界的 `hasError` 设回 `false`，使用当前数据再渲染一次子树。修正数据和发请求仍是数据拥有者的工作。这里传入 `[null]` 后，列表读 `report.id` 会抛出 `TypeError`，边界外的工具栏仍在。下图对照数据修正、重试和切换账户怎样改变边界状态。
 
-1. 起始调用用账户 `acct-a` 和 `initialReports` 显示 April、May。
-2. 父组件为同一账户传入 `reports = [null]`。列表 render 这条记录、读取 `report.id` 时抛出 `TypeError`，边界显示 fallback，工具栏仍在。
-3. 输入不变时点“重新渲染列表”：子树再次 render，再次抛错，回到 fallback。
-4. 父组件改传有效的行：边界的 `hasError` 仍为 `true`，继续显示 fallback；要等用户再点一次重试，列表才恢复。
-5. 若同时换成新的账户 ID 并传入有效行：`key` 变了，边界直接重建，不需要点重试。
+~~~mermaid
+%%{init: {"flowchart": {"nodeSpacing": 30, "rankSpacing": 35, "wrappingWidth": 240}}}%%
+flowchart TD
+  L["acct-a 显示 April、May"] -->|"收到 [null]，列表抛错"| F["显示 fallback<br/>hasError = true"]
+  F -->|"重试，数据仍为 [null]"| W["清除 hasError，尝试渲染<br/>列表再次抛错"]
+  W --> F
+  F -->|"同账户传入有效行"| R["仍显示 fallback<br/>hasError 还是 true"]
+  R -->|"点重试"| S["清除 hasError<br/>恢复列表"]
+  F -->|"切换账户，key 改变<br/>并传入有效行"| N["重建边界<br/>显示新账户列表"]
+~~~
 
 本例的坏输入会稳定复现错误，重试前要让数据拥有者修正或重新读取。暂时性渲染错误则可能只需重置边界。真实的 API 响应先在数据入口校验，失败时直接提供读取错误和重试入口。[TypeScript 能保证什么，外部数据又该怎样验证？](#34.%20TypeScript%20%E8%83%BD%E4%BF%9D%E8%AF%81%E4%BB%80%E4%B9%88%EF%BC%8C%E5%A4%96%E9%83%A8%E6%95%B0%E6%8D%AE%E5%8F%88%E8%AF%A5%E6%80%8E%E6%A0%B7%E9%AA%8C%E8%AF%81%EF%BC%9F)
 
@@ -14748,7 +14804,7 @@ A 因此要分开记两个数。`currentVersion` 是已显示版本，`pendingVe
 
 #### 提交结果不明时不广播
 
-B 只在服务端确认提交后才广播。本例的合成 API 约定：非 2xx 表示没有提交，B 显示错误、不广播。请求断线或成功响应体解析失败时，提交结果未知：B 不能报告失败，也不能盲目重试，而是显示“结果待确认”并 GET 对账。怎样让重试不重复提交（幂等键、操作状态查询），见[编辑表单怎样在别人同时修改时安全保存？](#%E7%BB%93%E6%9E%9C%E4%B8%8D%E6%98%8E%E7%9A%84%E5%86%99%E5%85%A5)。
+B 只在服务端确认提交后才广播。按本例的合成 API 契约，收到非 2xx 表示服务端未提交，B 显示错误。请求断线或成功响应体解析失败时，B 显示“结果待确认”，并用 GET 核对报表当前状态。要核实原操作的结果或安全重放，需沿用原操作的身份。[超时之后怎样用幂等键找回原操作并查询状态](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#%E8%B6%85%E6%97%B6%E4%B9%8B%E5%90%8E%EF%BC%8C%E8%B0%83%E7%94%A8%E6%96%B9%E5%A4%84%E4%BA%8E%E4%BB%80%E4%B9%88%E7%8A%B6%E6%80%81%EF%BC%9F) · [编辑表单怎样保留草稿并核对当前资源](#%E7%BB%93%E6%9E%9C%E4%B8%8D%E6%98%8E%E7%9A%84%E5%86%99%E5%85%A5)
 
 反过来，即使 B 的广播失败，服务端已提交的 v11 依然有效，A 会在下一次对账时取回它。
 
@@ -14898,11 +14954,11 @@ B 只在服务端确认提交后才广播。本例的合成 API 约定：非 2xx
 > });
 > ~~~
 >
-> 初次连接、BFCache 恢复和结果未知后的强制对账都带 `requireFreshRead`：即使没有更高的目标版本，读取失败也显示通用的不可用提示。
+> 初次连接、`pageshow.persisted` 为真时的重连和结果未知后的对账都带 `requireFreshRead`。即使没有更高的目标版本，读取失败也显示通用的不可用提示。
 
 ### 页面离开和返回时，关闭通道并重新对账
 
-页面离开时，`pagehide` 关闭频道。若浏览器把这份文档保存在 back-forward cache (前进/后退缓存，BFCache) 里，恢复这份文档时 `pageshow.persisted` 为真。中间可能有广播错过，恢复时要重新接频道，再主动 GET 核对。切换到另一个标签页再切回来，与历史遍历恢复一份文档是不同的入口。
+页面离开时，`pagehide` 关闭频道。浏览器从 back/forward cache (前进/后退缓存，BFCache) 恢复旧文档时，`pageshow.persisted` 为真。离开期间可能错过广播，恢复时要重新接频道，再主动 GET 核对。这个恢复入口由浏览器历史遍历触发。[浏览器后退时怎样恢复旧页面](#%E8%AE%A9%E6%8E%92%E5%BA%8F%E8%B7%9F%E9%9A%8F%E5%9C%B0%E5%9D%80%E6%A0%8F%E4%B8%8E%E5%89%8D%E8%BF%9B%E5%90%8E%E9%80%80)
 
 `pagehide` 只是尽力而为的清理时机，不能证明页面已经退出。浏览器可能冻结或直接丢弃后台页面，丢弃时脚本没有机会运行清理代码；重新加载时会走初始化路径，同样会主动读取。具体的冻结与丢弃策略由用户代理决定。
 
@@ -15067,13 +15123,28 @@ B 只在服务端确认提交后才广播。本例的合成 API 约定：非 2xx
 
 ### 跨源窗口：postMessage 的三道校验与握手
 
-前面的机制都只在同一个存储分区内有效。如果报表以 iframe 嵌在另一个来源的页面里，同源策略不允许两边直接读对方的页面对象；互相合作的父页和 iframe 可以用 `window.postMessage(data, targetOrigin)` 交换有限的消息。安全靠三道校验，第一道在发送方，后两道在接收方：
+前面的机制都只在同一个存储分区内有效。如果报表以 iframe 嵌在另一个来源的页面里，同源策略限制两边直接读对方的页面对象；互相合作的父页和 iframe 可以用 `window.postMessage(data, targetOrigin)` 交换有限的消息。
 
-1. **发送方限定 `targetOrigin`。** 浏览器只按协议、主机名和端口比较目标窗口的来源，写了路径也会被忽略；目标窗口已导航到别的来源时，消息被丢弃。不要用 `"*"` 发送不该公开的数据。
-2. **接收方检查 `event.origin` 和 `event.source`。** 来源要等于预期的精确来源，发送窗口要是预期的那个窗口（例如 `frame.contentWindow` 或 `window.parent`）。
-3. **接收方校验数据。** 只认允许的消息类型和字段。可信来源的页面也可能有 XSS，所以消息只能触发有限动作，不能当作授权凭证。
+发送者用精确的 `targetOrigin` 限定接收方。浏览器只按协议、主机名和端口比较来源，路径会被忽略。若目标窗口已导航到别的来源，消息会被丢弃。接收者把 `event.origin` 和约定的精确来源比较，用 `event.source` 核对消息来自预期窗口，再检查消息类型和字段。可信来源也可能有 XSS，本例只允许消息触发读取指定报表，服务端仍用子页自己的会话检查访问权限。
 
-还有一个时序问题：父页的消息可能早于子页的监听器到达。解决办法是握手。父页先装监听器、再设 iframe 的 `src`；子页先装监听器、再发 `ready`；父页收到来自该 iframe 的 `ready` 后才发命令。本例只交换报表 ID 和动作名，子页仍通过自己的服务端会话请求它有权访问的数据。
+父页的命令可能早于子页的监听器到达。下图追踪父子窗口如何用 `ready` 确认双方已就绪，再读取报表 42。
+
+~~~mermaid
+%%{init: {"sequence": {"mirrorActors": false, "actorMargin": 36}}}%%
+sequenceDiagram
+    participant P as 父页
+    participant I as 报表 iframe
+    participant S as 报表服务端
+    Note over P: 先装 message 监听器
+    P->>I: 设置 src 并挂载 iframe
+    Note over I: 先装 message 监听器
+    I->>P: ready，reportId = 42<br/>targetOrigin 设为父页来源
+    Note over P: 核对来源、窗口和数据
+    P->>I: refresh，reportId = 42<br/>targetOrigin 设为子页来源
+    Note over I: 核对来源、窗口和数据
+    I->>S: 用子页会话读取报表 42
+    S-->>I: 授权通过后返回快照
+~~~
 
 > [!example] 父页与报表 iframe 握手
 > `https://app.example` 与 `https://reports.example` 是合成来源，部署时换成实际允许的精确来源。父页的容器 `#report-slot` 已存在。
@@ -15116,7 +15187,7 @@ B 只在服务端确认提交后才广播。本例的合成 API 约定：非 2xx
 > );
 > ~~~
 >
-> 子页收到了校验通过的 `refresh`，就通过 `refreshEmbeddedReport()` 用自己的会话读取报表 42。这个命令只有 ID，响应是否更新画面由服务端快照决定。数据无法结构化克隆时，发送方会得到 `DataCloneError`。
+> 响应是否更新画面由服务端快照决定。数据无法结构化克隆时，发送方会得到 `DataCloneError`。
 
 ### 更新来自服务端时，换用推送通道
 
@@ -15143,7 +15214,7 @@ A 的 GET 能取得整份快照，v9 是起点、v11 是已经确认的新版本
 
 **案例。** 报表 42 还在生成。只需要最终结果、且容忍几秒延迟时，定时 GET 最新快照就够了。假设每 5 秒发一次请求，状态刚好在一次读取后变化，光是等到下次发起 GET 就可能要近 5 秒。没有变化时也照常请求。这里需要持续显示进度，所以保留首次 GET，再用 Server-Sent Events (服务器发送事件，SSE) 让服务端沿一条连接推送变化。连接会断，服务器要提供续读，页面也要决定何时回到快照。
 
-从上一章的 v9 重新出发。这次快照随报表 42 带了进度 `0` 和日志位置 `event_cursor="103"`。页面会先收到 104，再断开、重连，最后用 105 更新到 `ready`。ID、响应和进度都是合成数据。章末再换成独立的作业例子，观察自己读字节流时要多做什么。
+从上一章的 v9 重新出发，这次多了生成进度和日志位置。ID、响应和进度都是合成数据。章末换成一个摘要作业，观察应用怎样从 Fetch 的响应流组装记录。
 
 ### 三种编号各回答什么问题？
 
@@ -15153,25 +15224,15 @@ A 的 GET 能取得整份快照，v9 是起点、v11 是已经确认的新版本
 |---|---|---|---|
 | 资源 ID | 快照的 `id=42`、事件里的 `report_id=42` | 这是哪张报表？ | 不变 |
 | 版本 | `version=9`，之后 10、11 | 页面手上是报表的哪一版？只增不减 | 服务端每次改报表时 |
-| 游标 | 快照的 `event_cursor="103"`，SSE 帧的 `id: 104`、`id: 105` | 从事件日志的哪里接着读？ | 服务端追加日志时分配位置，客户端从已知的位置续读 |
+| 游标 | 快照的 `event_cursor="103"`，SSE 事件的 `lastEventId` 为 `"104"`、`"105"` | 从事件日志的哪里接着读？ | 服务端追加日志时分配位置，客户端从已知的位置续读 |
 
 版本描述状态修订，游标描述日志位置。两者各自递增，本例里数字恰好接近，并没有换算关系。上一章 B 广播的“版本 11”属于版本这一列，不能拿来当续读位置。事件号 104 也与主线一报表行 `r-104` 无关。
 
-### 快照和游标必须来自同一个一致性点
+### 页面怎样用快照建立初始画面？
 
-假设 GET 回来后、订阅连上前，服务端已经写下 104。如果订阅只送连接后的新事件，就会漏掉它。快照里的 `103` 意味着这份画面刚好反映了日志截至 103 的状态。以它订阅，服务端才知道先补发 104，再继续送实时更新。快照和游标需要在服务端同一次一致读取中确定，放到同一个 JSON 里交付。[快照和订阅怎样衔接在同一日志位置](../../engineering-foundations/services/real-time-channels-and-resume.md#%E5%BF%AB%E7%85%A7%E5%92%8C%E8%AE%A2%E9%98%85%E6%80%8E%E6%A0%B7%E8%A1%94%E6%8E%A5%E5%9C%A8%E5%90%8C%E4%B8%80%E6%97%A5%E5%BF%97%E4%BD%8D%E7%BD%AE)
+页面收到报表 42 的 v9 快照后，显示 `running` 和 0% 的进度，并用同一快照里的 `event_cursor="103"` 订阅后续事件。[快照和订阅怎样衔接在同一日志位置](../../engineering-foundations/services/real-time-channels-and-resume.md#%E5%BF%AB%E7%85%A7%E5%92%8C%E8%AE%A2%E9%98%85%E6%80%8E%E6%A0%B7%E8%A1%94%E6%8E%A5%E5%9C%A8%E5%90%8C%E4%B8%80%E6%97%A5%E5%BF%97%E4%BD%8D%E7%BD%AE)
 
-```http
-GET /api/reports/42 HTTP/1.1
-
-HTTP/1.1 200 OK
-Cache-Control: no-store
-Content-Type: application/json
-
-{"id":42,"version":9,"status":"running","progress":0,"event_cursor":"103"}
-```
-
-页面请求快照时用 `fetch(url, { cache: "no-store" })`，服务端也以 `Cache-Control: no-store` 返回，避免 HTTP 缓存交回一份带陈旧游标的旧快照。游标本身不是凭证：服务端每次 GET 和订阅都要认证、授权，并规定游标保留多久。
+页面请求快照时用 `fetch(url, { cache: "no-store" })`，服务端也以 `Cache-Control: no-store` 返回，避免 HTTP 缓存交回带陈旧游标的快照。
 
 ### 连接状态和报表状态分开显示
 
@@ -15187,60 +15248,23 @@ Content-Type: application/json
 | `running` | `OPEN` | “已连接”和最近已校验的进度；`OPEN` 不说明回放已经追平 |
 | `running` | `CONNECTING` | 首次显示“正在连接”；断线后显示“正在重连，已有进度可能过时” |
 | `ready` | `OPEN`，或页面主动关闭后的 `CLOSED` | 服务端终态；本例随后关闭订阅 |
-| `failed` 或 `canceled` | 任意 | 服务端终态；网络错误永远不会生成这两个结果 |
+| `failed` 或 `canceled` | 任意 | 显示服务端报告的终态 |
 | `running` | 意外 `CLOSED` | 浏览器不再自动重连；应用按有限策略重取快照，或提示恢复失败 |
 | `running` | 旧连接已关闭、快照 GET 进行中 | 保留最后有效进度，连接显示关闭，另显示“正在恢复快照” |
 
-`EventSource` 的 `error` 事件不能一概当成失败。事件触发后看 `readyState`：回到 `CONNECTING` 表示浏览器还会重连；变成 `CLOSED` 表示它已停止重试。`error` 事件也不把 HTTP 状态码和响应正文交给页面。服务端可以用 HTTP `204 No Content` 让 `EventSource` 停止重连，但浏览器只是不再重连，不会替页面重取快照；恢复快照是应用的事。
+收到 `EventSource` 的 `error` 事件后，页面用 `readyState` 选择上表的提示和恢复动作。[EventSource 能做什么、做不了什么](../../engineering-foundations/services/real-time-channels-and-resume.md#EventSource%20%E8%83%BD%E5%81%9A%E4%BB%80%E4%B9%88%E3%80%81%E5%81%9A%E4%B8%8D%E4%BA%86%E4%BB%80%E4%B9%88)
 
-### 一次完整的续读：从游标 103 到事件 105
+### 界面怎样接住事件 104 和 105？
 
-浏览器用 `EventSource` 打开 SSE 连接。构造时可给 URL 和凭据选项，本例把首次续读的起点放在查询参数 `after` 中。服务端读到 `after=103`，从下一条事件开始发。
+页面监听 `report.updated`，解析 `event.data`，校验 `report_id` 是否为 42、`version` 是否为有效整数、状态是否在允许的集合里、进度是否在 0% 到 100% 之间。通过校验后才比较版本。[TypeScript 能保证什么，外部数据又该怎样验证？](#34.%20TypeScript%20%E8%83%BD%E4%BF%9D%E8%AF%81%E4%BB%80%E4%B9%88%EF%BC%8C%E5%A4%96%E9%83%A8%E6%95%B0%E6%8D%AE%E5%8F%88%E8%AF%A5%E6%80%8E%E6%A0%B7%E9%AA%8C%E8%AF%81%EF%BC%9F)
 
-```http
-GET /api/reports/42/events?after=103 HTTP/1.1
-Accept: text/event-stream
-
-HTTP/1.1 200 OK
-Content-Type: text/event-stream
-
-id: 104
-event: report.updated
-data: {"report_id":42,"version":10,"status":"running","progress":80}
-
-```
-
-第一个图回答“快照之后收到什么”。浏览器从 `event:` 确定调用哪个监听器，用空行确定一条事件已结束。页面监听 `report.updated`，解析 `data` 后用报表 ID 找当前对象，再用 `version` 判新旧。这次结果把 v9 更新到 v10，进度变为 80%。
-
-![报表 42 从一致快照的游标 103 开始订阅，收到事件 104 后应用版本 10](../../frontend/ui-state/resources/streaming-ux-resume.svg)
-
-然后连接在 104 之后中断。页面保留已收到的 v10，连接状态变为 `CONNECTING`。浏览器重连**同一个** URL，并自动附上它解析到的最后一个 SSE `id`：
-
-```http
-GET /api/reports/42/events?after=103 HTTP/1.1
-Accept: text/event-stream
-Last-Event-ID: 104
-
-HTTP/1.1 200 OK
-Content-Type: text/event-stream
-
-id: 105
-event: report.updated
-data: {"report_id":42,"version":11,"status":"ready","progress":100}
-
-```
-
-第二个图回答“断线后谁记住起点”。URL 里仍是最初的 `after=103`。服务端以有效的 `Last-Event-ID: 104` 优先续读，头缺失时才用 `after`。于是 105 把 v10 更新到 v11，进度从 80% 变为 100%，页面显示完成并关闭订阅。
-
-![断线后保留 v10，原连接用 Last-Event-ID 104 续读事件 105，应用 v11 后关闭订阅](../../frontend/ui-state/resources/streaming-ux-reconnect.svg)
-
-`event_cursor` 在应用新建连接时提供起点，原对象自动重连时则由它记录解析到哪条。这一层只负责读取和分发帧。页面决定有效的事件如何更新画面。[TypeScript 能保证什么，外部数据又该怎样验证？](#34.%20TypeScript%20%E8%83%BD%E4%BF%9D%E8%AF%81%E4%BB%80%E4%B9%88%EF%BC%8C%E5%A4%96%E9%83%A8%E6%95%B0%E6%8D%AE%E5%8F%88%E8%AF%A5%E6%80%8E%E6%A0%B7%E9%AA%8C%E8%AF%81%EF%BC%9F)
+1. 收到事件 104 时，v10 比手上的 v9 新，页面应用完整视图，显示 `running` 和 80%。
+2. 连接断开后，页面继续显示 v10，并提示“正在重连，已有进度可能过时”。浏览器在原 `EventSource` 上用 `Last-Event-ID` 续读，本例从 104 之后接上。[EventSource 怎样自动续读](../../engineering-foundations/services/real-time-channels-and-resume.md#EventSource%20%E8%83%BD%E5%81%9A%E4%BB%80%E4%B9%88%E3%80%81%E5%81%9A%E4%B8%8D%E4%BA%86%E4%BB%80%E4%B9%88)
+3. 重连收到事件 105 后，同样校验并应用 v11。页面显示 `ready` 和 100%，然后关闭订阅。
 
 #### Last-Event-ID 只是解析位置，不是确认
 
-按标准，浏览器先更新 `EventSource` 的 last-event-ID，再排队派发 JavaScript 事件。所以这个值只说明“浏览器解析到了哪里”，不是 acknowledgment (确认，ACK)：它不证明应用已经渲染、写入本地存储或完成了某个副作用（协议层的论证见[Last-Event-ID 只是解析位置，不是业务确认](../../engineering-foundations/services/real-time-channels-and-resume.md#Last-Event-ID%20%E5%8F%AA%E6%98%AF%E8%A7%A3%E6%9E%90%E4%BD%8D%E7%BD%AE%EF%BC%8C%E4%B8%8D%E6%98%AF%E4%B8%9A%E5%8A%A1%E7%A1%AE%E8%AE%A4)）。服务端可以用 `retry:` 字段给出重连等待的毫秒数，但网络和浏览器实现仍会影响实际恢复时间，页面不应假定固定间隔。
-
-本例只需要最新的报表视图，所以够用：即使某条事件解析了却没来得及渲染，下一条完整视图或一次快照恢复都能把画面校正过来。如果每条事件都代表必须完成的副作用，`Last-Event-ID` 可能比应用真正完成的位置更靠后；这时要持久记录连续的应用层 ACK、按事件 ID 幂等处理，并处理 ACK 与副作用之间的崩溃窗口，见[游标过期：重置状态，还是标记缺口去对账](../../engineering-foundations/services/real-time-channels-and-resume.md#%E6%B8%B8%E6%A0%87%E8%BF%87%E6%9C%9F%EF%BC%9A%E9%87%8D%E7%BD%AE%E7%8A%B6%E6%80%81%EF%BC%8C%E8%BF%98%E6%98%AF%E6%A0%87%E8%AE%B0%E7%BC%BA%E5%8F%A3%E5%8E%BB%E5%AF%B9%E8%B4%A6)。
+报表页只需显示最新状态，漏渲染的更新可由后续完整视图或新快照补齐。若每条事件都要落实副作用，则从持久的应用层 acknowledgment (确认，ACK) 位置续读，并按事件 ID 去重。[怎样保存确认并避免重放时重复执行副作用](../../engineering-foundations/services/real-time-channels-and-resume.md#Last-Event-ID%20%E5%8F%AA%E6%98%AF%E8%A7%A3%E6%9E%90%E4%BD%8D%E7%BD%AE%EF%BC%8C%E4%B8%8D%E6%98%AF%E4%B8%9A%E5%8A%A1%E7%A1%AE%E8%AE%A4)
 
 ### 合并更新：完整视图按版本覆盖，patch 必须连续
 
@@ -15253,7 +15277,7 @@ data: {"report_id":42,"version":11,"status":"ready","progress":100}
 
 #### 页面怎样接住 reset 事件
 
-服务端的日志已不保留所需事件时，本例会发送一条名为 `reset`、数据为 `{}` 的事件。页面用 `addEventListener("reset", …)` 接收这条应用消息，关闭旧连接，重新读取同一响应里的快照和游标。若新快照已经是 v11、`ready`，就显示终态并停止。若仍在 `running`，用新的游标订阅。这里的 `reset` 是应用在 SSE 上约定的消息。[游标过期：重置状态，还是标记缺口去对账](../../engineering-foundations/services/real-time-channels-and-resume.md#%E6%B8%B8%E6%A0%87%E8%BF%87%E6%9C%9F%EF%BC%9A%E9%87%8D%E7%BD%AE%E7%8A%B6%E6%80%81%EF%BC%8C%E8%BF%98%E6%98%AF%E6%A0%87%E8%AE%B0%E7%BC%BA%E5%8F%A3%E5%8E%BB%E5%AF%B9%E8%B4%A6)
+收到 `reset` 后，页面关闭旧连接，另发一次 GET 取得新快照和它附带的游标。若新快照已经是 v11、`ready`，页面显示终态并停止。若仍在 `running`，就用新的游标订阅。`reset` 是本例给游标过期约定的事件。[游标过期：重置状态，还是标记缺口去对账](../../engineering-foundations/services/real-time-channels-and-resume.md#%E6%B8%B8%E6%A0%87%E8%BF%87%E6%9C%9F%EF%BC%9A%E9%87%8D%E7%BD%AE%E7%8A%B6%E6%80%81%EF%BC%8C%E8%BF%98%E6%98%AF%E6%A0%87%E8%AE%B0%E7%BC%BA%E5%8F%A3%E5%8E%BB%E5%AF%B9%E8%B4%A6)
 
 #### 三类信号通向不同分支
 
@@ -15430,14 +15454,7 @@ data: {"report_id":42,"version":11,"status":"ready","progress":100}
 
 ### Fetch 流和 SSE 有什么不同？
 
-报表只要用 GET 接收 `text/event-stream`，交给 `EventSource` 就能省下组帧和自动重连的工作。若打开流的这次请求需要自定义请求头、POST 正文，或响应本来就是另一种线格式，可以用 Fetch 读取响应流。下面的 NDJSON 示例虽也通过 GET 获取流，但每行是自定义 JSON 记录，由应用解码和组帧。
-
-| 需求 | `EventSource`（SSE） | Fetch 响应流 |
-|---|---|---|
-| 请求形状 | 只能 GET，不能设置任意请求头或正文 | 方法、请求头、正文与 `AbortSignal` 都可自定义 |
-| 帧边界 | 浏览器解析 `text/event-stream` 并派发事件 | `reader.read()` 返回任意字节块，应用自己解码和组帧 |
-| 断线恢复 | 可恢复的断开会自动重连并维护 `Last-Event-ID`；到 `CLOSED` 不再重连；服务端仍须支持可续读的游标 | 没有自动续读；应用按自己的作业 ID 和序号重连、去重与补缺 |
-| 本例用途 | 订阅报表状态变化 | 提交带授权字段或正文的作业，读取自定义响应协议 |
+报表流的组帧和自动重连由 `EventSource` 完成。下面的摘要作业用 Fetch 读取每行一条 JSON 的响应，由应用识别行尾与终帧，并按作业 ID 和序号续读。[怎样按请求形状和恢复责任选通道](../../engineering-foundations/services/real-time-channels-and-resume.md#%E6%8C%89%E6%96%B9%E5%90%91%E3%80%81%E8%AF%B7%E6%B1%82%E5%BD%A2%E7%8A%B6%E5%92%8C%E6%81%A2%E5%A4%8D%E8%B4%A3%E4%BB%BB%E9%80%89%E9%80%9A%E9%81%93)
 
 ### 自己读字节流：NDJSON 解析器的边界
 
@@ -15467,15 +15484,15 @@ Content-Type: application/x-ndjson
 
 #### 从字节到记录要过三道关
 
-`reader.read()` 给出的字节块可以在任意位置切开，一块不一定恰好是一条记录。把它变成可以应用的事件，要依次过三道关：
+图和下方测试用同一协议的两条记录演示组帧。第 1 条追加“你好”，第 2 条宣告完成。`reader.read()` 可以在任意字节处切开，页面要依次完成解码、组帧和应用。
 
-1. **字节 → 字符。** UTF-8 把“好”编码成三个字节 `E5 A5 BD`，网络可能先给 `E5`、下一次才给 `A5 BD`。单独一个 `E5` 解不出字符，增量 `TextDecoder`（`decode(chunk, { stream: true })`）会暂存它，等字节齐了才输出“好”。设置 `fatal: true` 时，无效的 UTF-8 直接报错，而不是悄悄变成替换字符。
-2. **字符 → 完整行。** 解出“好”时，缓冲里仍可能只有半截 JSON。等 `\n` 到达才切出完整行；若它前面是 `\r`，两者合为 CRLF 行尾。它们也可能分别落在两次读取里。
-3. **行 → 已应用事件。** 解析 JSON，校验字段和序号：重复的忽略，缺号的拒绝。只有整帧应用成功后，游标才前进。
+1. **字节 → 字符。** 增量 `TextDecoder` 保留跨块的解码状态，本例设置 `fatal: true`，遇到无效 UTF-8 就终止读取。[字节块怎样解码成连续的 UTF-8 文本？](../../engineering-foundations/services/real-time-channels-and-resume.md#%E5%AD%97%E8%8A%82%E5%9D%97%E6%80%8E%E6%A0%B7%E8%A7%A3%E7%A0%81%E6%88%90%E8%BF%9E%E7%BB%AD%E7%9A%84%20UTF-8%20%E6%96%87%E6%9C%AC%EF%BC%9F)
+2. **字符 → 完整行。** 解出“好”时，缓冲里仍可能只有半截 JSON。等 `\n` 到达才切出完整行。它前面的 `\r` 若落在上一次读取里，两者仍组成 CRLF 行尾。
+3. **行 → 已应用事件。** 解析 JSON 并校验字段和序号，忽略重复帧，拒绝缺号的帧。第 1 条应用成功后，游标从 0 推进到 1。
 
-![同一作业的字节块怎样先变成字符、再组成完整记录，并在应用成功后推进游标](../../frontend/ui-state/resources/streaming-ux-framing.svg)
+![NDJSON 文本等到行尾才能组成完整记录，应用成功后推进游标](../../frontend/ui-state/resources/streaming-ux-framing.svg)
 
-为了看清 UTF-8 跨块，图和下方测试改用同一协议的另一组输入：第 1 条追加“你好”，第 2 条才宣告完成。图中拼出“好”后还要等行尾，完成第一次应用才把游标从 0 推到 1。如果收到完整的“你好”后就断流，页面保留文本，报告本次读取失败，作业状态仍需向服务端查询。
+若应用第 1 条后就断流，页面保留“你好”并报告本次读取失败，作业状态仍需向服务端查询。
 
 #### 解析器还要守住的边界
 
@@ -15948,12 +15965,12 @@ Content-Type: application/x-ndjson
 从交付侧继续，可看这些客户端代码怎样打包、测试和发布。[构建器怎样把源码变成可部署的文件？](#50.%20%E6%9E%84%E5%BB%BA%E5%99%A8%E6%80%8E%E6%A0%B7%E6%8A%8A%E6%BA%90%E7%A0%81%E5%8F%98%E6%88%90%E5%8F%AF%E9%83%A8%E7%BD%B2%E7%9A%84%E6%96%87%E4%BB%B6%EF%BC%9F)
 
 > [!info]- 来源
-> - SSE 字段解析与空行分发、显式空 `data:` 也会派发、命名事件、`readyState` 三值、204 停止重连、last-event-ID 先于事件派发更新、`Last-Event-ID` 请求头与 `retry:`（“连接状态和报表状态分开显示”“一次完整的续读”“续读接不上时”）：[WHATWG HTML Living Standard，Server-sent events §§9.2.2–9.2.6](https://html.spec.whatwg.org/multipage/server-sent-events.html)，2026-11-12 更新并核对。`after` 参数、优先采用 `Last-Event-ID`、`reset` 事件与报表 42 的快照/事件是本例应用约定，沿用[实时通道章](../../engineering-foundations/services/real-time-channels-and-resume.md)的协议案例。
+> - SSE 命名事件、`readyState` 三值、`204` 停止重连与 `Last-Event-ID`（“连接状态和报表状态分开显示”“界面怎样接住事件 104 和 105？”“续读接不上时”）：[WHATWG HTML Living Standard，Server-sent events §§9.2.2–9.2.6](https://html.spec.whatwg.org/multipage/server-sent-events.html)，2026-11-12 更新并核对。报表 42 的快照、`after` 参数和 `reset` 事件沿用[实时通道章](../../engineering-foundations/services/real-time-channels-and-resume.md)的应用协议案例。
 > - 轮询的请求周期与事件可见延迟取舍见 [RFC 6202 §1–2.2](https://www.rfc-editor.org/rfc/rfc6202.html#section-1)，2011-04。`response.json()` 完整读取正文后解析的行为见 [WHATWG Fetch — Body mixin](https://fetch.spec.whatwg.org/#body-mixin)。
-> - Fetch 请求缓存模式 `cache: "no-store"` 不使用 HTTP 缓存（“快照和游标必须来自同一个一致性点”）：[WHATWG Fetch Standard §5.4 Request](https://fetch.spec.whatwg.org/#request-class)，2026-10-19 版本；2026-11-12 核对。
+> - Fetch 请求缓存模式 `cache: "no-store"` 绕开 HTTP 缓存（“页面怎样用快照建立初始画面？”）：[WHATWG Fetch Standard §5.4 Request](https://fetch.spec.whatwg.org/#request-class)，2026-10-19 版本，2026-11-12 核对。
 > - Fetch 响应状态与 `Response.body` 流（“Fetch 流和 SSE 有什么不同？”）：[WHATWG Fetch Standard §5.3 Response](https://fetch.spec.whatwg.org/#response-class)；`getReader()`、读取、取消与释放 reader、内部队列与背压（“NDJSON 解析器的边界”“背压”）：[WHATWG Streams Standard §§4.2、4.3.3、4.4、4.9.3](https://streams.spec.whatwg.org/)，2026-11-12 核对。
 > - NDJSON 的 UTF-8、LF/CRLF 分隔与建议媒体类型（“从字节到记录要过三道关”）：[NDJSON Specification 1.0.0 §§3.1–3.3](https://github.com/ndjson/ndjson-spec)，2014-10-19。8,192 帧上限、64 Ki 输出上限、`seq`、`runId` 与终帧是本例教学协议扩展，不由 NDJSON 定义。
-> - 增量 UTF-8 解码与 `TextDecoder` 的 `stream`/`fatal` 及 flush（同上）：[WHATWG Encoding Standard §7.2](https://encoding.spec.whatwg.org/#interface-textdecoder)，2026-10-19 版本；2026-11-12 核对。“好”= `E5 A5 BD` 于 2026-11-26 用 Node 复核。
+> - 增量 UTF-8 解码与 `TextDecoder` 的 `stream`、`fatal` 及结束解码（“从字节到记录要过三道关”“解析器还要守住的边界”）：[WHATWG Encoding Standard §7.2](https://encoding.spec.whatwg.org/#interface-textdecoder)，2026-10-19 版本，2026-11-12 核对。
 > - `AbortController` 与 `AbortSignal` 的语义（“本地停止只结束本地通道”）：[WHATWG DOM Standard §3 Aborting ongoing activities](https://dom.spec.whatwg.org/#aborting-ongoing-activities)，2026-11-12 核对。
 > - `role="status"` 的 polite live region 语义（“背压、按帧更新与状态播报”）：[W3C WAI-ARIA 1.2，status role](https://www.w3.org/TR/wai-aria-1.2/#status)，2026-11-12 核对。
 > - NDJSON 解析器与 16 组测试为本笔记自带代码：原稿 2026-11-16 在 Node 22 运行通过；2026-11-26 在 Node 26.13.1 重跑，16 组 PASS。
@@ -16318,7 +16335,7 @@ for (const chunk of chunks) {
 
 1. **提交 `runId` 和 `payloadHash`，不在点击时重新拼装写入内容。** `payloadHash` 只标识版本，不是身份或授权凭据。
 2. **界面上的审批入口只是显示。** 客户端按投影状态、草稿版本和已知权限决定是否显示按钮，但这些字段不授予批准权。服务端受理时按权威记录核对：运行仍在 `awaiting_approval`，哈希与当前草稿一致，审批人此刻仍有权限；并用条件事务保证一个决定只被消费一次，重复、过期或针对旧版本的决定都不会再次入队。
-3. **`seq=7` 要等后台真正接手。** 批准事务写入决定、`queued` 状态和唤醒记录；worker 领取运行后，客户端才收到 `seq=7` 的 `running`。事件表只列客户端可见的进度，省略了排队和领取，见[请求受理后，怎样保证任务最终被执行且不被两个 worker 同时推进](../../ai-engineering/runs/accepting-queuing-and-claiming-runs.md)。
+3. **`seq=7` 要等后台真正接手。** 批准事务写入决定、`queued` 状态和唤醒记录；worker 领取运行后，客户端才收到 `seq=7` 的 `running`。事件表只列客户端可见的进度，省略了排队和领取，见[worker 怎样领取运行并取得状态推进权？](../../ai-engineering/runs/accepting-queuing-and-claiming-runs.md#worker%20%E6%80%8E%E6%A0%B7%E9%A2%86%E5%8F%96%E8%BF%90%E8%A1%8C%E5%B9%B6%E5%8F%96%E5%BE%97%E7%8A%B6%E6%80%81%E6%8E%A8%E8%BF%9B%E6%9D%83%EF%BC%9F)。
 4. **恢复的仍是 `run-r42-7`，序号接续。** 真正发出建单请求前，运行服务还会再核对一次版本、租约、写权限和取消状态，并用稳定键 `run-r42-7:create-issue:v1` 调用远端。批准过一次，不代表以后任何时候都能直接发送。
 
 `seq=7` 之后草稿仍作为历史留在投影里。草稿若被改动，就是一个新版本，必须重新审核。
@@ -16380,25 +16397,24 @@ for (const chunk of chunks) {
 
 ![合成报表项目的模块依赖关系](../../frontend/delivery/resources/build-tools-module-dependencies.svg)
 
-列表要调用 `formatRow`，所以输出的 JavaScript 需要保留它的实现。`rows.ts` 里的 `Column` 只用于类型标注，转换时擦除。`report.svg` 则要等构建器处理 `report.css` 时，才能从 `url()` 中发现。
+`package.json` 里的脚本启动构建工具。Vite 默认从项目根目录的 HTML 找入口，本例给 Webpack 显式设置 `entry: "./index.html"`。resolver (模块解析器)根据导入方和导入语句定位文件，例如从 `main.ts` 所在目录找 `./rows.ts`。转换时擦除仅用于类型标注的 `Column`，而列表用到的 `formatRow` 会进入 JavaScript 产物。
 
-构建器从入口出发扩展这张图，再把图变成文件：
+下图接着这张源码依赖图，追踪构建器怎样把依赖交付成文件，以及浏览器何时请求这些文件。
 
-1. **确定入口。** `package.json` 里的脚本启动构建工具，工具从 `index.html` 开始读取源码。Vite 默认用项目根目录的 HTML，本例给 Webpack 显式设置 `entry: "./index.html"`。
-2. **递归发现依赖。** resolver (模块解析器)先按导入方和导入语句定位文件，例如从 `main.ts` 所在目录找 `./rows.ts`。工具读取并转换定位到的文件，再从转换结果找导入和资源引用，把新发现的文件加入待处理队列。于是扫到 `report.css` 时，队列里又多了 `report.svg`。
-3. **优化并分块。** 依赖找齐后，tree shaking (摇树优化)尝试移除无用代码。code splitting (代码分割)把要一起交付的模块分成 chunk (代码分块)，本例把列表用的代码放在初始 chunk，把编辑器留在异步 chunk。实际分组还受 Webpack `optimization.splitChunks` 等规则影响。
-4. **生成文件并改写引用。** 构建器给每个产物定下文件名，把源文件引用改成产物之间的引用。也可以额外写一份 manifest (构建清单)，供集成工具查询某个源码入口对应哪些生成文件。哈希文件名怎样支撑缓存见[发布新版本时，怎样让缓存和还开着的旧页面都不出错？](#51.%20%E5%8F%91%E5%B8%83%E6%96%B0%E7%89%88%E6%9C%AC%E6%97%B6%EF%BC%8C%E6%80%8E%E6%A0%B7%E8%AE%A9%E7%BC%93%E5%AD%98%E5%92%8C%E8%BF%98%E5%BC%80%E7%9D%80%E7%9A%84%E6%97%A7%E9%A1%B5%E9%9D%A2%E9%83%BD%E4%B8%8D%E5%87%BA%E9%94%99%EF%BC%9F)。
-5. **部署并运行。** 把产物放到页面实际请求的 public path (公开路径)下。浏览器按 HTML 请求初始 JS 和 CSS，再沿它们的引用取得图标和编辑器。
+~~~mermaid
+%%{init: {"flowchart": {"rankSpacing": 30, "nodeSpacing": 42, "wrappingWidth": 360}}}%%
+flowchart TD
+  I["1 · 从 index.html 找入口 main.ts"]
+  I --> D["2 · 解析和转换文件<br/>追踪 import 和 CSS url()，递归处理新依赖"]
+  D --> C["3 · 摇树优化并分块<br/>列表进初始 chunk，编辑器进异步 chunk"]
+  C --> O["4 · 写出 HTML、JS、CSS 和图标<br/>将引用改为产物 URL"]
+  O --> P["5 · 把产物部署到 /reports/"]
+  P -->|"打开生成的 HTML"| L["加载初始 JS 和 CSS"]
+  L -->|"CSS 中的 url()"| G["请求图标"]
+  L -->|"点编辑时运行 import()"| E["按需加载编辑器 chunk"]
+~~~
 
-构建时发现的关系和浏览器运行时的请求是两件事：
-
-| 源码或入口 | 构建时发现的关系 | 浏览器何时请求生成文件 |
-|---|---|---|
-| `index.html` | Vite 默认入口；Webpack 显式指定 | 取得页面 HTML 时 |
-| `src/main.ts` | HTML 的 module script 引入 | 页面启动时加载生成的初始 JS |
-| `src/rows.ts`、`src/report.css` | `main.ts` 静态导入 | 跟随初始 JS 与 CSS 加载 |
-| `src/report.svg` | CSS 解析发现的 `url()` | 本例从 CSS 取得图标的 URL 后请求 |
-| `src/editor.ts` | 点击处理器里的动态 `import()` | 本例第一次打开编辑抽屉时 |
+tree shaking (摇树优化)尝试移除无用代码。code splitting (代码分割)将要一起交付的模块分成 chunk (代码分块)，实际分组还受 Webpack `optimization.splitChunks` 等规则影响。部署时，产物要放在页面实际请求的 public path (公开路径)下；manifest (构建清单)可额外记录每个源码入口对应的产物，供集成工具读取。哈希文件名怎样支撑缓存见[发布新版本时，怎样让缓存和还开着的旧页面都不出错？](#51.%20%E5%8F%91%E5%B8%83%E6%96%B0%E7%89%88%E6%9C%AC%E6%97%B6%EF%BC%8C%E6%80%8E%E6%A0%B7%E8%AE%A9%E7%BC%93%E5%AD%98%E5%92%8C%E8%BF%98%E5%BC%80%E7%9D%80%E7%9A%84%E6%97%A7%E9%A1%B5%E9%9D%A2%E9%83%BD%E4%B8%8D%E5%87%BA%E9%94%99%EF%BC%9F)。
 
 ### 动态 import() 为什么在构建期就是一条异步边？
 
@@ -17137,13 +17153,25 @@ typecheck -> unit/component tests -> production build
 
 要同时看到等待状态和成功状态，测试得决定依赖在哪两次断言之间返回。按真实时钟睡 300 ms，容易遇到计时任务还在排队，也拖慢测试。只关心先后时，可以让测试直接兑现 Promise。下面专门演示依赖计时器的写法，把替身设成 300 ms 后完成，再用 fake timers (假时钟)推进这段时间。
 
-页面仍然走正常的 Promise 与 React 更新路径，测试只控制时间。成功用例的步骤是：
+下图追踪成功用例的两次断言，说明推进假时钟之后，还要等哪一步才能查询新行。
 
-| 测试操作 | 被测组件发生什么 | 此时断言什么 |
-| --- | --- | --- |
-| 渲染组件 | 显示 recent 的旧行 | 以 May、April 为基线 |
-| 点击“最早优先”，先不推进请求的 300 ms | `loadReports("oldest")` 返回尚未兑现的 Promise，组件显示等待提示 | 调用参数为 `"oldest"`，等待提示出现，May、April 旧行仍在 |
-| 推进 300 ms，等 React 更新 DOM | 计时器兑现 Promise，处理函数继续执行，React 提交新行 | 依次出现 `Oldest API: April report`、`Oldest API: May report`，等待提示消失，按钮按下 |
+~~~mermaid
+%%{init: {"sequence": {"mirrorActors": false, "actorMargin": 44}}}%%
+sequenceDiagram
+    participant T as 测试
+    participant R as 组件与 DOM
+    participant C as 假时钟
+    T->>R: render，显示 May、April
+    T->>R: await user.click（最早优先）
+    R->>C: loadReports("oldest") 的替身<br/>安排 300 ms 计时器
+    Note over R: Promise 待定<br/>显示等待提示，保留旧行
+    T->>R: 断言调用参数、等待提示和旧顺序
+    Note over T,C: 测试在 await act 内异步推进 300 ms
+    C-->>R: 计时器到期，兑现 Promise
+    Note over R: 处理器从 await 恢复，排入更新<br/>React 提交到 DOM
+    Note over T,R: await act 完成
+    T->>R: 断言 Oldest API 的 April → May<br/>等待提示消失，最早优先已按下
+~~~
 
 失败用例让 `loadReports` 返回已经拒绝的 Promise。等错误提示出现后，检查旧行仍在、等待提示消失、“最早优先”未按下。
 
@@ -17156,7 +17184,7 @@ typecheck -> unit/component tests -> production build
 
 ### act：等 React 把更新提交到 DOM
 
-推进 300 ms 会触发计时器回调。Promise 兑现后，处理函数继续调用 `setRows`、`setSort` 和 `setLoading(false)`。这些调用发出更新，React 还得把新结果提交到 DOM。测试把推进时钟放进 `await act(async () => …)`，等由这段操作触发的 React 更新处理完，再同步查询新行和等待提示。render 与 commit 的分工见[React 怎样把一次用户操作变成界面更新？](#37.%20React%20%E6%80%8E%E6%A0%B7%E6%8A%8A%E4%B8%80%E6%AC%A1%E7%94%A8%E6%88%B7%E6%93%8D%E4%BD%9C%E5%8F%98%E6%88%90%E7%95%8C%E9%9D%A2%E6%9B%B4%E6%96%B0%EF%BC%9F)。
+计时器兑现 Promise 后，`setRows`、`setSort` 和 `setLoading(false)` 会排入更新。把推进时钟放进 `await act(async () => …)`，是为了等 React 提交这些更新后再同步查询 DOM。render 与 commit 的分工见[React 怎样把一次用户操作变成界面更新？](#37.%20React%20%E6%80%8E%E6%A0%B7%E6%8A%8A%E4%B8%80%E6%AC%A1%E7%94%A8%E6%88%B7%E6%93%8D%E4%BD%9C%E5%8F%98%E6%88%90%E7%95%8C%E9%9D%A2%E6%9B%B4%E6%96%B0%EF%BC%9F)。
 
 本例直接 `await user.click(…)`，RTL 会为普通的渲染和交互处理 `act` 边界。测试主动推进计时器，或直接调用会改状态的回调时，要为这次更新显式使用 `act`。
 
@@ -17530,7 +17558,11 @@ const oldestFirst = normalized
 
 九次测量按耗时从小到大排，最近秩法用 `⌈0.75 × 9⌉ = 7` 取第七个值。表格各行分别取各自的 p75，可能来自不同次点击，因此不能把它们当成同一条时间线相加。“生成 50 行”截至 `innerHTML` 赋值返回；这次轨迹里随后的 Layout、PrePaint、Paint 都在回调之后，计入呈现延迟。
 
-要拆出同一次点击的三段，就取每版实验室交互延迟排在第七的那次点击。优化前是 `1 / 762.3 / 68.7 ms`，合计 832 ms；优化后是 `1.5 / 76 / 50.5 ms`，合计 128 ms。总时长少了 704 ms，其中处理时长少了 686.3 ms，与主线程轨迹和解析次数吻合。也可用优化前的 1 ms 理解历史指标 First Input Delay (FID，首次输入延迟)为什么被 INP 取代。即使把这次点击当成首次输入，FID 也只会计入开始处理前的等待。
+下图对照每版交互延迟排第七的那次实际点击，看看缩短的时间主要来自哪一段。
+
+![同一横轴上，优化前的三段为 1、762.3、68.7 ms，优化后为 1.5、76、50.5 ms，处理时长降幅最大](../../frontend/delivery/resources/report-sort-click-phases.svg)
+
+总时长少了 704 ms，其中处理时长少了 686.3 ms，与主线程轨迹和解析次数吻合。也可用优化前的 1 ms 理解历史指标 First Input Delay (FID，首次输入延迟)为什么被 INP 取代。即使把这次点击当成首次输入，FID 也只会计入开始处理前的等待。
 
 修复还要证明顺序没变。独立复算比较了修复前后全部 50,000 个 ID 的排序位置，结果完全一致，排序后前三个 ID 是 `18771, 37492, 6263`。这只覆盖这组固定输入；其他日期格式、无效值和同一时刻的并列，生产代码要按产品规则另行处理。
 
@@ -17608,7 +17640,7 @@ const oldestFirst = normalized
 
 - **`hidden` 不等于离开。** 它只表示页面变得不可见；切换标签页、应用进入后台时也会出现。在移动端，它往往是最后一个能可靠观察到的生命周期状态，进程之后可能被系统直接结束。
 - **单页应用的路由切换通常不触发它。** 同一文档内改路由，文档仍然可见。产品若要在路由边界提交队列，应由路由层显式调用队列模块的分批函数，不能指望生命周期事件代劳。
-- **`pagehide` 在浏览器隐藏当前文档以切走页面时触发。** 它的 `persisted` 为 `true` 时，页面可能进入 back-forward cache (往返缓存，BFCache)，之后还会恢复。移动端切到后台后直接结束应用，有时也观察不到这个事件。页面生命周期与 BFCache 的完整说明见[浏览器能把状态存在哪里，标签页和窗口之间怎样互相通知？](#47.%20%E6%B5%8F%E8%A7%88%E5%99%A8%E8%83%BD%E6%8A%8A%E7%8A%B6%E6%80%81%E5%AD%98%E5%9C%A8%E5%93%AA%E9%87%8C%EF%BC%8C%E6%A0%87%E7%AD%BE%E9%A1%B5%E5%92%8C%E7%AA%97%E5%8F%A3%E4%B9%8B%E9%97%B4%E6%80%8E%E6%A0%B7%E4%BA%92%E7%9B%B8%E9%80%9A%E7%9F%A5%EF%BC%9F)。
+- **`pagehide` 在浏览器隐藏当前文档以切走页面时触发。** 它的 `persisted` 为 `true` 时，页面可能进入 back/forward cache (前进/后退缓存，BFCache)，以后还有机会恢复。移动端切到后台后直接结束应用，有时也观察不到这个事件。[页面离开和返回时怎样处理通道](#%E9%A1%B5%E9%9D%A2%E7%A6%BB%E5%BC%80%E5%92%8C%E8%BF%94%E5%9B%9E%E6%97%B6%EF%BC%8C%E5%85%B3%E9%97%AD%E9%80%9A%E9%81%93%E5%B9%B6%E9%87%8D%E6%96%B0%E5%AF%B9%E8%B4%A6)
 
 本例点“帮助”会切换文档，收到 `hidden` 后只尝试发送一批。如果积压超过一批，后续定时任务可能来不及运行。因此平时也按条数和时间阈值送出已积压的事件。
 
@@ -17782,7 +17814,7 @@ Beacon 与 keepalive Fetch 会把在途的请求体字节计入同一个 fetch g
 
 报表页保留 May、April 两行，新增“显示说明”按钮和每行的“标为已读”按钮。假设开关 `helpOpen` 由 `ReportBoard` 持有，`ReportBoard` 同时生成说明面板和报表行，也还没有给行设置缓存。点“显示说明”会更新父组件，列表虽没换数据，父组件仍会再次生成各行，React 也会调用行组件。
 
-render (渲染)是 React 调用组件函数，算出下一份界面描述。commit (提交)才把必要的变化写进 DOM，之后浏览器还要处理样式、布局和绘制。这里报表行可以重新计算，实际提交只改变说明面板和按钮文字。这两行用来推演更新范围，是否值得优化，要用目标数据录制各阶段耗时。React 更新的完整过程见[React 怎样把一次用户操作变成界面更新？](#37.%20React%20%E6%80%8E%E6%A0%B7%E6%8A%8A%E4%B8%80%E6%AC%A1%E7%94%A8%E6%88%B7%E6%93%8D%E4%BD%9C%E5%8F%98%E6%88%90%E7%95%8C%E9%9D%A2%E6%9B%B4%E6%96%B0%EF%BC%9F)。
+React 在 render (渲染计算) 阶段调用组件函数，算出下一份界面描述，在 commit (提交) 阶段把必要的变化写进 DOM，随后由浏览器计算样式、布局和绘制。这里报表行可以重新计算，实际提交只改变说明面板和按钮文字。这两行用来推演更新范围，是否值得优化，要用目标数据录制各阶段耗时。[render、commit 和 paint 的分工](#render%E3%80%81commit%20%E5%92%8C%20paint%20%E6%98%AF%E4%B8%89%E4%BB%B6%E4%BA%8B)
 
 ### 先用浏览器 Performance 定位，什么时候再开 React Profiler？
 
@@ -17983,7 +18015,7 @@ React Compiler (React 编译器) v1.0 可以在构建时分析组件与 Hook，�
 
 ### 50,000 行都要能浏览时，成本落在哪里？
 
-沿用[排序实验](#50,000%20%E8%A1%8C%E6%8E%92%E5%BA%8F%E5%AE%9E%E9%AA%8C%EF%BC%9A%E6%85%A2%E5%9C%A8%E5%93%AA%E9%87%8C%EF%BC%8C%E6%80%8E%E6%A0%B7%E4%BF%AE%EF%BC%9F)的 50,000 条合成记录。那次把行数固定为 50，轨迹显示主要慢在排序计算。现在用户要能翻看全部报表，测量时也要看同时挂载多少行。是否需要虚拟化，由设备上的实际成本决定。
+沿用[排序实验](#50,000%20%E8%A1%8C%E6%8E%92%E5%BA%8F%E5%AE%9E%E9%AA%8C%EF%BC%9A%E6%85%A2%E5%9C%A8%E5%93%AA%E9%87%8C%EF%BC%8C%E6%80%8E%E6%A0%B7%E4%BF%AE%EF%BC%9F)的 50,000 条合成记录。那次排序处理全部记录，随后只生成前 50 行的 HTML 并写入 DOM，轨迹显示主要耗时在排序。现在用户要能翻看全部报表，测量时也要看同时挂载多少行。是否需要虚拟化，由设备上的实际成本决定。
 
 把全部记录交给页面，至少带来三类成本：
 
@@ -18073,7 +18105,9 @@ const mountedItems = items.slice(range.start, range.end);
 
 定高时，第 `i` 行的起点是 `i × 40px`。如果标题换行造成有些行更高，就得加总第 `i` 行之前的行高。没挂载的行先用估计值，挂载后再用实测值替换。一次修正会改变后续行的起点，也会改变占位区总高度。
 
-沿用 `scrollTop = 4000px` 的算例。上方缓冲里的第 96 行从估计的 40px 改成实测的 52px，多出 12px，第 100 行的内容坐标从 4000px 变为 4012px。屏幕位置取内容坐标减去 `scrollTop`。若保持原滚动位置，第 100 行会出现在 `4012 − 4000 = 12px` 处。有了 scroll anchoring (滚动锚定)，把 `scrollTop` 同步修正到 4012px，这一行仍在视口顶端。
+沿用 `scrollTop = 4000px` 的算例。只修正视口上方缓冲区里的第 96 行，并选第 100 行的行顶作锚点。行顶的视口坐标等于它在内容里的坐标减去 `scrollTop`。下图比较测量后保持原滚动位置和采用 scroll anchoring (滚动锚定)时，锚点各落在视口的哪里。
+
+![第 96 行增高 12px，使第 100 行的内容坐标变为 4012px；把 scrollTop 也补偿到 4012px 可让第 100 行留在视口顶端](../../frontend/delivery/resources/virtual-list-variable-row-anchor.svg)
 
 所以动态尺寸的虚拟器要有三样东西：初始估计、实际测量和滚动锚定策略。要在目标浏览器里检查展开行、异步内容和视口尺寸变化。
 

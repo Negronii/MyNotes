@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="740" height="436" viewBox="0 0 740 436" role="img" aria-labelledby="title desc">
   <title id="title">DeepSeek-V3 MLA 的 absorb 路径怎样计算注意力分数</title>
-  <desc id="desc">单个头从当前位置的 query latent 产生内容与位置查询，分别与历史位置共享缓存中的 512 维 KV latent 和 64 维位置 key 点积。两个点积之和按基础公式除以内容宽度加位置宽度的平方根。</desc>
+  <desc id="desc">单个头从当前位置的 1536 维 query latent 产生内容与位置查询，分别与历史位置共享缓存中的 512 维 KV latent 和 64 维位置 key 点积。两个点积之和按基础公式除以吸收前宽度 128 加 64 的平方根。</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
       <path d="M0 0L8 4L0 8Z" fill="#465c74"/>
@@ -16,29 +16,29 @@
   </defs>
   <rect width="740" height="436" rx="12" fill="#fafbfe"/>
 
-  <rect x="236" y="16" width="268" height="44" rx="6" fill="#fff" stroke="#ccd7e3"/>
-  <text x="370" y="44" text-anchor="middle" font-size="17" class="label">当前位置的 query latent c<tspan baseline-shift="sub" font-size="12">t</tspan><tspan baseline-shift="super" font-size="12">Q</tspan></text>
+  <rect x="210" y="16" width="320" height="44" rx="6" fill="#fff" stroke="#ccd7e3"/>
+  <text x="370" y="44" text-anchor="middle" font-size="17" class="label">当前 query latent c<tspan baseline-shift="-4px" font-size="12">t</tspan><tspan baseline-shift="5px" font-size="12">Q</tspan>（1536 维）</text>
   <path d="M370 60V81H191V102" class="edge"/>
   <path d="M370 81H549V102" class="edge"/>
-  <text x="202" y="100" font-size="14" class="caption">投影 W<tspan baseline-shift="sub" font-size="12">i</tspan><tspan baseline-shift="super" font-size="12">UQ</tspan></text>
-  <text x="560" y="100" font-size="14" class="caption">投影 W<tspan baseline-shift="sub" font-size="12">i</tspan><tspan baseline-shift="super" font-size="12">QR</tspan></text>
+  <text x="202" y="100" font-size="14" class="caption">投影 W<tspan baseline-shift="-4px" font-size="12">i</tspan><tspan baseline-shift="5px" font-size="12">UQ</tspan></text>
+  <text x="560" y="100" font-size="14" class="caption">投影 W<tspan baseline-shift="-4px" font-size="12">i</tspan><tspan baseline-shift="5px" font-size="12">QR</tspan></text>
 
   <rect x="48" y="106" width="286" height="66" rx="6" class="content"/>
-  <text x="64" y="133" font-size="17" class="label">内容查询 q̃<tspan baseline-shift="sub" font-size="12">t,i</tspan></text>
+  <text x="64" y="133" font-size="17" class="label">内容查询 q̃<tspan baseline-shift="-4px" font-size="12">t,i</tspan></text>
   <text x="318" y="133" font-size="15" text-anchor="end">512 维</text>
-  <text x="64" y="156" font-size="15">内容投影结果右乘 (W<tspan baseline-shift="sub" font-size="12">i</tspan><tspan baseline-shift="super" font-size="12">UK</tspan>)ᵀ</text>
+  <text x="64" y="156" font-size="15">128 维内容投影右乘 (W<tspan baseline-shift="-4px" font-size="12">i</tspan><tspan baseline-shift="5px" font-size="12">UK</tspan>)ᵀ</text>
   <rect x="406" y="106" width="286" height="66" rx="6" class="position"/>
-  <text x="422" y="133" font-size="17" class="label">位置查询 q<tspan baseline-shift="sub" font-size="12">t,i</tspan><tspan baseline-shift="super" font-size="12">R</tspan></text>
+  <text x="422" y="133" font-size="17" class="label">位置查询 q<tspan baseline-shift="-4px" font-size="12">t,i</tspan><tspan baseline-shift="5px" font-size="12">R</tspan></text>
   <text x="676" y="133" font-size="15" text-anchor="end">64 维</text>
   <text x="422" y="156" font-size="15">投影结果按位置 t 做 RoPE</text>
 
   <rect x="31" y="200" width="678" height="84" rx="6" fill="#fff" stroke="#ccd7e3"/>
   <text x="48" y="224" font-size="16" class="label">历史位置 s 的缓存条目，各头共享</text>
   <rect x="48" y="236" width="286" height="34" rx="5" class="content"/>
-  <text x="64" y="258" font-size="16" class="label">KV latent c<tspan baseline-shift="sub" font-size="12">s</tspan><tspan baseline-shift="super" font-size="12">KV</tspan></text>
+  <text x="64" y="258" font-size="16" class="label">KV latent c<tspan baseline-shift="-4px" font-size="12">s</tspan><tspan baseline-shift="5px" font-size="12">KV</tspan></text>
   <text x="318" y="258" font-size="15" text-anchor="end">512 维</text>
   <rect x="406" y="236" width="286" height="34" rx="5" class="position"/>
-  <text x="422" y="258" font-size="16" class="label">位置 key k<tspan baseline-shift="sub" font-size="12">s</tspan><tspan baseline-shift="super" font-size="12">R</tspan></text>
+  <text x="422" y="258" font-size="16" class="label">位置 key k<tspan baseline-shift="-4px" font-size="12">s</tspan><tspan baseline-shift="5px" font-size="12">R</tspan></text>
   <text x="676" y="258" font-size="15" text-anchor="end">64 维</text>
 
   <path d="M48 139H18V328H44" class="edge"/>
@@ -53,5 +53,5 @@
   <path d="M191 346V365H284V379" class="edge"/>
   <path d="M549 346V365H456V379" class="edge"/>
   <rect x="174" y="383" width="392" height="36" rx="6" fill="#e5f3ed" stroke="#a0c9b8"/>
-  <text x="370" y="407" font-size="16" text-anchor="middle" class="label">两项相加，再除以 √(d<tspan baseline-shift="sub" font-size="12">k</tspan> + d<tspan baseline-shift="sub" font-size="12">R</tspan>) 得到分数</text>
+  <text x="370" y="407" font-size="16" text-anchor="middle" class="label">两项相加，再除以 √(d<tspan baseline-shift="-4px" font-size="12">k</tspan> + d<tspan baseline-shift="-4px" font-size="12">R</tspan>) 得到基础分数</text>
 </svg>

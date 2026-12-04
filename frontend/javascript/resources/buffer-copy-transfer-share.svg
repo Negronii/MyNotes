@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="223" viewBox="0 0 740 223" role="img" aria-labelledby="title desc">
+  <title id="title">复制、转移和共享完成后，哪些对象能访问哪块字节</title>
+  <desc id="desc">复制后两个 ArrayBuffer 各有 8 字节。转移后原 ArrayBuffer 分离，只有新的 ArrayBuffer 持有原来的 8 字节。共享时两个 SharedArrayBuffer 包装对象指向同一块 1 字节缓冲区。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0L8 4L0 8Z" fill="#557795"/>
+    </marker>
+  </defs>
+  <rect width="740" height="223" fill="#fff"/>
+  <g font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle" font-size="15" fill="#20374d">
+    <g fill="#f7f9fc" stroke="#d7e2ed">
+      <rect x="16" y="16" width="228" height="191" rx="6"/>
+      <rect x="256" y="16" width="228" height="191" rx="6"/>
+      <rect x="496" y="16" width="228" height="191" rx="6"/>
+    </g>
+    <g font-size="17" font-weight="600">
+      <text x="130" y="43">复制</text>
+      <text x="370" y="43">转移</text>
+      <text x="610" y="43">共享</text>
+    </g>
+    <g fill="#e7f0fb" stroke="#91adc7">
+      <rect x="27" y="60" width="98" height="37" rx="4"/>
+      <rect x="135" y="60" width="98" height="37" rx="4"/>
+      <rect x="375" y="60" width="98" height="37" rx="4"/>
+      <rect x="507" y="60" width="98" height="37" rx="4"/>
+      <rect x="615" y="60" width="98" height="37" rx="4"/>
+    </g>
+    <rect x="267" y="60" width="98" height="62" rx="4" fill="#fff" stroke="#879db1" stroke-dasharray="5 4"/>
+    <text x="76" y="84">原缓冲区</text>
+    <text x="184" y="84">新缓冲区</text>
+    <text x="316" y="81">原缓冲区</text>
+    <text x="316" y="100" font-size="13">已分离</text>
+    <text x="316" y="115" font-size="12">byteLength = 0</text>
+    <text x="424" y="84">新缓冲区</text>
+    <text x="556" y="84">原包装对象</text>
+    <text x="664" y="84">新包装对象</text>
+    <g fill="#e8f5eb" stroke="#86b49a">
+      <rect x="27" y="139" width="98" height="49" rx="4"/>
+      <rect x="135" y="139" width="98" height="49" rx="4"/>
+      <rect x="375" y="139" width="98" height="49" rx="4"/>
+      <rect x="530" y="139" width="160" height="49" rx="4"/>
+    </g>
+    <g fill="none" stroke="#557795" stroke-width="1.5" marker-end="url(#arrow)">
+      <path d="M76 97V137"/>
+      <path d="M184 97V137"/>
+      <path d="M424 97V137"/>
+      <path d="M556 97L588 137"/>
+      <path d="M664 97L632 137"/>
+    </g>
+    <text x="76" y="169">原 8 字节</text>
+    <text x="184" y="169">新 8 字节</text>
+    <text x="424" y="169">原 8 字节</text>
+    <text x="610" y="169">同一份 1 字节数据</text>
+  </g>
+</svg>

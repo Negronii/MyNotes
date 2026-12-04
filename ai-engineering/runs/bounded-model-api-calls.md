@@ -47,7 +47,7 @@ SDK 入口检查通过以后，仍可能在等连接时跨过额度窗口。内�
 
 ## 怎样让所有等待共用一个截止时间？
 
-报表总预算为 150 ms，假设在应用队列里先耗掉 70 ms，出队时还剩 80 ms。若此时给调用重新计 150 ms，光排队加调用就可能耗掉 `70 + 150 = 220 ms`。本例让额度、槽、连接池、网络、退避和交付都用原 `D` 计算剩余时间。[timeout 和 deadline 各限定什么？](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#timeout%20和%20deadline%20各限定什么？)
+报表请求从入队起沿用同一个[截止时刻](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#timeout%20和%20deadline%20各限定什么？) `D`。总预算 150 ms 中，应用队列已用掉 70 ms，留给额度、槽、SDK 调用、退避和交付的时间合计还剩 80 ms。
 
 SDK 自己的阶段超时是另一份契约。传输层通常分别限制建连（connect）、等待响应或请求体的下一个数据块（read/write）和从池中取连接（pool）。它们限制的是单个阶段，不是整项业务的等待；应用队列和退避更是在它们之外。所以 SDK 默认超时再大，也替代不了应用的 `D`。
 
@@ -67,15 +67,15 @@ SDK 自己的阶段超时是另一份契约。传输层通常分别限制建连�
 | 稳定错误：格式、认证、权限 | 先修正输入、凭据或权限；原样重发不会改变原因 |
 | 连接错误、超时、其他 5xx | 请求可能没出网，也可能已到服务端而响应丢失；按端点的副作用、可查询状态和幂等契约决定能否重放 |
 
-可考虑重试时，先检查是否取消、`D` 是否已到、尝试和实际发送的预算是否还有余量、端点契约是否允许重放。都通过后，用有效的 `Retry-After` 确定最早能何时再试。该字段缺失或无效时，用有上限的指数退避加全抖动。剩余时间够等完并启动下一次尝试时才开始等，等待时释放槽。等完再复核取消与 `D`，并重新检查额度和槽。[重试要等多久、最多试几次？](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#重试要等多久、最多试几次？)
+按[重试的通用预算规则](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#重试要等多久、最多试几次？)，重放安全、还有尝试次数且 `D` 内来得及等待和再试，才安排下一次尝试。报表调用还要核对取消状态和实际发送预算。等待时释放并发槽，等完再核对取消和截止时间，并重新申请 RPM/TPM 额度与并发槽。
 
-## 重试为什么只能由一处负责？
+## 九轮 SDK 请求流程会发几次 HTTP 请求？
 
-上一章的 attempt 指 worker 对整个运行的一次领取。这里的 application attempt (应用尝试)只指应用调用 SDK 一次。一回 SDK 调用内部可能走几轮请求流程，每轮实际发出几条 HTTP 请求，又取决于传输层的行为。
+上一章的 attempt 指 worker 对整个运行的一次领取。这里每次 application attempt (应用尝试) 是一次 SDK 调用。SDK 内部可能走几轮请求流程，每轮实际发出几条 HTTP 请求，取决于传输层的行为。
 
-层层重试会相乘。若应用最多调用 SDK 3 次，SDK 每次又最多走 3 轮请求流程（首次加两次内部重试），就最多是 `3 × 3 = 9` 轮请求流程。这还不是网络发送的严格上限：一轮流程可能因重定向发出多条 HTTP 请求；反过来，DNS 或取连接在发送前就失败时，一条请求都没有。只有额外假设每轮至多发送一次、且没有重定向或其他传输层重发，才能把 9 当成发送上限。
+把[层叠重试的次数规则](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#为什么只能让一层重试？)用到 SDK 上，应用最多调用 3 次、SDK 每次最多走 3 轮（首次加两次内部重试）时，总共最多 `3 × 3 = 9` 轮请求流程。一轮如果在 DNS 或取连接时失败，可能发出零条。跟随重定向时，一轮可能发出多条。只有每轮至多发送一条时，9 才是发送上限。
 
-重试层叠会同时放大等待时间、重复成本和额度消耗（多层调用链上的乘法放大见[为什么只能让一层重试？](../../engineering-foundations/services/deadlines-retries-and-unknown-outcomes.md#为什么只能让一层重试？)），所以最好只保留一个重试所有者：要么关闭 SDK 自动重试由应用统一负责，要么只用 SDK 的重试并让应用不再叠加。若要按错误码精细决定（例如账户额度类 429 应停止），通常由应用负责更合适，因为 SDK 未必区分这些错误码。要对每条实际发送做 RPM/TPM 准入，计数和闸门就必须覆盖内部重试和重定向的发送位置；只预留一个保守的总次数，保证不了正确的时间窗额度。
+需要按 `error.code` 区分临时限流与账户额度类 429 时，可关掉 SDK 自动重试，由应用统一判断。若由 SDK 重试，应用对这一步只调用一次 SDK。对实际 HTTP 请求做 RPM/TPM 准入时，计数和闸门要覆盖重试与重定向的每次发送，并使用发送时的额度窗口。
 
 SDK 能重新传一份请求体，只说明可以再发送。若端点会创建作业、触发外部工具或写入数据，还要核实重复发送会产生几次业务效果、有没有办法查结果。[退款请求超时后，怎样查清结果而不重复退款？](external-writes-and-reconciliation.md)
 
@@ -415,17 +415,16 @@ Batch 有独立于同步端点的速率池和待处理词元限制，当前完�
 
 ## 模型调用有界之后，运行本身还要被可靠领取
 
-回到退款助手，模型调用只把这一步的结果交给当前 attempt。若调用超时，仍由持有 lease 的 worker 按运行规则决定写下错误、重试安排还是其他进度。下一章回到客户提交的时刻，说明[这个 worker 怎样领取运行，换人时怎样接手](accepting-queuing-and-claiming-runs.md)。手册向量怎样进入索引、调用花费怎样算进成功任务，另见[检索一章](../context/rag-indexing-and-retrieval.md)和[单位成本一章](../evaluation-and-release/model-selection-and-unit-cost.md)。
+回到退款助手，模型调用只把这一步的结果交给当前 attempt。若调用超时，仍由持有 lease 的 worker 按运行规则决定写下错误、重试安排还是其他进度。下一章回到客户提交的时刻，看[运行怎样持久受理、唤醒并交给 worker 领取](accepting-queuing-and-claiming-runs.md)。手册向量怎样进入索引、调用花费怎样算进成功任务，另见[检索一章](../context/rag-indexing-and-retrieval.md)和[单位成本一章](../evaluation-and-release/model-selection-and-unit-cost.md)。
 
 > [!info]- 来源
 > - **同步向量与报表端点**（“两类工作怎样争用同一条调用链”）。OpenAI，[Create embeddings](https://developers.openai.com/api/reference/resources/embeddings/methods/create) 与 [Create a model response](https://developers.openai.com/api/reference/resources/responses/methods/create)，在线 API 参考，核对于 2026-11-12；核实 `POST /embeddings` 与 `POST /responses` 的创建接口和请求参数。没有按应用自定义 `chunk_id` 读取同步结果的接口。
 > - **RPM/TPM、限额作用域、`Retry-After`、退避与预留估算**（“把速率额度换算成可复算的上限”“哪些错误值得重试”）。OpenAI，[Rate limits](https://developers.openai.com/api/docs/guides/rate-limits)，核对于 2026-11-12，“How do these rate limits work?”“Rate limits in headers”“Retrying with exponential backoff”“Reduce the `max_tokens` to match the size of your completions”。限额可按模型、项目和组织生效，失败请求可能计入每分钟额度，适用 `max_tokens` 的估算取输入估值和输出上限中的较大者；本文没有据此推断 `max_output_tokens` 在所有 Responses 调用中的计量。
 > - **429 与 503 的字段及账户额度错误**（“实例：错误码怎样对应到分类”）。OpenAI，[Error codes](https://developers.openai.com/api/docs/guides/error-codes) 与上述 Rate limits，核对于 2026-11-12。
-> - **SDK `v3.49.0` 的超时、重试、请求体与默认 HTTP 客户端**（“实例：SDK 的阶段超时与内部重试”“重试为什么只能由一处负责”）。OpenAI Python SDK [release `v3.49.0`](https://github.com/openai/openai-python/releases/tag/v3.49.0)（2026-11-10）、[`v3.49.0` README](https://github.com/openai/openai-python/blob/v3.49.0/README.md)、[`_constants.py`](https://github.com/openai/openai-python/blob/v3.49.0/src/openai/_constants.py)、[`_base_client.py`](https://github.com/openai/openai-python/blob/v3.49.0/src/openai/_base_client.py)、[HTTPX2 migration notes](https://github.com/openai/openai-python/blob/v3.49.0/httpx2.md)。源码常量为默认 `Timeout(600, connect=5.0)`、`max_retries=2`、`MAX_RETRY_AFTER_DELAY=120`；默认 HTTPX2 客户端跟随重定向；重试判断检查状态、`x-should-retry`、可重发请求体和 `Retry-After`。
+> - **SDK `v3.49.0` 的超时、重试、请求体与默认 HTTP 客户端**（“SDK 的阶段超时与内部重试”“九轮 SDK 请求流程会发几次 HTTP 请求？”）。OpenAI Python SDK [release `v3.49.0`](https://github.com/openai/openai-python/releases/tag/v3.49.0)（2026-11-10）、[`v3.49.0` README](https://github.com/openai/openai-python/blob/v3.49.0/README.md)、[`_constants.py`](https://github.com/openai/openai-python/blob/v3.49.0/src/openai/_constants.py)、[`_base_client.py`](https://github.com/openai/openai-python/blob/v3.49.0/src/openai/_base_client.py)、[HTTPX2 migration notes](https://github.com/openai/openai-python/blob/v3.49.0/httpx2.md)。源码常量为默认 `Timeout(600, connect=5.0)`、`max_retries=2`、`MAX_RETRY_AFTER_DELAY=120`；默认 HTTPX2 客户端跟随重定向；重试判断检查状态、`x-should-retry`、可重发请求体和 `Retry-After`。
 > - **HTTPX2 的阶段超时与连接池**（“怎样让所有等待共用一个截止时间”“一次尝试要过哪几道边界”）。Pydantic，[Timeouts](https://pydantic.dev/docs/httpx2/advanced/timeouts/)、[connection pool limits](https://pydantic.dev/docs/httpx2/httpcore2/connection-pools/)、[async client](https://pydantic.dev/docs/httpx2/guides/async/)，核对于 2026-11-12；pool、connect、read、write 分别配置，read/write 是等待下一个数据块的时限。
 > - **`asyncio` 的单调时钟、绝对超时与协作式取消**（调用边界、截止时间、假客户端）。Python 3.11 [事件循环的 `loop.time()`](https://docs.python.org/3.11/library/asyncio-eventloop.html#asyncio.loop.time) 和 [`asyncio.timeout_at`](https://docs.python.org/3.11/library/asyncio-task.html#asyncio.timeout_at)。`wait_for` 会等待子任务实际取消，总等待可能超过时限。取消竞态参考 CPython [#86296](https://github.com/python/cpython/issues/86296) 与 [Python 3.11.18 `asyncio/tasks.py`](https://github.com/python/cpython/blob/v3.11.18/Lib/asyncio/tasks.py#L438)。示例在 CPython 3.11.13 实跑。
 > - **Batch 作业、结果映射与取消**（“实例：离线向量任务何时改用 Batch”）。OpenAI，[Batch API](https://developers.openai.com/api/docs/guides/batch)、[Cancel batch](https://developers.openai.com/api/reference/resources/batches/methods/cancel)，核对于 2026-11-12；JSONL 每行一个请求，`custom_id` 标识请求行，输出行的 `response.body.data[].index` 是请求内的输入位置；Batch 有独立限额、24 小时完成窗口，取消后可处于 `cancelling` 最多 10 分钟。
 > - **Batch 创建响应丢失后的对账线索**（同上）。OpenAI，[Create Batch](https://developers.openai.com/api/reference/resources/batches/methods/create) 与 [List Batches](https://developers.openai.com/api/reference/resources/batches/methods/list)，核对于 2026-11-12；创建接受 `input_file_id` 与 `metadata`，列表返回这些字段。用它们匹配应用任务是本文的对账设计，不是 API 的去重承诺。
 > - **Responses 的读取、后台取消与续流**（“实例：Responses 的读取、取消与续流”）。OpenAI，[Background mode](https://developers.openai.com/api/docs/guides/background)、[Retrieve response](https://developers.openai.com/api/reference/resources/responses/methods/retrieve)、[Cancel response](https://developers.openai.com/api/reference/resources/responses/methods/cancel)、[Conversation state](https://developers.openai.com/api/docs/guides/conversation-state)，核对于 2026-11-12；读取已保留的 Response 不限后台模式，后台取消端点只适用于 `background=true`，`background=true, stream=true` 可按事件序号续流，keepalive 不推进游标，保留取决于项目存储设置。
-> - **`Retry-After` 字段**（“哪些错误值得重试”）。IETF，[RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3)，2022；定义服务端给出的最早等待时间。
-> - **阶段超时遗漏端到端开销、重试放大与退避**（“怎样让所有等待共用一个截止时间”“重试为什么只能由一处负责”）。AWS，[Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/)，“Timeouts”“Retries and backoff”“Jitter”。150ms 是本章的教学时限。
+> - **`Retry-After` 字段**（“用例：一条报表问题遇到两秒 Retry-After”）。IETF，[RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3)，2022，定义服务端给出的最短等待时间。150 ms 是本章的教学时限。

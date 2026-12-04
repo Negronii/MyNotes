@@ -159,7 +159,39 @@ WHERE report_id = :report_id AND last_seq < :seq;
 
 上面的代次校验是 Kafka 的 group fencing (组成员栅栏)，它是[栅栏原理](job-claims-leases-and-fencing.md#栅栏：怎样挡住醒来的旧%20worker？)的一个实例：单调递增的代次，在提交处检查。但它只在 **offset 提交**这一处检查。C1 已经交给后台线程的工作，在分区被撤销时不会自动停止；它已经提交的数据库事务也不会被撤回；捕获 `CommitFailedException` 只说明 offset 提交失败，撤不回已提交的 SQL。
 
-如果 C1 的线程在交接后还可能迟到，目标数据库也要验证当前所有者。下面给在线投影的每个分区保存一条 owner row (所有权行)。C2 取得 Kafka 分配后，再走应用自己的所有权交接，把库里的 token 从 21 切到 22。21 和 22 是数据库使用的写入凭证，由应用协调分配，独立于 Kafka 的代次 5 和 6。C1 的每次写入要先锁住同一行并核对 token，锁持有到投影写入提交。下面只展开已经确认谁可接管后的数据库操作。
+如果 C1 的线程在交接后还可能迟到，目标数据库也要验证当前所有者。本例给在线投影的每个分区保存一条 owner row (所有权行)，由应用独立分配写入用的 token。下图用 PostgreSQL 的 Read Committed (读已提交) 展示 C2 先提交所有权时，Kafka 的代次校验和数据库的 token 校验各在哪里拦住 C1。
+
+~~~mermaid
+---
+config:
+  theme: neutral
+  sequence:
+    width: 110
+    actorMargin: 38
+    actorFontSize: 16
+    messageFontSize: 16
+    noteFontSize: 16
+    mirrorActors: false
+---
+sequenceDiagram
+    accTitle: Kafka P0 交接的两道栅栏
+    accDescr: Kafka 代次从 5 变为 6 后拒绝 C1 提交偏移。C2 在数据库提交 token 22 后，C1 的旧线程取得行锁却读到 22，回滚并跳过投影写入。
+    participant A as 旧成员 C1
+    participant K as Kafka 协调器
+    participant B as 新成员 C2
+    participant D as 投影数据库
+    Note over A,D: P0 原归 C1，Kafka 代次 5，库内 token 为 21
+    K-->>B: 代次 6，分配 P0
+    A->>K: 仍带代次 5 提交 offset
+    K-->>A: 拒绝旧代次或旧成员
+    B->>D: 取得接管权后，条件切换 21 → 22
+    D-->>B: 确认提交，22 生效
+    A->>D: 旧线程用 FOR UPDATE 锁定并读取所有权行
+    D-->>A: 读到 22，与旧 token 21 不符
+    A->>D: ROLLBACK，跳过投影更新
+~~~
+
+C1 的每次写入要先锁住同一行并核对 token，锁持有到投影写入提交。下面只展开已确认谁可接管后的数据库操作。
 
 ```sql
 -- C2：先把数据库所有权从 21 切到 22
@@ -184,7 +216,7 @@ WHERE report_id = 42 AND last_seq < :seq;
 COMMIT;
 ```
 
-如果 C1 先持锁，C2 会等它写完投影并提交。若 C2 先提交 token 22，C1 等到锁后会读到 22，于是停止写入。普通 `SELECT` 无法在读后保留这道裁决，C2 可能在 C1 检查和写入之间接手。业务 `seq` 仍用于拒绝旧快照，所有权行负责检查现在谁可以提交。两项检查可以在同一次数据库事务内完成。
+如果 C1 先持锁并通过检查，C2 会等它写完投影并提交。普通 `SELECT` 无法在读后保留这道裁决，C2 可能在 C1 检查和写入之间接手。业务 `seq` 仍用于拒绝旧快照，所有权行负责检查现在谁可以提交。两项检查可以在同一次数据库事务内完成。
 
 这张 owner 表只服务 `G-live` 的在线投影。同时运行的 `G-rebuild` 要用独立的 owner 表，或者把 `projection_id` 加进唯一键和每个所有权条件，否则两个合法的消费者组会互相夺走所有权。
 

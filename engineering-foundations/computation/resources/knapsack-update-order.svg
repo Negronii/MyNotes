@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="354" viewBox="0 0 740 354" role="img" aria-labelledby="title desc">
+  <title id="title">0/1 背包处理第一件物品时的读写方向</title>
+  <desc id="desc">容量 4。第一件重 2、值 3，第二件重 3、值 4。更新第一件时，倒序到容量 4 读到容量 2 的旧值 0，加 3 得 3；升序读到本轮已经写入的 3，加 3 得 6，重复选了第一件。倒序两轮的最终数组为 [0,0,3,4,4]。</desc>
+  <defs>
+    <marker id="arrow-blue" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#235d90"/></marker>
+    <marker id="arrow-red" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#a23638"/></marker>
+    <style>
+      text { font-family: "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", Arial, sans-serif; font-size: 16px; fill: #203247; }
+      .muted { fill: #54677a; }
+      .small { font-size: 14px; }
+      .heading { font-size: 18px; font-weight: 650; }
+      .strong { font-weight: 650; }
+      .blue { fill: #235d90; }
+      .green { fill: #246c4e; }
+      .amber { fill: #86521e; }
+      .red { fill: #a23638; }
+    </style>
+  </defs>
+  <rect width="100%" height="100%" rx="12" fill="#fff"/>
+  <text x="28" y="35" class="heading">初始 best（尚未处理物品）</text>
+  <rect x="423" y="14" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="446" y="35" text-anchor="middle" class="strong">0</text>
+  <rect x="475" y="14" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="498" y="35" text-anchor="middle" class="strong">0</text>
+  <rect x="527" y="14" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="550" y="35" text-anchor="middle" class="strong">0</text>
+  <rect x="579" y="14" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="602" y="35" text-anchor="middle" class="strong">0</text>
+  <rect x="631" y="14" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="654" y="35" text-anchor="middle" class="strong">0</text>
+  <rect x="20" y="61" width="344" height="179" rx="7" fill="#f4f7fa" stroke="#dae3eb"/>
+  <text x="38" y="87" class="heading blue">倒序 4 → 3 → 2</text>
+  <text x="38" y="113" class="small muted">c =</text>
+  <text x="98" y="113" text-anchor="middle" class="small muted">0</text>
+  <text x="150" y="113" text-anchor="middle" class="small muted">1</text>
+  <text x="202" y="113" text-anchor="middle" class="small muted">2</text>
+  <text x="254" y="113" text-anchor="middle" class="small muted">3</text>
+  <text x="306" y="113" text-anchor="middle" class="small muted">4</text>
+  <rect x="75" y="120" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="98" y="141" text-anchor="middle" class="strong">0</text>
+  <rect x="127" y="120" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="150" y="141" text-anchor="middle" class="strong">0</text>
+  <rect x="179" y="120" width="46" height="30" rx="4" fill="#e8f3fc" stroke="#235d90"/>
+  <text x="202" y="141" text-anchor="middle" class="strong">0</text>
+  <rect x="231" y="120" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="254" y="141" text-anchor="middle" class="strong">0</text>
+  <rect x="283" y="120" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="306" y="141" text-anchor="middle" class="strong">0</text>
+  <rect x="283" y="120" width="46" height="30" rx="4" fill="none" stroke="#235d90" stroke-dasharray="4 3"/>
+  <path d="M202 153V173H306V153" fill="none" stroke="#235d90" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+  <text x="254.0" y="194" text-anchor="middle" class="small blue">读 0 + 价值 3 = 3</text>
+  <text x="38" y="222" class="strong blue">best[2] 仍是上一轮，写入 best[4] = 3</text>
+  <rect x="376" y="61" width="344" height="179" rx="7" fill="#f4f7fa" stroke="#dae3eb"/>
+  <text x="394" y="87" class="heading red">升序 2 → 3 → 4</text>
+  <text x="394" y="113" class="small muted">c =</text>
+  <text x="454" y="113" text-anchor="middle" class="small muted">0</text>
+  <text x="506" y="113" text-anchor="middle" class="small muted">1</text>
+  <text x="558" y="113" text-anchor="middle" class="small muted">2</text>
+  <text x="610" y="113" text-anchor="middle" class="small muted">3</text>
+  <text x="662" y="113" text-anchor="middle" class="small muted">4</text>
+  <rect x="431" y="120" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="454" y="141" text-anchor="middle" class="strong">0</text>
+  <rect x="483" y="120" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="506" y="141" text-anchor="middle" class="strong">0</text>
+  <rect x="535" y="120" width="46" height="30" rx="4" fill="#fceeed" stroke="#a23638"/>
+  <text x="558" y="141" text-anchor="middle" class="strong">3</text>
+  <rect x="587" y="120" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="610" y="141" text-anchor="middle" class="strong">3</text>
+  <rect x="639" y="120" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="662" y="141" text-anchor="middle" class="strong">0</text>
+  <rect x="639" y="120" width="46" height="30" rx="4" fill="none" stroke="#a23638" stroke-dasharray="4 3"/>
+  <path d="M558 153V173H662V153" fill="none" stroke="#a23638" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-red)"/>
+  <text x="610.0" y="194" text-anchor="middle" class="small red">读 3 + 价值 3 = 6</text>
+  <text x="394" y="222" class="strong red">best[2] 已由本轮改写，写入 best[4] = 6</text>
+  <text x="28" y="271" class="heading">只沿倒序继续</text>
+  <text x="386" y="271" class="small muted">c =</text>
+  <text x="446" y="271" text-anchor="middle" class="small muted">0</text>
+  <text x="498" y="271" text-anchor="middle" class="small muted">1</text>
+  <text x="550" y="271" text-anchor="middle" class="small muted">2</text>
+  <text x="602" y="271" text-anchor="middle" class="small muted">3</text>
+  <text x="654" y="271" text-anchor="middle" class="small muted">4</text>
+  <text x="28" y="302">处理第一件后（重量 2，价值 3）</text>
+  <text x="28" y="335">再处理第二件（重量 3，价值 4）</text>
+  <rect x="423" y="282" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="446" y="303" text-anchor="middle" class="strong">0</text>
+  <rect x="475" y="282" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="498" y="303" text-anchor="middle" class="strong">0</text>
+  <rect x="527" y="282" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="550" y="303" text-anchor="middle" class="strong">3</text>
+  <rect x="579" y="282" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="602" y="303" text-anchor="middle" class="strong">3</text>
+  <rect x="631" y="282" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="654" y="303" text-anchor="middle" class="strong">3</text>
+  <rect x="423" y="315" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="446" y="336" text-anchor="middle" class="strong">0</text>
+  <rect x="475" y="315" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="498" y="336" text-anchor="middle" class="strong">0</text>
+  <rect x="527" y="315" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="550" y="336" text-anchor="middle" class="strong">3</text>
+  <rect x="579" y="315" width="46" height="30" rx="4" fill="white" stroke="#dae3eb"/>
+  <text x="602" y="336" text-anchor="middle" class="strong">4</text>
+  <rect x="631" y="315" width="46" height="30" rx="4" fill="#e8f3fc" stroke="#235d90"/>
+  <text x="654" y="336" text-anchor="middle" class="strong">4</text>
+</svg>

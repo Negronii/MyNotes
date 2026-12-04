@@ -48,14 +48,14 @@ flowchart TD
 | 记录 | 本例 | 能证明什么 | 不能证明什么 |
 |---|---|---|---|
 | 应用会话 | 本地账号 `user-17` 已登录，租户 `team-4` | 谁在应用里发起了任务 | 不授予任何第三方 API 权限；登录 cookie 不会变成工单 API 的令牌 |
-| OAuth grant (授权) | `grantRef=g-31`，用户以 `repo-owner-2` 身份委托应用调用工单 API 建单 | 用户委托了哪个 API、哪些 scope (权限范围) | 每一次写入仍需检查目标和审批 |
+| OAuth grant (授权委托) | `grantRef=g-31`，用户以 `repo-owner-2` 身份委托应用调用工单 API 建单 | 用户委托了哪个 API、哪些 scope (授权范围) | 每一次写入仍需检查目标和审批 |
 | 运行与调用标识 | `runId=run-r42-6`；模型提出的调用 `c2`（模型 API 里叫 `call_id`，运行记录里存为 `tool_call_id`） | 这是哪次持久运行、模型提出的哪一个动作 | 不是凭据；`c2` 也不是外部去重键 |
 | 动作审批 | 对“`build-service` + 标题 + 正文 + `c1` 证据”这份精确草稿的批准 | 用户看过并批准了这一份预览 | 内容或目标一变就失效；不授予任何 scope |
 | 远端操作键 | `run-r42-6:create-issue:v1` | 接收端据此对这次副作用去重或查询 | 是否真能去重，由接收端的契约决定 |
 
 应用会话怎样建立、OpenID Connect (OIDC) 身份令牌与访问 API 的令牌有什么区别，见[请求怎样带上可信的身份，浏览器又替服务守住哪些边界？](../../engineering-foundations/services/sessions-and-browser-boundaries.md)。
 
-grant 记录保存本地用户和租户、已验证的第三方账号、目标 API、实际授予的 scope、到期与刷新状态以及凭据引用。真正的访问令牌另存于加密的凭据存储。运行或审批需要关联授权时，保存 `grantRef` 即可。应用查 `g-31` 就知道该用什么授权，也知道实际凭据该去哪里取。
+运行或审批通过 `grantRef` 关联委托。应用查 `g-31` 可找回委托的账号、资源与 scope，再通过凭据引用取用相应令牌。
 
 ## 第一关：`create_issue` 对本轮可见吗？
 
@@ -98,23 +98,13 @@ grant 记录保存本地用户和租户、已验证的第三方账号、目标 A
 
 ### grant 怎样取得并绑定到本地用户？
 
-如果还没有 `g-31`，应用先请用户在工单系统同意委托。浏览器把短效授权码带回应用，应用服务端兑换后再绑定账号。应用用 `state` 把回调接回原来的授权交易，用 Proof Key for Code Exchange (授权码交换证明密钥，PKCE)确认兑换方握有发起时保存的随机值。若同时接入多个授权服务器，还要核对回调来自哪个签发者。常用步骤见[授权码登录：每一步防什么](../../engineering-foundations/services/sessions-and-browser-boundaries.md#授权码登录：每一步防什么)。
+若还没有 `g-31`，应用请用户在工单系统同意委托，校验回调后再用授权码和 Proof Key for Code Exchange (授权码交换证明密钥，PKCE) 向原授权服务器兑换令牌，见[授权码登录：每一步防什么](../../engineering-foundations/services/sessions-and-browser-boundaries.md#授权码登录：每一步防什么)。
 
-图 1 从应用保存临时授权交易开始。通过回调和兑换的校验后，才得到可供 `c2` 引用的 grant。
-
-![PKCE 交易校验、一次 code 兑换、provider 账号确认与 grant 绑定](resources/delegated-oauth-grant.svg)
-
-1. **建交易。** 应用生成难以猜测的随机原值 `code_verifier`。S256 对原值做 SHA-256，再用无填充的 base64url 编码得到 `code_challenge`。应用保存原值、`state` 和预期的授权服务器，发送授权请求时用的是 challenge。
-2. **去授权。** 浏览器带着 challenge、`state` 和所需 scope 跳到授权端点。用户登录工单系统并同意委托。
-3. **验回调。** 授权服务器把一次性短效的授权码和 `state` 重定向回应用。服务端先把回调配回原交易并校验 `state`。若连接多个授权服务器，还要防 mix-up (授权服务器混淆)，可比对授权响应里的 issuer (签发者)标识，或为每个授权服务器用不同的回调地址。是否必须带 RFC 9207 的 `iss`，取决于所用机制和 provider 的能力。
-4. **兑换一次。** 校验通过后，应用向原交易记录的 token endpoint (令牌端点)提交授权码和对应的 verifier。授权服务器须核对该 verifier 对应授权时收到的 challenge。`state` 匹配失败、issuer 不符或用户取消时，应用停止在兑换前。
-5. **确认账号并绑定。** 兑换后，应用用 provider 支持的身份机制或已获授权的账户接口确认第三方账号是 `repo-owner-2`，然后才把它绑定到本地的 `user-17` 和 `team-4`，记下实际授予的资源和 scope，并加密保存凭据。回调本身不能当作已验证的账号。
-
-RFC 9700 要求 public client (公开客户端)使用 PKCE，也建议 confidential client (机密客户端)使用。如果 provider 发放 refresh token (刷新令牌)，应用把它用于向原授权服务器换取新的访问令牌。
+兑换后，应用通过工单系统支持的身份机制或已获授权的账号接口，核实这次委托的账号是 `repo-owner-2`，才将它绑定到本地的 `user-17` 和 `team-4`。`g-31` 记录获准的工单 API、实际授予的 scope、到期与刷新状态，以及加密存储中的凭据引用。账号绑定与建单 scope 都通过核验后，`c2` 还要等[这份草稿通过审批](#第四关：用户批准的是不是这一份草稿？)。
 
 ### 凭据只出现在哪里？
 
-访问令牌从凭据存储取出后，只由发送代码放进工单 API 的 HTTPS 请求头 `Authorization: Bearer <T_issue>`。刷新令牌只交给原授权服务器的 token endpoint。日志、事件流和检查点用用户、租户、资源、scope、审批编号、摘要、操作键和结果状态关联动作。模型也只接触完成任务需要的字段，凭据留在执行路径内。
+访问令牌从凭据存储取出后，只由发送代码放进工单 API 的 HTTPS 请求头 `Authorization: Bearer <T_issue>`。refresh token (刷新令牌)只交给原授权服务器的 token endpoint (令牌端点)。日志、事件流和检查点用用户、租户、资源、scope、审批编号、摘要、操作键和结果状态关联动作。模型也只接触完成任务需要的字段，凭据留在执行路径内。
 
 ## 实例：scope 名字能说明什么？
 
@@ -164,7 +154,7 @@ RFC 9700 要求 public client (公开客户端)使用 PKCE，也建议 confident
 
 定好执行者后，发送前还要复核。批准到发送之间，访问令牌可能过期，用户权限、任务范围和草稿也可能变化。应用对即将发出的版本重新检查任务是否仍允许该动作，并核对第二到第四关及取消状态。
 
-**按需刷新。** 应用在发送前根据 provider 给的到期信息决定是否刷新。RFC 9700 要求 public client 的 refresh token 采用 sender constraint (发送方约束) 或 rotation (轮换)。采用轮换时，每次刷新都会签发新的 refresh token，旧的随之作废。因此本例按 grant 串行刷新，并可靠地更新秘密引用与版本号，以防并发刷新让新令牌被旧值覆盖。通用做法见[调用、刷新与三种撤销](../../engineering-foundations/services/sessions-and-browser-boundaries.md#调用、刷新与三种撤销)。
+**按需刷新。** 应用在发送前根据 provider 给的到期信息决定是否刷新。RFC 9700 要求 public client (公开客户端) 的 refresh token 采用 sender constraint (发送方约束) 或 rotation (轮换)。采用轮换时，每次刷新都会签发新的 refresh token，旧的随之作废。因此本例按 grant 串行刷新，并可靠地更新秘密引用与版本号，以防并发刷新让新令牌被旧值覆盖。通用做法见[调用、刷新与三种撤销](../../engineering-foundations/services/sessions-and-browser-boundaries.md#调用、刷新与三种撤销)。
 
 **刷新后复核。** 刷新成功只说明拿到了新令牌。应用仍要重新核对用户资格、grant、目标仓库、精确草稿的摘要、审批状态和是否取消，全部成立才进入发送。
 
@@ -189,9 +179,8 @@ RFC 9700 要求 public client (公开客户端)使用 PKCE，也建议 confident
 >
 > 授权原则于 2026-11-12 对照 RFC 与 provider 官方文档复核。令牌期限和撤销传播随 provider 而异；Google 的 OAuth 与 Calendar scope 只作 provider 特定的例子。
 >
-> - **授权码与 PKCE、多授权服务器的 mix-up 防护、令牌受众限制、refresh token 的发送方约束或轮换**（第三关“grant 怎样取得并绑定到本地用户”、“发送前为什么还要刷新凭据并复核”）。IETF，[RFC 9700: Best Current Practice for OAuth 2.0 Security](https://www.rfc-editor.org/rfc/rfc9700.html)，2025-01，§§2.1.1、4.4.2、4.10.2、4.14。受众限制是对当前服务的建议，不保证所有 provider 用相同的令牌格式实现。
-> - **PKCE 的授权码校验和 S256 编码、Bearer 令牌的请求位置**（“grant 怎样取得并绑定到本地用户？”“凭据只出现在哪里？”）。IETF，[RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.html)（2015-09）§§1、4 与附录 A，[RFC 6750](https://www.rfc-editor.org/rfc/rfc6750.html)（2012-10）§2.1。
-> - **授权响应中的 `iss` 参数及其校验**（第三关第 3 步）。IETF，[RFC 9207: OAuth 2.0 Authorization Server Issuer Identification](https://www.rfc-editor.org/rfc/rfc9207.html)，2022-03。
+> - **令牌受众限制及 refresh token 的发送方约束或轮换**（第三关“两条令牌链不能互换”“发送前为什么还要刷新凭据并复核”）。IETF，[RFC 9700: Best Current Practice for OAuth 2.0 Security](https://www.rfc-editor.org/rfc/rfc9700.html)，2025-01，§§4.10.2、4.14。
+> - **Bearer 令牌的请求位置**（“凭据只出现在哪里？”）。IETF，[RFC 6750](https://www.rfc-editor.org/rfc/rfc6750.html)，2012-10，§2.1。
 > - **面向特定资源请求令牌的 `resource` 参数**（第三关“两条令牌链不能互换”）。IETF，[RFC 8707: Resource Indicators for OAuth 2.0](https://www.rfc-editor.org/rfc/rfc8707.html)，2020-02，§§2–3；是否支持由授权服务器决定。
 > - **MCP 资源的令牌受众与 `resource` 参数**（第三关的 `T_mcp` 一侧）。Model Context Protocol，[Authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)，2026-07-28 版，“Resource Parameter Implementation”。
 > - **Google 的 refresh token 获取、`invalid_grant` 与撤销**（“发送前为什么还要刷新凭据并复核”）。Google for Developers，[Using OAuth 2.0 for Web Server Applications](https://developers.google.com/identity/protocols/oauth2/web-server)，“Offline access”“Refreshing an access token”“Token revocation”。Google 特定行为，不外推到其他授权服务器。

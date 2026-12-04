@@ -4,15 +4,15 @@
 
 ## 案例：从报表列表打开报表 42 的编辑抽屉
 
-从报表目录 `/reports?sort=recent&status=published&page=1#summary` 开始。这里每行代表一整份报表，`42` 就是前几章的 `/reports/42`，其中才有 May 和 April 明细。账户 `acct-a` 的已发布报表每页两条，第 1 页是 `17`、`42`，第 2 页只有 `61`。管理员选中 `42`，翻到第 2 页，再从工具栏的“已选 1 项”打开抽屉。数据和响应均为合成示例。
+管理员打开账户 `acct-a` 的报表目录 `/reports?sort=recent&status=published&page=1#summary`。目录每行代表一份报表，其中 `42` 是前几章的 `Monthly summary`，包含 May 和 April 两条明细。已发布报表每页两条，第 1 页是 `17`、`42`，第 2 页只有 `61`。管理员选中 `42`，翻到第 2 页，再从工具栏的“已选 1 项”打开抽屉。数据和响应均为合成示例。
 
-抽屉持有报表 42 的详情作为 baseline (基线)，用另一个副本接用户输入。服务端在同一响应返回强 ETag (实体标签) `"report-42-v7"`。保存时把这个标签一起发回，请服务端在标签仍匹配时才写入。
+抽屉持有报表 42 的详情作为 baseline (基线)，用另一个副本接用户输入。服务端在同一响应返回 strong ETag (强实体标签) `"acct-a-report-42-v7"`。保存时随 `If-Match` 发回这个标签，服务端在标签仍匹配时才写入。
 
 ~~~json
 {"id":42,"title":"Monthly summary","delivery":{"channel":"email","recipients":["reader@example.test"]},"note":"Draft"}
 ~~~
 
-第 1 步编辑通知方式和收件人，第 2 步编辑备注并确认。标题只读，后面用它观察另一位管理员的改动是否保留下来。保存使用 JSON Merge Patch (JSON 合并补丁) 和 `If-Match`，读写的授权由服务端逐次执行。[两个客户端同时修改同一资源时，API 怎样防止互相覆盖？](../../engineering-foundations/services/conditional-updates-and-etags.md)
+第 1 步编辑通知方式和收件人，第 2 步编辑备注并确认。标题只读，后面用它观察另一位管理员的改动是否保留下来。保存使用 JSON Merge Patch (JSON 合并补丁)，读写的授权由服务端逐次执行。工程基础章换用 `acct-17` 的 `Service health`，说明[`If-Match` 怎样用强 ETag 防止覆盖](../../engineering-foundations/services/conditional-updates-and-etags.md#强%20ETag%20怎样标记一个版本)。
 
 示例的本地验证组合是 React 19.3.1、React Router 8.5.1 Declarative Mode（组件用 `useSearchParams` 读查询、`useNavigate` 写地址，不用 loader）、TanStack Query 5.107.1。
 
@@ -77,7 +77,7 @@ URL 不编码选择，所以 Back/Forward 恢复的是地址和查询键，不�
 详情校验通过后，编辑器新建会话：
 
 1. **基线**：GET 返回的规范表示，保存一份用于比较。
-2. **ETag**：与基线同一响应返回的强版本，例如 `"report-42-v7"`；提交时与基线一起作为前提。
+2. **ETag** 与基线在同一响应里返回，例如 `"acct-a-report-42-v7"`。提交时服务器用它核对基线对应的版本。
 3. **草稿**：从基线复制出来的用户输入。键入只改草稿，列表查询的更新不会覆盖它。
 4. **字段状态**：同步错误、异步校验票据与结果、dirty 标记、服务器返回的字段错误。
 5. **会话身份**：沿用发 GET 前生成的 `sessionId`。表单子树用它作 React `key`，重新打开同一记录也会有一份新草稿。[key 决定状态属于谁](react-update-model.md#key%20决定状态属于谁)
@@ -96,15 +96,28 @@ URL 不编码选择，所以 Back/Forward 恢复的是地址和查询键，不�
 
 能等到提交才检查的字段，可以只把服务端错误映射回控件。若希望输入时就反馈，旧地址的校验可能晚于新地址返回。只比较当前文本也挡不住切换组织、删掉再加一行或重新打开会话。把这一轮检查的条件一起记录下来，返回时才能确定错误属于哪个字段和哪次输入。
 
-每次异步请求生成一个 validation ticket (校验票据)。用 `sessionId` 和 `clientId` 找到哪次打开里的哪一行，用 generation (代次) 计数区分该行的历次校验。快照记下去掉首尾空格的地址，以及检查收件人可用性时使用的组织 `organizationId`。地址或组织一变，就在同一事件里让旧票据失效，并为仍需异步检查的值创建新票据。切到 download、删行或关抽屉时只作废旧票据。返回的结果只有和当前票据对得上，才能改字段错误。
+每次异步请求生成一个 validation ticket (校验票据)。用 `sessionId` 和 `clientId` 找到哪次打开里的哪一行，用 generation (代次) 计数区分该行的历次校验。快照记下去掉首尾空格的地址，以及检查收件人可用性时使用的组织 `organizationId`。地址或组织变化后，若仍需校验，就在同一事件里递增代次并用新票据替换旧票据。只需作废时，例如切到 download、删行或关抽屉，则递增代次并删除旧票据。返回的结果只有和当前票据对得上，才能改字段错误。
 
-| 事件 | `recipient-1` 当前的票据 | 可接受的响应 |
-|---|---|---|
-| 输入旧地址并请求校验 | `edit-A / recipient-1 / gen=1 / old@example.test / org-a` | 只有 gen 1 且快照匹配的结果 |
-| 改成新地址；第二次请求先返回 | `edit-A / recipient-1 / gen=2 / reader@example.test / org-a` | gen 2 更新当前错误；gen 1 更晚返回也被忽略 |
-| 切到 download | 收件人隐藏；作废把代次推到 3 并删除票据 | 请求 1、2 都不能改写隐藏字段的错误 |
-| 切回 email | 以当前草稿值发起 gen 4 | 只接受这次快照 |
-| 关闭并重开 | `edit-B / recipient-1`，即使 `clientId` 相同 | `edit-A` 的 Promise 不能写进新会话 |
+下图让两次邮箱校验乱序返回，再切换通知方式并重开抽屉，追踪每份结果返回时还能否写入字段错误。
+
+~~~mermaid
+%%{init: {"sequence": {"mirrorActors": false, "actorMargin": 54}}}%%
+sequenceDiagram
+    participant E as 编辑器
+    participant V as 可用性接口
+    Note over E,V: 会话 edit-A，收件人 recipient-1，组织 org-a
+    E->>V: gen 1，old@example.test
+    E->>V: 改地址：gen 2，reader@example.test
+    V-->>E: gen 2 先返回
+    Note over E: 票据匹配<br/>更新字段错误
+    V-->>E: gen 1 后返回
+    Note over E: 票据已过期<br/>忽略结果
+    Note over E,V: 切到 download，隐藏字段<br/>代次增至 3，删除票据
+    E->>V: 切回 email：按当前草稿发 gen 4
+    Note over E,V: 关闭抽屉，作废 edit-A 票据<br/>重开为 edit-B，仍用 recipient-1
+    V-->>E: edit-A 的 gen 4 返回
+    Note over E: 旧会话票据已作废<br/>忽略结果
+~~~
 
 每行返回 `valid`、`invalid`、`unavailable` 或 `stale`。步骤协调器知道这次检查的是哪一行，遇到 `invalid` 就能回到对应步骤并聚焦字段。网络失败返回 `unavailable`，保留草稿、允许重试。票据已过期返回 `stale`，当前错误提示保持原状。`ok: false` 且没有可读消息时，用“该地址未通过校验”兜底。
 
@@ -159,7 +172,7 @@ flowchart TD
 ~~~http
 PATCH /api/accounts/acct-a/reports/42 HTTP/1.1
 Content-Type: application/merge-patch+json
-If-Match: "report-42-v7"
+If-Match: "acct-a-report-42-v7"
 
 {"delivery":{"recipients":["reader@example.test","analyst@example.test"]},"note":"Send after review"}
 ~~~
@@ -169,7 +182,7 @@ PATCH 的目标由快照里的账户和报表 ID 构造。下面是从 v7 出发
 ~~~http
 HTTP/1.1 200 OK
 Content-Type: application/json
-ETag: "report-42-v8"
+ETag: "acct-a-report-42-v8"
 
 {"id":42,"title":"Monthly summary","delivery":{"channel":"email","recipients":["reader@example.test","analyst@example.test"]},"note":"Send after review"}
 ~~~
@@ -205,7 +218,7 @@ ETag 是不透明的标签，只比较相等，不按字符串推断新旧；图
 
 ## 412：三份值比较后由用户确认
 
-回到同一个 v7 起点，换一条结果分支。原收件人 R（`reader@example.test`）之外，本地新增了 A（`analyst@example.test`），备注改成 “Send after review”。另一位管理员先把标题写成 “Monthly summary — May”、备注写成 “Reviewed”，产生了这条分支的 v8。原 PATCH 带着 v7 标签，收到 412 后，本地改动仍只在草稿中。图中从这次拒绝接到重新读取和下一次提交。
+回到同一个 v7 起点，换一条结果分支。原收件人 R（`reader@example.test`）之外，本地新增了 A（`analyst@example.test`），备注改成 “Send after review”。另一位管理员先把标题写成 “Monthly summary — May”、备注写成 “Reviewed”。这份 v8 表示带自己的强标签 `"acct-a-report-42-v8-review"`。原 PATCH 带着 v7 标签，收到 412 后，本地改动仍只在草稿中。图中从这次拒绝接到重新读取和下一次提交。
 
 ~~~mermaid
 %%{init: {"sequence": {"mirrorActors": false}}}%%
@@ -214,17 +227,17 @@ sequenceDiagram
     participant S as 服务器
     participant O as 另一位管理员
     E->>S: GET 报表 42
-    S-->>E: 基线 v7，ETag "report-42-v7"
+    S-->>E: 基线 v7<br/>ETag "acct-a-report-42-v7"
     O->>S: 改 title 与 note
     Note over S: 当前版本 v8
-    E->>S: PATCH，If-Match "report-42-v7"<br/>（新增收件人 A、改 note）
+    E->>S: PATCH（新增收件人 A、改 note）<br/>If-Match "acct-a-report-42-v7"
     S-->>E: 412，补丁未应用
     Note over E: 等 mutation 结算，取消同键旧 GET
     E->>S: GET，cache: "no-cache"
-    S-->>E: v8 表示，ETag "report-42-v8"
+    S-->>E: v8 表示<br/>ETag "acct-a-report-42-v8-review"
     Note over E: 三方比较，用户逐组确认，以 v8 为新基线
-    E->>S: PATCH，If-Match "report-42-v8"<br/>（只有 recipients）
-    S-->>E: 200，ETag "report-42-v9"
+    E->>S: PATCH（只有 recipients）<br/>If-Match "acct-a-report-42-v8-review"
+    S-->>E: 200，ETag "acct-a-report-42-v9"
     Note over E: 按成功回执的三种情况核对缓存
 ~~~
 
@@ -239,7 +252,7 @@ sequenceDiagram
 ~~~http
 PATCH /api/accounts/acct-a/reports/42 HTTP/1.1
 Content-Type: application/merge-patch+json
-If-Match: "report-42-v8"
+If-Match: "acct-a-report-42-v8-review"
 
 {"delivery":{"recipients":["reader@example.test","analyst@example.test"]}}
 ~~~
@@ -249,7 +262,7 @@ v8 期间没有再变化时，服务器返回 v9：
 ~~~http
 HTTP/1.1 200 OK
 Content-Type: application/json
-ETag: "report-42-v9"
+ETag: "acct-a-report-42-v9"
 
 {"id":42,"title":"Monthly summary — May","delivery":{"channel":"email","recipients":["reader@example.test","analyst@example.test"]},"note":"Reviewed"}
 ~~~

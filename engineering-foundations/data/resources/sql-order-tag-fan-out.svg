@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="405" viewBox="0 0 740 405" role="img" aria-labelledby="title desc">
+  <title id="title">标签连接改变行粒度与金额</title>
+  <desc id="desc">Ava 的订单 101 金额 1200，有两个标签；102 金额 800，有一个标签。先连标签会重复 101，三行合计 3200 分。分别按客户汇总订单和标签关联后，Ava 的结果为 2000 分、3 条关联。以客户表为左表会保留没有订单的客户。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#7891a7"/></marker>
+    <style>
+      text { font-family: "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", Arial, sans-serif; font-size: 16px; fill: #203247; }
+      .muted { fill: #54677a; }
+      .small { font-size: 14px; }
+      .heading { font-size: 18px; font-weight: 650; }
+      .strong { font-weight: 650; }
+      .blue { fill: #235d90; }
+      .green { fill: #246c4e; }
+      .amber { fill: #86521e; }
+      .red { fill: #a23638; }
+    </style>
+  </defs>
+  <rect width="100%" height="100%" rx="12" fill="#fff"/>
+  <text x="26" y="34" class="heading">先连标签，再对连接行求和</text>
+  <text x="26" y="62" class="small muted">Ava 的订单</text>
+  <text x="272" y="62" class="small muted">每个标签展开一行</text>
+  <text x="560" y="62" class="small muted">直接聚合</text>
+  <rect x="26" y="82" width="171" height="34" rx="7" fill="#f4f7fa" stroke="#dae3eb"/>
+  <text x="114" y="105" text-anchor="middle" class="strong">101 · 1,200 分</text>
+  <rect x="26" y="146" width="171" height="34" rx="7" fill="#f4f7fa" stroke="#dae3eb"/>
+  <text x="114" y="169" text-anchor="middle" class="strong">102 · 800 分</text>
+  <rect x="272" y="70" width="232" height="32" rx="5" fill="#fff1d9" stroke="#dae3eb"/>
+  <text x="288" y="91" class="strong amber">101 · priority</text>
+  <text x="489" y="91" text-anchor="end" class="amber">1,200 分</text>
+  <rect x="272" y="108" width="232" height="32" rx="5" fill="#fff1d9" stroke="#dae3eb"/>
+  <text x="288" y="129" class="strong amber">101 · gift</text>
+  <text x="489" y="129" text-anchor="end" class="amber">1,200 分</text>
+  <rect x="272" y="146" width="232" height="32" rx="5" fill="#f4f7fa" stroke="#dae3eb"/>
+  <text x="288" y="167">102 · gift</text>
+  <text x="489" y="167" text-anchor="end">800 分</text>
+  <path d="M200 97L268 86" fill="none" stroke="#86521e" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <path d="M200 102L268 124" fill="none" stroke="#86521e" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <path d="M200 163L268 162" fill="none" stroke="#7891a7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <path d="M509 86H529V162H509" fill="none" stroke="#7891a7" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M509 124H554" fill="none" stroke="#7891a7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <rect x="560" y="94" width="150" height="61" rx="7" fill="#fceeed" stroke="#e1b0ac"/>
+  <text x="635" y="119" text-anchor="middle" class="strong red">三行 · 3,200 分</text>
+  <text x="635" y="141" text-anchor="middle" class="small red">订单 101 计了两次</text>
+  <path d="M26 199H714" fill="none" stroke="#dae3eb" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="26" y="227" class="heading">保留订单粒度，先生成两份客户汇总</text>
+  <rect x="26" y="245" width="220" height="59" rx="7" fill="#e8f3fc" stroke="#dae3eb"/>
+  <text x="136" y="269" text-anchor="middle" class="strong">订单按客户求和</text>
+  <text x="136" y="291" text-anchor="middle" class="small muted">Ava · 2,000 分</text>
+  <path d="M136 307V322" fill="none" stroke="#7891a7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <rect x="258" y="245" width="220" height="59" rx="7" fill="#e8f3fc" stroke="#dae3eb"/>
+  <text x="368" y="269" text-anchor="middle" class="strong">标签关联按客户计数</text>
+  <text x="368" y="291" text-anchor="middle" class="small muted">Ava · 3 条</text>
+  <path d="M368 307V322" fill="none" stroke="#7891a7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <rect x="490" y="245" width="220" height="59" rx="7" fill="#f4f7fa" stroke="#dae3eb"/>
+  <text x="600" y="269" text-anchor="middle" class="strong">customers 客户表</text>
+  <text x="600" y="291" text-anchor="middle" class="small muted">左表，保留无订单客户</text>
+  <path d="M600 307V322" fill="none" stroke="#7891a7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <rect x="26" y="326" width="684" height="56" rx="7" fill="#e7f5ec" stroke="#b9d8c7"/>
+  <text x="368" y="350" text-anchor="middle" class="strong green">按 customer_id 将两份汇总 LEFT JOIN 到客户表</text>
+  <text x="368" y="372" text-anchor="middle" class="green">Ava 一行，金额 2,000 分，标签关联数 3</text>
+</svg>

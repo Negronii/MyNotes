@@ -115,7 +115,11 @@ May 的 `r-104`、April 的 `r-103` 仍是脚本用来识别记录的 `data-id`�
 </tbody>
 ~~~
 
-四列表格里，第一行写满四个单元格；第二行的第一列已被 `Q2` 占住，所以只写三个。若第二行仍写四个，最后一个会被挤到第五列，整列错位。`scope="rowgroup"` 说明 `Q2` 是整个 `tbody` 的标题。
+下图把每个 `tr` 写入的单元格与最终格位对齐，说明 April 行为什么少写一个单元格。
+
+![Q2 占住 May 和 April 两行的第一列，April 行的三个单元格从第二列开始](resources/table-rowspan-quarter.svg)
+
+若 April 行仍写四个单元格，最后一个会落到第五列。`scope="rowgroup"` 说明 `Q2` 是整个 `tbody` 的标题。
 
 ### 窄屏上让表格自己横向滚动
 

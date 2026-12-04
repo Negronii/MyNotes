@@ -160,7 +160,17 @@ console.log(JSON.stringify({ literal, visibleLines }));
 
 ### 输入框的 value：默认值与当前值
 
-报表筛选框初始显示 May。应用要能改下次重置时的默认值，同时保留用户正在输入的内容。`value` attribute 提供默认值，`input.value` 保存当前值。开始时两者一起变。用户输入或脚本写 `input.value` 后，HTML 会设上 dirty value flag (值已修改标记)，此后改 attribute 只改默认值。`form.reset()` 把当前值恢复为默认值并清除标记。
+报表筛选框初始显示 May。应用要能改下次重置时的默认值，同时保留用户正在输入的内容。`input.defaultValue` 反射 `value` attribute，`input.value` 是当前值。用户输入或脚本写入当前值时会设置 dirty value flag (值已修改标记)。标记未设时，修改 attribute 会让当前值跟着默认值一起变。标记设上后，修改 attribute 只会更新默认值。下图用同一个输入框演示两种情况，以及 `form.reset()` 怎样恢复当前值并清除标记。
+
+~~~mermaid
+%%{init: {"flowchart": {"rankSpacing": 28, "wrappingWidth": 340}}}%%
+flowchart TD
+  A["初始或重置后<br/>默认 May · 当前 May · dirty 未设"]
+  A -->|"value attribute 改为 April"| B["默认 April · 当前 April · dirty 未设"]
+  B -->|"写 input.value 为 Ada"| C["默认 April · 当前 Ada · dirty 已设"]
+  C -->|"value attribute 改回 May"| D["默认 May · 当前 Ada · dirty 已设"]
+  D -->|"form.reset()"| A
+~~~
 
 ~~~html
 <form id="filter-form">
@@ -183,8 +193,6 @@ console.log(JSON.stringify({ beforeEdit, afterEdit, afterReset }));
 // {"beforeEdit":["April","April"],"afterEdit":["Ada","May"],
 //  "afterReset":["May","May"]}
 ~~~
-
-`defaultValue` property 反射的正是 `value` attribute。
 
 ### 布尔属性只看存不存在
 

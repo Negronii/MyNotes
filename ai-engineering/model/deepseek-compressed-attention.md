@@ -96,11 +96,11 @@ $$
 
 MLA 把内容和位置拆开。当前状态 $h_t$ 投影并归一化得到 query latent $c_t^Q$，宽度记为 $d_c^Q$。V3 参考实现中，这是 `wq_b` 接收的 `RMSNorm(wq_a(h_t))`。
 
-下图以 V3 的 `absorb` 路径为例，展示第 $i$ 个头怎样把两路查询与位置 $s$ 的共享缓存配对，得到一个分数。
+第 $i$ 个头从 $c_t^Q$ 生成内容投影 $q^C_{t,i}=c_t^QW_i^{UQ}$ 和位置投影 $c_t^QW_i^{QR}$。位置投影按 $t$ 旋转后得到 $q^R_{t,i}$。下图以 V3 的 `absorb` 路径为例，展示这两路查询怎样与位置 $s$ 的共享缓存配对，得到一个基础分数。
 
 ![V3 的 absorb 路径分别匹配 512 维内容查询与 KV latent、64 维位置查询与位置 key。两项点积相加后缩放。](resources/deepseek-v3-mla-score-layout.svg)
 
-位置 key $k_s^R=\operatorname{RoPE}(h_sW^{KR})$ 在写入缓存时按 $s$ 旋转。当前位置的查询则按 $t$ 旋转，因此位置分数仍能表达相对距离。
+位置 key $k_s^R=\operatorname{RoPE}(h_sW^{KR})$ 在写入缓存前按 $s$ 旋转。它与按 $t$ 旋转的查询做点积，位置分数因此能表达相对距离。
 
 $$
 \text{score}_{t,s,i}=
@@ -109,7 +109,7 @@ $$
 \text{cache}_s=[\,c_s^{KV},\;k_s^R\,].
 $$
 
-这是基础缩放式，省略了长上下文实现可能使用的 YaRN 缩放修正和因果掩码。内容部分可以吸收，位置部分直接用缓存的 $k^R_s$ 点积；代价是每个位置多存 $d_R$ 个数。query latent $c_t^Q$ 只用于构造当前 query，不进入缓存。
+缩放仍按吸收前 Q/K 的 $d_k+d_R=128+64$ 维计算。上式采用基础缩放，长上下文实现可再乘 YaRN 修正系数。若一批计算包含未来位置，再用因果掩码挡住 $s>t$ 的分数。拆出位置部分的代价是每个位置多存 $d_R$ 个数。query latent $c_t^Q$ 只用于构造当前 query。
 
 ### DeepSeek-V3 实际缓存多少？
 

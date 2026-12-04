@@ -181,7 +181,23 @@ class UninitializedReport extends ReportService {
 try { new UninitializedReport(); } catch (error) { error.name; } // "ReferenceError"
 ~~~
 
-再把层次加深一层，观察一个例外。如果基类显式返回对象，`super()` 交回的是那个对象。即使 `newTarget` 是最外层的 `LeafLayer`，中间层和最外层也都在基类返回的普通对象上继续写入。
+再把继承加深一层。基类照常按 `newTarget.prototype` 创建自己的接收者，随后显式返回另一个普通对象。下图追踪向下传递的 `newTarget`，以及这个返回对象怎样成为两个派生构造器的 `this`。
+
+~~~mermaid
+%%{init: {"sequence": {"mirrorActors": false, "actorMargin": 42}}}%%
+sequenceDiagram
+    participant L as LeafLayer
+    participant M as MiddleLayer
+    participant B as ReplacementBase
+    Note over L: new LeafLayer()
+    L->>M: super()<br/>newTarget = LeafLayer
+    M->>B: super()<br/>newTarget = LeafLayer
+    Note over B: 显式返回另一个对象<br/>seenByBase 记为<br/>LeafLayer
+    B-->>M: 返回该对象
+    Note over M: 绑定为 this<br/>写入 fromMiddle
+    M-->>L: 返回同一个对象
+    Note over L: 绑定为 this<br/>写入 seenByLeaf<br/>返回同一个对象
+~~~
 
 ~~~javascript
 class ReplacementBase {
@@ -212,13 +228,13 @@ const leaf = new LeafLayer();
 // [true, true, true, true, false]
 ~~~
 
-`leaf` 是基类返回的普通对象，原型是 `Object.prototype`，所以不是 `LeafLayer` 的实例。`seenByBase` 也是 `LeafLayer`，原因见下一节。
+`leaf` 的原型是 `Object.prototype`，因此 `leaf instanceof LeafLayer` 为 `false`。
 
 ## new.target 是沿一次构造传递的目标
 
 `new.target` 读的是本次构造的 `newTarget`。普通 `new C()` 中它是 `C`；普通调用时是 `undefined`。派生类每次 `super()` 都把同一个 `newTarget` 传给基类，所以多层继承里每一层看到的都是最初那次 `new` 的目标——上例基类里的 `new.target` 是 `LeafLayer`，不是“当前正在执行的构造器”。
 
-回看正常的区域服务，`regional.createdBy === RegionalReportService` 为 `true`，基类也用的正是这个目标来选原型。三层例子里的 `leaf` 则跟着显式返回的对象走，因此保留最外层的 `new.target` 记录，同时没有 `LeafLayer.prototype` 这段继承关系。
+回看正常的区域服务，`regional.createdBy === RegionalReportService` 为 `true`，基类也用的正是这个目标来选原型。
 
 箭头函数没有自己的 `new.target`，沿词法环境读外层那次调用收到的值：
 
@@ -321,7 +337,9 @@ const simple = emulateNew(SimpleReport, "West");
 
 一次 `new` 交出的是：一个原型取自 `newTarget.prototype` 的接收者（或构造器显式返回的对象），上面带着函数体写入的自有属性。派生类改由 `super()` 提供接收者，`new.target` 沿整次构造传递，绑定函数构造时丢弃保存的 `this`。
 
-之后对这个对象的每次读写，按原型链和属性描述符进行，见[读写一个属性时，JavaScript 沿什么规则查找、落在哪里？](./objects-properties-and-prototypes.md)。若要拦截构造本身——代理一个构造器、在 `construct` trap 里转发 `newTarget`——见[Proxy 能拦截什么，又在哪里拦不住？](./proxy-and-reflect.md#函数代理保留调用与构造能力)。
+之后的属性读写由原型链和属性描述符决定。[读写一个属性时，JavaScript 沿什么规则查找、落在哪里？](./objects-properties-and-prototypes.md)
+
+代理构造器时，`construct` trap 要把 `newTarget` 交给 `Reflect.construct`，才能为实例选到预期原型。[构造代理怎样转发 `newTarget`](./proxy-and-reflect.md#函数代理保留调用与构造能力)
 
 > [!info]- 来源
 > - `new` 先求值实参、再检查构造能力（“一次 new 的全过程”“目标必须可构造”）：[ECMAScript 2026 EvaluateNew](https://tc39.es/ecma262/2026/multipage/ecmascript-language-expressions.html#sec-evaluatenew)（§13.3.5.1.1）。

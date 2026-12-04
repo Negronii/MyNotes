@@ -97,11 +97,11 @@ console.log(rowMetadata.get(first).row === first); // true
 console.log(rowMetadata.has(retry));              // false：业务 id 相同，对象身份不同
 ```
 
-`WeakMap` 的规则可以归成三条：
+`rowMetadata` 仍可达时，只要别处还持有键，就能从映射读到值。下图假设外部已不直接持有 `first`，对照取出的元数据被保留与否会怎样改变它的强引用路径。
 
-- **只要别处还持有键，就能读到值。** 键一旦没有其他强引用，这个条目不会让它继续存活。
-- **值对键有反向引用时，仍先看外面从哪里进来。** 上例的元数据通过 `row` 引用 `first`。如果程序另用长期存活的 `metadata` 变量保存这个值，就有 `metadata → row → first` 这条强路径。若外面不再持有 `first` 或它的元数据，只剩 `WeakMap` 里的这一条关联，两者都可被回收。
-- **它不替你断开其他路径。** 上一节忘记移除的监听器仍会让 `first` 存活，`WeakMap` 对此无能为力。
+![仅靠 WeakMap 中的关联，键和值都可回收；长期存活的 metadata 变量可经 row 强引用保住 first](resources/weak-map-value-back-reference.svg)
+
+上一节忘记移除的监听器也可能保住 `first`；判断时要查所有从根出发的强引用路径。
 
 `WeakMap` 没有 `size`、键枚举和 `forEach`。回收时机不确定，如果允许枚举，程序就能观察到键何时被回收，而这正是语言刻意不暴露的。
 

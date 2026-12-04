@@ -4,7 +4,7 @@
 
 ## 案例：两位编辑者都读到 v7
 
-`acct-17` 里有两位有权读取和编辑的成员甲和乙。两人都打开报表 42，用与缓存章相同的语言偏好读到这份详情表示，并保存返回的强 ETag。
+`acct-17` 里有两位有权读取和编辑的成员甲和乙。两人都打开报表 42（`Service health`），用与缓存章相同的语言偏好读到这份详情表示，并保存返回的强 ETag。
 
 ~~~http
 HTTP/1.1 200 OK
@@ -14,14 +14,39 @@ ETag: "report-42-v7"
 {"id":42,"title":"Service health","status":"ready","delivery":{"channel":"email","recipients":["reader@example.test"]},"note":"Draft"}
 ~~~
 
-甲想切换到下载并去掉备注，乙想把备注从 `Draft` 改成 `Send after review`。编辑请求带上各自读到的标签，意思是“基线仍在时才应用我的改动”。甲先提交，乙晚了一步。
+甲想切换到下载并去掉备注，乙想把备注从 `Draft` 改成 `Send after review`。两人都在 `If-Match` 中带上读到的标签，要求当前表示仍匹配时才应用补丁。下图展示两份补丁先后到达时，服务端在哪一步挡下过时的写入。
 
-| 时点 | 甲 | 乙 | 服务端的版本与结果 |
-| --- | --- | --- | --- |
-| 两人读取 | 保存 v7 表示和 `"report-42-v7"` | 同左 | 当前 v7 |
-| 甲提交 | `PATCH` 带 `If-Match: "report-42-v7"`；条件写入命中 | 仍在编辑 v7 草稿 | 当前 v8；甲收到 `200` 和 `"report-42-v8"` |
-| 乙提交 | — | `PATCH` 带 `If-Match: "report-42-v7"`，条件写入影响 0 行 | 对象仍可见、仍允许编辑，版本已是 v8，回 `412` |
-| 乙处理冲突 | — | 重读 v8，比较旧备注、草稿备注和 v8 中已删除的备注 | 乙决定如何处理冲突，新的条件写入提交前仍是 v8 |
+~~~mermaid
+---
+config:
+  theme: neutral
+  sequence:
+    width: 100
+    actorMargin: 42
+    actorFontSize: 16
+    messageFontSize: 16
+    noteFontSize: 16
+    mirrorActors: false
+---
+sequenceDiagram
+    accTitle: 两份基于 v7 的报表补丁
+    accDescr: 两人都读到 v7。甲先提交，报表现在是 v8。乙仍带 v7，条件更新零行，授权重查通过后收到 412。
+    participant A as 编辑者甲
+    participant S as API
+    participant D as 数据库
+    participant B as 编辑者乙
+    Note over A,B: 两人读到报表 42 的 v7，各自保留强 ETag
+    A->>S: PATCH，If-Match 带 v7 的 ETag
+    S->>D: 按账户、报表与 v7 条件更新
+    D-->>S: 更新 1 行，确认提交 v8
+    S-->>A: 200 和 v8 的 ETag
+    B->>S: PATCH，If-Match 仍带 v7
+    S->>D: 按同一版本条件更新
+    D-->>S: 更新 0 行
+    Note over S,D: 重查后仍可见、可编辑<br/>当前版本已是 v8
+    S-->>B: 412
+    Note over B: 保留草稿<br/>重读 v8
+~~~
 
 ## 强 ETag 怎样标记一个版本
 
@@ -106,7 +131,7 @@ Content-Type: application/problem+json
 
 ## 412 之后客户端怎么办
 
-收到 `412` 后，乙的客户端保留 v7 和草稿，并重读 v8。备注在 v7 是 `Draft`，乙改成了 `Send after review`，甲提交的 v8 则删除了这一字段。两边都改了备注，需要乙决定是否恢复它。若乙确认要恢复，客户端以 v8 为新基线，只把确认过的备注放进补丁，带上 `"report-42-v8"`。如果提交前版本再次改变，就重新比较。编辑界面怎样逐字段比较、怎样处理联动字段，见[编辑表单怎样在别人同时修改时安全保存？](../../frontend/ui-state/editing-sessions-and-conditional-writes.md)。
+收到 `412` 后，乙的客户端保留 v7 和草稿，并重读 v8。备注在 v7 是 `Draft`，乙改成了 `Send after review`，甲提交的 v8 则删除了这一字段。两边都改了备注，需要乙决定是否恢复它。若乙确认要恢复，客户端以 v8 为新基线，只把确认过的备注放进补丁，带上 `"report-42-v8"`。如果提交前版本再次改变，就重新比较。前端章节换用 `acct-a` 的报表 42（`Monthly summary`），展示[界面收到 412 后怎样比较三份值并由用户确认](../../frontend/ui-state/editing-sessions-and-conditional-writes.md#412：三份值比较后由用户确认)。
 
 `PATCH` 方法本身不承诺幂等，`If-Match` 也只解决“基于旧版本的写入不能生效”。它留下一个盲区：甲的提交若已成功、响应却在途中丢失，甲用原标签重发，得到的也是 `412`。仅凭这个 `412`，甲分不清是自己的第一次写入已生效，还是别人改了报表。一般的处理是重读并比较；需要精确确认首次副作用是否发生的端点，还要为操作保存幂等记录，用稳定的操作键回查，见[写请求超时后，怎样查清结果并安全重试？](deadlines-retries-and-unknown-outcomes.md)。`412` 也不能替代授权结果：授权始终在版本比较之前。
 

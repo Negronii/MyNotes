@@ -89,17 +89,11 @@ shard key (分片键) 是把数据划到各个分片的输入。选择它时，�
 
 下面只用写工作量做一笔合成算例。`1 work` 表示一个等成本的标准化写请求。假设压测后为每个物理节点定下 `1,200 work/s` 的安全目标。
 
-| 物理节点 | 当前写工作量 | 其中 `acct-17` | 把 `acct-17` 移到新节点 D 后 |
-| --- | ---: | ---: | ---: |
-| A | 700 work/s | — | 700 work/s |
-| B | 1,600 work/s | 1,000 work/s | 600 work/s |
-| C | 700 work/s | — | 700 work/s |
-| D（新） | — | — | 1,000 work/s |
-| 合计 | 3,000 work/s | — | 3,000 work/s |
+下图展示总量还有余量时 B 为什么仍会过载，以及把 `acct-17` 整体移到新节点 D 后，各节点的负载怎样变化。
 
-原来三个节点的安全目标相加是 `3 × 1,200 = 3,600 work/s`。总负载为 3,000，B 却超出自身目标 400。A、C 各剩 500 的余量，整账户搬走 `acct-17` 会将 1,000 的写入压到另一台超限的节点。
+![每节点安全目标为 1,200 work/s。搬迁前 B 有 1,600，其中 1,000 来自 acct-17；搬给 D 后 B 剩 600，D 为 1,000，A 和 C 仍各为 700，总负载仍为 3,000](resources/shard-load-before-after.svg)
 
-若新增 D，B 剩 `1,600 − 1,000 = 600`，D 接下 1,000，峰值从 1,600 降到 1,000，总量仍是 3,000。这是一种把负载摊开的办法，也可评估把 B 上其他较小账户移到现有节点。若 D 的目标只有 900，整个 `acct-17` 搬过去仍会超限。
+原来三台的安全目标合计 3,600 work/s，A、C 却各只剩 500 work/s 的余量，接不下整个 `acct-17`。也可以评估把 B 上其他较小账户移到现有节点。若新节点 D 的安全目标只有 900 work/s，搬过去仍会超限。
 
 按观测到的形态判断：
 
@@ -125,4 +119,4 @@ shard key (分片键) 是把数据划到各个分片的输入。选择它时，�
 > - 逻辑分片与物理数据库服务器、分片与复制是不同维度：[Vitess 24.0, Sharding](https://vitess.io/docs/24.0/reference/features/sharding/)，核对于 2026-11-13。
 > - 2PC 中 prepared 事务持续持锁，需由外部协调器最终发出 `COMMIT PREPARED` 或 `ROLLBACK PREPARED`：[PostgreSQL 18, PREPARE TRANSACTION](https://www.postgresql.org/docs/18/sql-prepare-transaction.html)，Description 与 Caution，核对于 2026-11-12。CAP 的形式化与证明：[Gilbert and Lynch, Brewer’s conjecture and the feasibility of consistent, available, partition-tolerant web services](https://www.cs.princeton.edu/courses/archive/spring24/cos418/papers/cap.pdf)。
 > - 访问集中于少数分区键会形成热点，热点容量不能由总吞吐推断：[Amazon DynamoDB, Designing partition keys to distribute your workload](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-uniform-load.html)，核对于 2026-11-13。只佐证分区键偏斜的通用现象，不套用 DynamoDB 的具体容量限制。
-> - 取模与环的映射表、work/s 负载表为本章合成数据，数值为手算，不是产品容量或实测。
+> - 取模与环的映射、work/s 负载图均为本章合成演算。

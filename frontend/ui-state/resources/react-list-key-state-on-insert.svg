@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="293" viewBox="0 0 740 293" role="img" aria-labelledby="title desc">
+  <title id="title">列表头部插入草稿，两种 key 让输入分别跟着谁</title>
+  <desc id="desc">按下标时，草稿复用 May 的输入，May 复用 April 的输入，April 的输入为空。按报表 ID 时，May 和 April 沿用自己的输入，草稿的输入为空。</desc>
+  <defs>
+    <marker id="carry-may" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0L9 4.5L0 9Z" fill="#4b76a2"/>
+    </marker>
+    <marker id="carry-april" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0L9 4.5L0 9Z" fill="#735b99"/>
+    </marker>
+  </defs>
+  <rect width="740" height="293" fill="#fff"/>
+  <g font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle" font-size="15" fill="#20374d">
+    <rect x="14" y="12" width="350" height="268" rx="6" fill="#f8fafc" stroke="#d7e2ed"/>
+    <rect x="376" y="12" width="350" height="268" rx="6" fill="#f8fafc" stroke="#d7e2ed"/>
+    <text x="189" y="39" font-size="17" font-weight="600">用下标作 key</text>
+    <text x="551" y="39" font-size="17" font-weight="600">用报表 ID 作 key</text>
+    <g text-anchor="start" font-size="14">
+      <text x="28" y="66">插入前</text>
+      <text x="390" y="66">插入前</text>
+      <text x="28" y="183">插入后</text>
+      <text x="390" y="183">插入后</text>
+    </g>
+    <g fill="#e7f0fb" stroke="#8ca9c6">
+      <rect x="28" y="76" width="100" height="67" rx="4"/>
+      <rect x="28" y="197" width="100" height="67" rx="4"/>
+      <rect x="390" y="76" width="100" height="67" rx="4"/>
+      <rect x="501" y="197" width="100" height="67" rx="4"/>
+    </g>
+    <g fill="#f0ebf9" stroke="#aa99c1">
+      <rect x="139" y="76" width="100" height="67" rx="4"/>
+      <rect x="139" y="197" width="100" height="67" rx="4"/>
+      <rect x="501" y="76" width="100" height="67" rx="4"/>
+      <rect x="612" y="197" width="100" height="67" rx="4"/>
+    </g>
+    <g fill="#fff" stroke="#a4b4c5">
+      <rect x="250" y="197" width="100" height="67" rx="4"/>
+      <rect x="390" y="197" width="100" height="67" rx="4"/>
+    </g>
+    <g stroke="#4b76a2" stroke-width="1.8" fill="none" marker-end="url(#carry-may)">
+      <path d="M78 145V194"/>
+      <path d="M440 145L547 194"/>
+    </g>
+    <g stroke="#735b99" stroke-width="1.8" fill="none" marker-end="url(#carry-april)">
+      <path d="M189 145V194"/>
+      <path d="M551 145L658 194"/>
+    </g>
+    <g font-weight="600">
+      <text x="78" y="96">May</text>
+      <text x="189" y="96">April</text>
+      <text x="78" y="217">草稿</text>
+      <text x="189" y="217">May</text>
+      <text x="300" y="217">April</text>
+      <text x="440" y="96">May</text>
+      <text x="551" y="96">April</text>
+      <text x="440" y="217">草稿</text>
+      <text x="551" y="217">May</text>
+      <text x="662" y="217">April</text>
+    </g>
+    <g font-size="13">
+      <text x="78" y="115">key 0</text>
+      <text x="189" y="115">key 1</text>
+      <text x="78" y="236">key 0</text>
+      <text x="189" y="236">key 1</text>
+      <text x="300" y="236">key 2</text>
+      <text x="440" y="115">key r-104</text>
+      <text x="551" y="115">key r-103</text>
+      <text x="440" y="236">key 草稿 ID</text>
+      <text x="551" y="236">key r-104</text>
+      <text x="662" y="236">key r-103</text>
+    </g>
+    <g font-size="14">
+      <text x="78" y="134">检查空名称</text>
+      <text x="189" y="134">核对响应码</text>
+      <text x="78" y="255">检查空名称</text>
+      <text x="189" y="255">核对响应码</text>
+      <text x="300" y="255">输入为空</text>
+      <text x="440" y="134">检查空名称</text>
+      <text x="551" y="134">核对响应码</text>
+      <text x="440" y="255">输入为空</text>
+      <text x="551" y="255">检查空名称</text>
+      <text x="662" y="255">核对响应码</text>
+    </g>
+  </g>
+</svg>

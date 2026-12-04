@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="700" height="852" viewBox="0 0 700 852" role="img" aria-labelledby="title desc">
   <title id="title">成功回执的缓存版本保护</title>
-  <desc id="desc">PATCH 带 If-Match "report-42-v7"，收到 200 与 ETag "report-42-v8"。先取消并等待该详情键的在途读取，再按缓存 ETag 只比较相等：缓存仍是 v7 时用回执 v8 更新缓存；缓存已是 v8 时复用，不重读；缓存是别的 ETag（如 v9）或为空时保留已知值、不让回执覆盖，并发重新验证的读取。之后只有回执的 sessionId、submitId 仍匹配，且确认的当前表示 ETag 等于回执 ETag，才从规范表示重建草稿；否则旧尝试只更新它捕获的缓存，当前尝试保留草稿进入复核，重读失败时按有无已知表示给出不同提示。</desc>
+  <desc id="desc">PATCH 带 If-Match "acct-a-report-42-v7"，收到 200 与 ETag "acct-a-report-42-v8"。先取消并等待该详情键的在途读取，再按缓存 ETag 只比较相等：缓存仍是 v7 时用回执 v8 更新缓存；缓存已是 v8 时复用，不重读；缓存是别的 ETag（如 v9）或为空时保留已知值、不让回执覆盖，并发重新验证的读取。之后只有回执的 sessionId、submitId 仍匹配，且确认的当前表示 ETag 等于回执 ETag，才从规范表示重建草稿；否则旧尝试只更新它捕获的缓存，当前尝试保留草稿进入复核，重读失败时按有无已知表示给出不同提示。</desc>
   <defs>
     <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse">
       <path d="M1 1 L11 6 L1 11 Z" fill="#263b52"/>
@@ -17,13 +17,13 @@
   </defs>
   <rect width="700" height="852" fill="#ffffff"/>
 
-  <rect x="24" y="20" width="290" height="72" rx="10" fill="#ffffff" stroke="#c6d0da" stroke-width="2"/>
-  <text x="169" y="48" class="sub" text-anchor="middle">PATCH 条件请求</text>
-  <text x="169" y="76" class="code" text-anchor="middle">If-Match: "report-42-v7"</text>
-  <path d="M314 56 H378" class="arrow"/>
+  <rect x="24" y="20" width="320" height="72" rx="10" fill="#ffffff" stroke="#c6d0da" stroke-width="2"/>
+  <text x="184" y="48" class="sub" text-anchor="middle">PATCH 条件请求</text>
+  <text x="184" y="76" class="code" text-anchor="middle">If-Match: "acct-a-report-42-v7"</text>
+  <path d="M344 56 H378" class="arrow"/>
   <rect x="386" y="20" width="290" height="72" rx="10" fill="#eef6f0" stroke="#4f8a62" stroke-width="2"/>
   <text x="531" y="48" class="sub" text-anchor="middle">200 成功回执</text>
-  <text x="531" y="76" class="code" text-anchor="middle">ETag: "report-42-v8"</text>
+  <text x="531" y="76" class="code" text-anchor="middle">ETag: "acct-a-report-42-v8"</text>
 
   <path d="M531 92 V112 H350 V128" class="arrow"/>
   <rect x="74" y="132" width="552" height="72" rx="10" fill="#f5f7fa" stroke="#8796a8" stroke-width="2"/>

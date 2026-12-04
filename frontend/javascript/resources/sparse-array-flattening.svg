@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="350" viewBox="0 0 740 350" role="img" aria-labelledby="title desc">
+  <title id="title">稀疏数组的两个空位怎样经过三种展平方法</title>
+  <desc id="desc">输入是 [, [, 1]]，外层和内层各有一个空位。展开并 concat 得到 undefined、空位、1；flat(Infinity) 得到 1；按索引递归得到 undefined、undefined、1。</desc>
+  <rect width="740" height="350" fill="#fff"/>
+  <g font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" fill="#20374d">
+    <text x="24" y="53" font-weight="600">输入 sparseNested</text>
+    <text x="24" y="78">外层与内层各空一格</text>
+    <rect x="340" y="21" width="375" height="85" rx="6" fill="#f4f7fa" stroke="#9db1c4"/>
+    <rect x="353" y="47" width="104" height="42" rx="4" fill="#fff" stroke="#839ab0" stroke-dasharray="5 4"/>
+    <rect x="471" y="30" width="231" height="68" rx="4" fill="#e7f0fb" stroke="#8ca9c6"/>
+    <rect x="482" y="52" width="97" height="37" rx="4" fill="#fff" stroke="#839ab0" stroke-dasharray="5 4"/>
+    <rect x="591" y="52" width="100" height="37" rx="4" fill="#fff" stroke="#8ca9c6"/>
+    <g text-anchor="middle">
+      <text x="405" y="73">空位</text>
+      <text x="586" y="44" font-size="13">内层数组</text>
+      <text x="530.5" y="73">空位</text>
+      <text x="641" y="73">1</text>
+    </g>
+    <path d="M24 124H715M24 199H715M24 272H715" stroke="#dce5ee"/>
+    <g font-weight="600">
+      <text x="24" y="155">展开后 concat</text>
+      <text x="24" y="228">flat(Infinity)</text>
+      <text x="24" y="301">按索引递归</text>
+    </g>
+    <g font-size="15">
+      <text x="24" y="179">展开读外层，concat 保留内层空位</text>
+      <text x="24" y="252">跳过两层的空位</text>
+      <text x="24" y="325">读两个空索引，均得到 undefined</text>
+    </g>
+    <g stroke="#8ca9c6" fill="#e7f0fb">
+      <rect x="340" y="140" width="115" height="42" rx="4"/>
+      <rect x="588" y="140" width="115" height="42" rx="4"/>
+      <rect x="340" y="213" width="115" height="42" rx="4"/>
+      <rect x="340" y="286" width="115" height="42" rx="4"/>
+      <rect x="464" y="286" width="115" height="42" rx="4"/>
+      <rect x="588" y="286" width="115" height="42" rx="4"/>
+    </g>
+    <rect x="464" y="140" width="115" height="42" rx="4" fill="#fff" stroke="#839ab0" stroke-dasharray="5 4"/>
+    <g text-anchor="middle">
+      <text x="397.5" y="167">undefined</text>
+      <text x="521.5" y="167">空位</text>
+      <text x="645.5" y="167">1</text>
+      <text x="397.5" y="240">1</text>
+      <text x="397.5" y="313">undefined</text>
+      <text x="521.5" y="313">undefined</text>
+      <text x="645.5" y="313">1</text>
+    </g>
+  </g>
+</svg>

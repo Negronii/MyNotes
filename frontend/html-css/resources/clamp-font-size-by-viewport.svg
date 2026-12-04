@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="305" viewBox="0 0 740 305" role="img" aria-labelledby="title desc">
+  <title id="title">视口宽度怎样决定 clamp 后的标题字号</title>
+  <desc id="desc">根字号为 16px。视口宽 300、600、1000、1200px 时，首选字号分别是 18、24、32、36px，最终字号分别是 20、24、32、32px。两个转折点分别是 400px 和 1000px。</desc>
+  <rect width="740" height="305" fill="#fff"/>
+  <g font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15" fill="#20374d">
+    <text x="28" y="27" font-weight="600">字号（CSS px）</text>
+    <path d="M214 22H247" stroke="#1d5c97" stroke-width="3"/>
+    <text x="257" y="27">最终字号</text>
+    <path d="M370 22H404" stroke="#70859a" stroke-width="2" stroke-dasharray="5 4"/>
+    <text x="414" y="27">首选字号 = 0.02 × 视口宽 + 12</text>
+    <path d="M84 48H700M84 86H700M84 162H700M84 200H700M84 219H700" fill="none" stroke="#e5ebf1"/>
+    <path d="M84 42V238H711" fill="none" stroke="#71869b" stroke-width="1.3"/>
+    <path d="M152 200V238M288 162V238M560 86V238M696 48V238" fill="none" stroke="#b3c0cd" stroke-dasharray="3 4"/>
+    <path d="M84 219L696 48" fill="none" stroke="#70859a" stroke-width="2.1" stroke-dasharray="6 5"/>
+    <path d="M84 200H152L560 86H696" fill="none" stroke="#1d5c97" stroke-width="3.5" stroke-linejoin="round"/>
+    <g fill="#fff" stroke="#70859a" stroke-width="2">
+      <circle cx="84" cy="219" r="4"/>
+      <circle cx="696" cy="48" r="4"/>
+    </g>
+    <g fill="#fff" stroke="#1d5c97" stroke-width="2.6">
+      <circle cx="84" cy="200" r="4"/>
+      <circle cx="152" cy="200" r="4"/>
+      <circle cx="288" cy="162" r="4"/>
+      <circle cx="560" cy="86" r="4"/>
+      <circle cx="696" cy="86" r="4"/>
+    </g>
+    <g text-anchor="end">
+      <text x="70" y="53">36</text>
+      <text x="70" y="91">32</text>
+      <text x="70" y="167">24</text>
+      <text x="70" y="205">20</text>
+      <text x="70" y="224">18</text>
+    </g>
+    <g text-anchor="middle">
+      <text x="84" y="260">300</text>
+      <text x="152" y="260">400</text>
+      <text x="288" y="260">600</text>
+      <text x="560" y="260">1000</text>
+      <text x="696" y="260">1200</text>
+      <text x="396" y="285" font-weight="600">视口宽度（CSS px）</text>
+    </g>
+    <text x="712" y="285" text-anchor="end">根字号 16px</text>
+    <text x="95" y="181" fill="#1d5c97">20px 下限</text>
+    <text x="625" y="110" fill="#1d5c97" text-anchor="middle">32px 上限</text>
+  </g>
+</svg>

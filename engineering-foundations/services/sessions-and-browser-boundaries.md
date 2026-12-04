@@ -8,7 +8,7 @@
 
 独立的报表站点可以验证本地密码后建会话。几个应用共用登录时，可以把认证交给同一个 Identity Provider (身份提供方，IdP)。本例的 IdP 是 `https://idp.identity.test`，BFF 以 `reports-bff-client` 的 client ID 注册。用户先去 IdP 登录，BFF 取回结果并建站内会话。日常调用时，浏览器只需带 Cookie，BFF 自己向 API 出示凭据。应用要维护外部身份与本地用户的绑定，登录也依赖 IdP 可用。
 
-OAuth 2.0 让 BFF 随一次授权取得调用 API 的 Access Token (访问令牌)。这份授权称为 grant，`scope` 描述令牌允许的访问范围。OpenID Connect (OIDC) 在这一流程上再交给 BFF 一份 ID Token (身份令牌)，让它核实 IdP 的认证结果。按登录、读报表和续期的顺序看，四种凭据各有接收方。
+用户通过 OAuth 2.0 委托 BFF 访问报表 API。BFF 用代表这份 OAuth grant (授权委托) 的授权码换取 Access Token (访问令牌)，实际授予的 scope (授权范围) 限定令牌可用于哪些访问。OpenID Connect (OIDC) 在这一流程上再交给 BFF 一份 ID Token (身份令牌)，让它核实 IdP 的认证结果。按登录、读报表和续期的顺序看，四种凭据各有接收方。
 
 | 凭据 | 谁持有、发给谁 | 这一步能继续做什么 |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ JWT 是一种声明格式，不是“已验证身份”的同义词。签名只�
 
 ### 授权码登录：每一步防什么
 
-早期浏览器应用用 implicit grant (隐式授权) 从授权回调直接取得 Access Token，省去向 Token Endpoint 兑换的往返。令牌若从浏览器泄露，在有效期内就可能被重放。授权码流程保留浏览器跳转，回调返回短期、一次性的授权码（code），令牌在兑换时才交付。公开客户端没有静态密钥，授权码若泄露，也必须能验证兑换来自本次发起者。PKCE（Proof Key for Code Exchange）让客户端在发起时提交随机值的摘要，兑换时再出示原值。应用因此要维护这份短期登录状态。公开客户端须采用 PKCE，本例的 BFF 是 confidential client (机密客户端)，在客户端认证之外也用 PKCE 将授权码绑定到这次事务。
+早期浏览器应用用 implicit grant (隐式授权) 从授权回调直接取得 Access Token，省去向 Token Endpoint 兑换的往返。令牌若从浏览器泄露，在有效期内就可能被重放。授权码流程保留浏览器跳转，回调返回短期、一次性的授权码（code），令牌在兑换时才交付。公开客户端没有静态密钥，授权码若泄露，也必须能验证兑换来自本次发起者。Proof Key for Code Exchange (授权码交换证明密钥，PKCE) 让客户端在发起时提交随机值的摘要，兑换时再出示原值。应用因此要维护这份短期登录状态。公开客户端须采用 PKCE，本例的 BFF 是 confidential client (机密客户端)，在客户端认证之外也用 PKCE 将授权码绑定到这次事务。
 
 先看浏览器和 BFF 各带回了什么。浏览器负责把用户带到 IdP，再把一次性的 code 带回 BFF。BFF 从服务端向 IdP 的 Token Endpoint 兑换令牌，浏览器最后只收到本站的会话 Cookie。图中的三个随机值分别核对三个交接点。`state` 连起发起登录的浏览器事务和回调，`code_verifier` 是兑换时要出示的原值，`nonce` 让 BFF 能确认 ID Token 对应这次认证。图中编号与下文逐步对应。
 
@@ -87,11 +87,13 @@ sequenceDiagram
 图上没写出的条件，以及每一步防的是什么：
 
 1. **开始事务。** 签发者、各端点、client ID 和回调 `https://reports.example.test/oidc/callback` 都来自受信配置。BFF 给浏览器一个短期的 `__Host-oidc-tx` Cookie，属性为 `Path=/; Secure; HttpOnly; SameSite=Lax`。它是查询本次事务的键。IdP 会用跨站的顶层 `GET` 把浏览器带回这个地址，`Lax` 允许 Cookie 随回调带回。
-2. **发起授权。** 对 32 个新随机字节做无填充 Base64URL 编码，得到 43 字符的 `code_verifier`。BFF 保留它，并送出摘要 `code_challenge = BASE64URL(SHA-256(ASCII(code_verifier)))` 和 `code_challenge_method=S256`。省略该方法时，RFC 7636 默认使用 `plain`。请求还带 `response_type=code`、`client_id` 和 `scope=openid reports.read`，其中 `reports.read` 请求读取 API 的权限范围，账户成员关系仍要由 API 核实。
+2. **发起授权。** 对 32 个新随机字节做无填充 Base64URL 编码，得到 43 字符的 `code_verifier`。BFF 保留它，并送出摘要 `code_challenge = BASE64URL(SHA-256(ASCII(code_verifier)))` 和 `code_challenge_method=S256`。省略该方法时，RFC 7636 默认使用 `plain`。请求还带 `response_type=code`、`client_id` 和 `scope=openid reports.read`，其中 `reports.read` 申请读取报表 API 的 scope，账户成员关系仍由 API 核实。
 3. **回调校验。** 从 `__Host-oidc-tx` 找到未过期的事务。把回调的 `iss` 与事务里预先记录的签发者比对，以免将一个授权服务器的 code 送给另一个服务器兑换。本例的 IdP 声明支持 RFC 9207，错误响应也须带 `iss`。核对 `state` 后用条件更新把事务由未使用标记为已消费，阻止两个并发回调同时进入兑换。校验失败就在这里结束。
 4. **兑换 code。** 经已验证的 TLS 连接调用 Token Endpoint，发送 `grant_type=authorization_code`。截获 code 的人没有 verifier，兑换不了。
 5. **验证身份并绑定账户。** 逐项规则见下一小节；防的是 ID Token 被替换或重放。
 6. **建立新会话。** 服务端保存身份、会话 ID、有效期与 API grant 的关联；全新的会话 ID 防会话固定。
+
+当客户端接入多个授权服务器时，发起授权就要把预期签发者与该浏览器事务绑定，以防 mix-up (授权服务器混淆)。回调到达后，先核对授权响应里的签发者标识是否与预期一致，例如上面的 RFC 9207 `iss`。无法用这类机制时，可为每个签发者登记不同的回调地址，再核对实际收到回调的地址是否与预期签发者的地址一致。校验失败就结束流程。校验通过后，到与预期签发者绑定的令牌端点兑换授权码。
 
 RFC 9700 允许在确认授权服务器支持 PKCE 时，用 PKCE 防护回调的 Cross-Site Request Forgery (跨站请求伪造，CSRF)。本例仍显式检查 Cookie、`state` 和 `nonce`。报表业务请求进入变更处理器之前，还有[独立的 CSRF 校验](#Cookie%20自动发送时，怎样防止伪造变更？)。
 
@@ -304,7 +306,7 @@ Content-Security-Policy: frame-ancestors 'self'
 > - BFF 与浏览器内 OAuth 客户端的令牌边界、代理开销、Cookie 建议（含 `Strict`）、刷新与 CSRF，以及从 implicit grant 转向授权码（“BFF 还是浏览器内客户端”“授权码登录”）：[IETF RFC 10017, OAuth 2.0 for Browser-Based Applications](https://www.rfc-editor.org/rfc/rfc10017.html)，2026-08，§4、§6.1、§6.3、§7.2。
 > - 会话 ID 熵、权限变化后轮换、服务端失效与超时：[OWASP Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)，Session ID Entropy、Renew the Session ID After Any Privilege Level Change、Session Expiration；核对于 2026-11-12。
 > - 不透明令牌 introspection：[IETF RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html)，§2.2；JWT 验证算法与用途隔离：[IETF RFC 8725](https://www.rfc-editor.org/rfc/rfc8725.html)，§3；Bearer 请求头：[IETF RFC 6750](https://www.rfc-editor.org/rfc/rfc6750.html)，§2.1。
-> - 授权码请求与兑换（“授权码登录”）：[IETF RFC 6749](https://www.rfc-editor.org/rfc/rfc6749.html)，§4.1.1–§4.1.4；PKCE 与 `S256`、默认 `plain`、verifier 长度：[IETF RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.html)，§4.1–§4.3、Appendix B；`iss` 参数防 mix-up：[IETF RFC 9207](https://www.rfc-editor.org/rfc/rfc9207.html)，§2；资源指示：[IETF RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html)，§2；精确回调、state/PKCE、code 与 Referer 泄漏、开放重定向、受众限制、公开客户端的 Refresh Token 保护：[IETF RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html)，2025-01，§2.1–§2.3、§4.1–§4.5、§4.11、§4.14。
+> - 授权委托、scope 与授权码兑换（“登录涉及的四种凭据”“授权码登录”）：[IETF RFC 6749](https://www.rfc-editor.org/rfc/rfc6749.html)，§1.3、§3.3、§4.1.1–§4.1.4；PKCE 与 `S256`、默认 `plain`、verifier 长度：[IETF RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.html)，§4.1–§4.3、Appendix B；`iss` 参数防 mix-up：[IETF RFC 9207](https://www.rfc-editor.org/rfc/rfc9207.html)，§2；资源指示：[IETF RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html)，§2；回调校验、多签发者防 mix-up、state/PKCE、code 与 Referer 泄漏、开放重定向、受众限制、公开客户端的 Refresh Token 保护：[IETF RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html)，2025-01，§2.1–§2.3、§4.1–§4.5（多签发者见 §4.4.2）、§4.11、§4.14。
 > - ID Token 验证、可依赖的 claim、Token Endpoint 的 TLS 例外（“验证 ID Token 并绑定本地账户”）：[OpenID Connect Core 1.0 incorporating errata set 2](https://openid.net/specs/openid-connect-core-1_0.html)，2023-12-15，§3.1.2.1、§3.1.3.7、§5.7；联邦账户不按 email 自动合并、链接前要求本地认证：[OWASP Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)，Secure Federated Account Linking；核对于 2026-11-12。
 > - RP 发起的退出、`id_token_hint` 与 `post_logout_redirect_uri`（“三种撤销”）：[OpenID Connect RP-Initiated Logout 1.0](https://openid.net/specs/openid-connect-rpinitiated-1_0-final.html)，§2–§3；令牌撤销与 `200`/`503` 语义：[IETF RFC 7009](https://www.rfc-editor.org/rfc/rfc7009.html)，§2。
 > - Argon2id 参数、盐与 pepper（“本地密码”）：[OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)，Argon2id、Peppering；核对于 2026-11-12。

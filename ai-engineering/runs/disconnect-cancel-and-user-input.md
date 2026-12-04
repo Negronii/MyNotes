@@ -30,7 +30,7 @@
 
 ## 取消请求怎样按运行进度处理？
 
-客户点取消时，应用先核验他有权取消这次运行。取消和登记首次发送意图争用同一条运行记录。下图对比尚无可信回执时，两种提交顺序会留下什么状态。
+客户点取消时，应用先核验他有权取消这次运行。取消和登记首次发送意图都要先取得同一条运行记录的更新权，再按当时的状态核验提交条件。下图对比尚未核实支付方结果时，两种提交顺序怎样改变运行状态，以及何时结束已有的 lease (租约)。
 
 ~~~mermaid
 %%{init: {"theme": "neutral", "sequence": {"actorMargin": 28, "width": 125, "height": 38, "mirrorActors": false, "messageFontSize": 16, "noteFontSize": 15}}}%%
@@ -38,20 +38,20 @@ sequenceDiagram
     accTitle: 取消与登记发送意图竞争同一次退款运行
     accDescr: 取消先提交且没有意图时可以直接结束。意图先提交、结果尚未确定时进入只读对账。
     participant C as 取消处理器
-    participant D as 运行记录
+    participant D as 运行记录与账本
     participant W as 发送 worker
     alt 取消先提交
-        C->>D: 核验尚无发送意图<br/>提交 canceled，结束租约并关闭待答
+        C->>D: 核验运行可取消且无发送意图<br/>同一事务改为 canceled<br/>结束已有租约，关闭待答记录
         W->>D: 尝试登记发送意图
         D-->>W: 闸门拒绝，停止发送
     else 发送意图先提交
-        W->>D: 登记 R-204 的意图<br/>提交 effect_in_flight
-        C->>D: 提交 cancel_requested<br/>结束旧租约，唤醒只读对账
-        Note over D,W: 请求可能尚未发出、在途<br/>或已被支付方受理
+        W->>D: 同一事务登记 R-204 的发送意图<br/>并改为 effect_in_flight
+        C->>D: 同一事务改为 cancel_requested<br/>结束旧租约，登记只读对账唤醒
+        Note over D,W: 旧 worker 仍可能发出原请求<br/>请求也可能在途或已被支付方受理
     end
 ~~~
 
-刚受理、排队、执行或等待客户的运行，只要尚无发送意图，都可以直接取消。待答记录一旦关闭，迟到的答复无法唤醒这次运行。
+刚受理、排队、执行、等待答复或等待确认的运行，只要尚无发送意图，都可以直接取消。待答记录一旦关闭，迟到的答复无法唤醒这次运行。
 
 已经是 `effect_unknown` 时，取消也沿图中的只读对账分支。处于 `provider_pending` 时，保存取消决定，停止其余步骤并跟踪已核实的退款对象。运行已结束或收到重复取消时，读回已保存的结果或决定。更新权怎样裁决，见[取消和领取同时发生，谁赢？](../../engineering-foundations/services/job-retries-cancellation-and-cleanup.md#取消和领取同时发生，谁赢？)。
 
@@ -71,7 +71,7 @@ sequenceDiagram
 
 回到还没拟出 `Q-204` 的时候。假设 `O-73` 有两件商品，客户只说要退“坏了的那件”。attempt 1 要等客户指出商品才能定金额，却可以先查两件商品通用的退货政策。若后续每一步都依赖答案，直接挂起就够了。
 
-应用在展示问题之前，保存待答记录，包含问题内容、提问的 `tool_call_id=call-q1`、发问时刻、等待版本和绝对截止时刻 `deadline_at`。这条记录属于 `run-o73-1`，会从待答转为 `answered` (已答)或 `no_answer` (到期无答)，也会在运行取消时关闭。运行的 `awaiting_input` 表示 worker 已经交还 lease (租约)，正在等这条记录的结果。下图画的是查完政策准备挂起时，会不会已经有答复或超时结果。
+应用在展示问题之前，保存待答记录，包含问题内容、提问的 `tool_call_id=call-q1`、发问时刻、等待版本和绝对截止时刻 `deadline_at`。这条记录属于 `run-o73-1`，会从待答转为 `answered` (已答)或 `no_answer` (到期无答)，也会在运行取消时关闭。运行的 `awaiting_input` 表示 worker 已经交还 lease，正在等这条记录的结果。下图画的是查完政策准备挂起时，会不会已经有答复或超时结果。
 
 ```mermaid
 %%{init: {"sequence": {"actorMargin": 20, "width": 100, "noteMargin": 6, "mirrorActors": false}}}%%

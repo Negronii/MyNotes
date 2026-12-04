@@ -1,6 +1,6 @@
 # 研究里的自动改进方法，哪些证据能借到工程里？
 
-[选择改动对象](choosing-what-to-change.md)已经用 build 73 走过一轮：从失败找到改动，之后用真实输出的判分决定去留。如果每次试跑都贵，能否先用预测筛一轮？如果系统还会把成功经验留给下一次任务，又怎样知道新题从中获益？先区分证据是怎样来的，再看研究分别怎样产生候选、更新脚手架或权重，以及怎样验证更新带来的收益。
+[选择改动对象](choosing-what-to-change.md)已经用 build 73 走过一轮：从失败找到改动，之后用真实输出的判分决定去留。如果每次试跑都贵，能否先用预测筛一轮？如果系统还会把成功经验留给下一次任务，又怎样知道新题从中获益？先区分证据是怎样来的，再看研究分别怎样产生候选、更新 agent harness (智能体运行框架) 或权重，以及怎样验证更新带来的收益。
 
 ## 骨架：按证据来源分级
 
@@ -90,26 +90,26 @@ CodeContests 的对照固定生成模型、候选数和测试流程，最多给 
 
 **证据边界。** 在训练进度相同的第六个窗口，新池方案的 Macro11（11 个基准准确率的等权平均）为 60.40%，继续旧池为 58.35%，差 2.05 个百分点；但每个策略臂只训练一次，且混在一起的有换题、刷新时机、池规模从 500 变 400，作者还指出完成/截断的变化参与了得分差异。没有固定三窗换题的随机刷新对照，不能断言自适应时机更好。这个信号负责训练时机，不是发布门禁；阈值依赖论文的奖励与训练设置，不能照搬。
 
-对固定权重、更新脚手架的系统，可以用 [EvoLink-Bench 的任务流对照](#实例：EvoLink-Bench%20v1%20怎样测跨任务更新？)检查更新对后续任务的影响。
+对固定权重、更新 harness 的系统，可以用 [EvoLink-Bench 的任务流对照](#实例：EvoLink-Bench%20v1%20怎样测跨任务更新？)检查更新对后续任务的影响。
 
-## 改进整个脚手架
+## 改进整个 harness
 
 像 build 73 这样，取证步骤已能取得完整日志，离线改提示词就能产生候选。到了陌生任务，如果助手一直用错工具，原样重跑只会再采一条轨迹。临时改工具指引可以试出差异，但开放式任务通常没有即时真值，还要判断这条改动能否复用。
 
-**机制。** Harness² 冻结模型权重，以 `H0` 为基础脚手架，允许修改八种运行时组件：system prompt (系统提示词)、guardrails (防护规则)、memory (记忆)、skills (技能)、tool guidance (工具指引)、scripts (脚本)、subagents (子智能体) 和 middleware (中间件)。例如先提议改工具指引，再让原版和改动版处理同一输入。论文把这次观察行为差异的试跑称为 Probe，结果用来决定哪些编辑值得组合。可复用的经验另存，供后续任务检索，见 [Agent 记忆的设计与评估](../context/agent-memory-design-and-evaluation.md)。
+**机制。** Harness² 冻结模型权重，以 `H0` 为基础 harness，允许修改八种运行时组件：system prompt (系统提示词)、guardrails (防护规则)、memory (记忆)、skills (技能)、tool guidance (工具指引)、scripts (脚本)、subagents (子智能体) 和 middleware (中间件)。例如先提议改工具指引，再让原版和改动版处理同一输入。论文把这次观察行为差异的试跑称为 Probe，结果用来决定哪些编辑值得组合。可复用的经验另存，供后续任务检索，见 [Agent 记忆的设计与评估](../context/agent-memory-design-and-evaluation.md)。
 
 **能借什么。** 先单独比较各项变化，再验收整个组合。试跑要限制外部写入和费用。观察到的行为变化还要放在独立任务里验证。
 
-**证据边界。** Probe 多花执行预算，结果会受模型波动、评审和工具状态影响。在线编辑阶段没有每题真值或可靠 verifier，行为差异只能提示编辑效果。论文另用 WorkBuddy-Bench、JobBench 和 Harvey Legal Agent Benchmark 评分，并与原始脚手架、多次采样择优、离线改好后固定部署等做法比较。以下是四组执行器–脚手架配置中，单步相对各自初始脚手架的各基准最高增益：WorkBuddy-Bench +11.5 分、JobBench +4.5 分、Harvey LAB Partial 评分条目通过率 +11.8 个百分点。固定流程已满足契约，或现场无法隔离候选的写入时，仍适合离线改版和验收。
+**证据边界。** Probe 多花执行预算，结果会受模型波动、评审和工具状态影响。在线编辑阶段没有每题真值或可靠 verifier，行为差异只能提示编辑效果。论文另用 WorkBuddy-Bench、JobBench 和 Harvey Legal Agent Benchmark 评分，并与原始 harness、多次采样择优、离线改好后固定部署等做法比较。以下是四组执行器–harness 配置中，单步相对各自初始 harness 的各基准最高增益：WorkBuddy-Bench +11.5 分、JobBench +4.5 分、Harvey LAB Partial 评分条目通过率 +11.8 个百分点。固定流程已满足契约，或现场无法隔离候选的写入时，仍适合离线改版和验收。
 
-**权重分支：Harness-S。** 在 `H0` 采样 8 次全失败时，这组二元奖励没有相对优势。再次用同一脚手架采样，仍可能卡在原来的工具或取证步骤。于是换一组脚手架变体，让同一策略在不同指引下尝试产生有差异的轨迹，然后用这些轨迹更新模型权重。验收时回到 `H0`，才能观察新权重在原运行条件下的表现。论文观察到对 `H0` 留出题和部分外部脚手架的迁移，总算力对照仍待验证。
+**权重分支：Harness-S。** 在 `H0` 采样 8 次全失败时，这组二元奖励没有相对优势。再次用同一 harness 采样，仍可能卡在原来的工具或取证步骤。于是换一组 harness 变体，让同一策略在不同指引下尝试产生有差异的轨迹，然后用这些轨迹更新模型权重。验收时回到 `H0`，才能观察新权重在原运行条件下的表现。论文观察到对 `H0` 留出题和部分外部 harness 的迁移，总算力对照仍待验证。
 
 > [!info]- Harness-S 的采样、路由与成本细节
-> 离线先从 `H0` 生成兄弟脚手架池，针对失败修改提示词、技能、上下文、记忆、钩子或工具视图；局部测试同时检查原本成功的任务，观察回归，再按变体覆盖的验证任务选择编辑父代。训练开始后固定有效变体池。
+> 离线先从 `H0` 生成兄弟 harness 池，针对失败修改提示词、技能、上下文、记忆、钩子或工具视图；局部测试同时检查原本成功的任务，观察回归，再按变体覆盖的验证任务选择编辑父代。训练开始后固定有效变体池。
 >
 > 每题先由当前策略在 `H0` 采样 8 条；至少一条成功就保留原 8 条。只有 8 条全失败时，主配置才路由到 8 个不同 sibling，各从任务初始状态运行 1 条，以救援轨迹组替换失败组。论文用二元奖励；本地若用分档奖励，不能只按成功标签推断组内奖励差异是否恢复。路由依据 `H0` 与 sibling 的配对验证轨迹、检查点行为档案、任务描述和相似任务结果汇总后的 LLM 排名。
 >
-> 更新时在同一脚手架和生成上下文下比较新旧策略对策略生成词元的概率；辅助指令和工具观察是条件上下文，不进入训练损失。H0-rescue 对照也在全失败时从 `H0` 重采 8 条替换旧组，两组都做 40 次更新；但救援触发次数不同，AppWorld Qwen3.5-4B 上 H0-rescue 为 3,616 rollouts / 97.77 GPU 小时，Harness-S 为 3,032 / 67.19，不能称为总算力匹配。
+> 更新时在同一 harness 和生成上下文下比较新旧策略对策略生成词元的概率；辅助指令和工具观察是条件上下文，不进入训练损失。H0-rescue 对照也在全失败时从 `H0` 重采 8 条替换旧组，两组都做 40 次更新；但救援触发次数不同，AppWorld Qwen3.5-4B 上 H0-rescue 为 3,616 rollouts / 97.77 GPU 小时，Harness-S 为 3,032 / 67.19，不能称为总算力匹配。
 
 > [!info] 实例：子 Agent 是否并回主循环（Anthropic，2026-10-22）
 > 如果诊断者每一步都要对照原日志，而子 Agent 的摘要经常漏掉时间戳，可以试着把查日志并回主循环。保留子 Agent 还是合并，要在同一批任务上比较完成质量、时延与上下文开销。见[什么时候拆出子智能体](../actions/multi-stage-orchestration.md#什么时候拆出子智能体)。
@@ -203,7 +203,7 @@ L2 测学到的办法能否用在新任务上。助手先做几道需要同一�
 > - **无反馈重写与内容标记。** Guo et al., [*How Feedback-Free Self-Evolution Reshapes Agent Skills: A Systematic Study* v1](https://arxiv.org/abs/2611.25534v1)，2026-11-19，§§2–4：六个模型、三个基准；SkillsBench 30 轮重写平均降 14.6 个百分点，SkillDiff 平均升 4.8 个百分点。作者[仓库](https://github.com/LitaoGuo/How-Self-Evolution-Reshapes-Skills)含脚本和数据。
 > - **按训练信号更换任务池。** [*A-RSI: Adaptive Task Refresh for Zero-Data Multimodal Self-Improvement* v1](https://arxiv.org/html/2610.38568v1)，2026-10-28，§§3.1–3.4、5.3、6、Appendix 14、27；截至 2026-11-12 仅见 v1，[项目页](https://seerray-lab.github.io/A-RSI/)标记代码即将发布。Qwen 配置每窗 100 次更新；每次刷新从预生成 reservoir 换入 400 题并保留权重；每个续训窗口无论是否换池都重置优化器和学习率调度器。四个模型自评 AUC 约 0.50；控制器读训练日志，不读验证/测试分数。
 > - **冻结权重下的 harness 递归编辑。** [Harness² v1](https://arxiv.org/html/2610.14224v1)，2026-10-09，§§2.1、2.2.1、2.3、3.2、Appendices C、F：在线无真值验证器的编辑过程、外部基准评价、八种运行时组件、单步结果和对照定义。
-> - **兄弟脚手架救援与权重迁移。** [*Harness-S: Learning from Sibling Harnesses for Generalizable Agent Training* v1](https://arxiv.org/html/2611.04277v1)，2026-11-03，§§3.1–3.4、4.1–4.7、Appendices A–C、F、G；Appendix G 成本对照见正文折叠块。[官方仓库](https://github.com/DeepExperience/Harness-S)公开配方默认用本地 TF-IDF 余弦相似度找最近 5 条验证任务、按其平均成功率路由，关闭 profile 校准与 LLM voting；论文的 Top-8 指被路由的 sibling 数。仓库报告 CPU 契约检查完成、便携 GPU 启动器尚未完成端到端训练，不构成论文结果的复现。
+> - **兄弟 harness 救援与权重迁移。** [*Harness-S: Learning from Sibling Harnesses for Generalizable Agent Training* v1](https://arxiv.org/html/2611.04277v1)，2026-11-03，§§3.1–3.4、4.1–4.7、Appendices A–C、F、G；Appendix G 成本对照见正文折叠块。[官方仓库](https://github.com/DeepExperience/Harness-S)公开配方默认用本地 TF-IDF 余弦相似度找最近 5 条验证任务、按其平均成功率路由，关闭 profile 校准与 LLM voting；论文的 Top-8 指被路由的 sibling 数。仓库报告 CPU 契约检查完成、便携 GPU 启动器尚未完成端到端训练，不构成论文结果的复现。
 > - **子 Agent 合并的工程经验。** Anthropic, [*Building agents: When to fold subagents into your main agent loop*](https://claude.com/resources/articles/building-agents-when-to-fold-subagents-into-your-main-agent-loop)，2026-10-22。
 > - **轮内重试、三组对照、末次提交计分。** Chen et al.，arXiv v1，2026-11-25，§§3–4、图 1–2、§5.1 式 8、附录 A.1 表 6、附录 A.3。Prime Agent 的 L2 分差及其局限见表 3、§5.5 图 9–10、附录 C.7 表 14、§§6.3、6.5。CI 通过率图使用合成数字。[EvoLink-Bench](https://arxiv.org/html/2611.34400v1)
 > - **共享产物的声明、访问、主动复用与祖先链。** [GitSwarm v1](https://arxiv.org/html/2610.04862v1)，2026-10-04，§3.4、Appendices F.1–F.2：ProgramBench 中 99.9% 合格 episode 声明前序引用，94.7% 已发布贡献被下游作为 parent 或 informed_by 引用；另一分母下 79.9%–82.5% 合格自愿产物包有主动复用证据。胜者祖先链可达节点占 ProgramBench 图 81.6%–92.6%、IMOProofBench-Advanced 图 21.3%–33.0%；证明任务 759 个探针包中 583 个被打开，172 个被执行/改编并引用提供者（分母是 759，不是 583）。各分母与边定义不同，不可互换。

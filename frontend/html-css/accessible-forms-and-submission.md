@@ -114,8 +114,6 @@ HTML 和 URL 只规定怎样把选择编码成 `name=value`，不规定 `region=
 
 换到独立的通知邮箱表单，专看同一个输入框怎样从出错走到修正。靠 `required` 和 `type="email"`，浏览器已经能拦下空值或格式不符的提交。若希望提示留在字段旁，用户修改时也能看到反馈，可以接管浏览器的提示。`invalid` 事件报告哪个控件没通过约束，取消这个事件会关掉浏览器自己的提示，拦截仍然生效。
 
-一次空值提交应该显示“请输入通知邮箱”，把焦点带回输入框。用户进一步输入时，反馈从“缺值”变成“格式不符”，随后变成“格式有效”。若用户是在邮箱框里按 Enter 提交，焦点可能一直在输入框，此时也需要报告更新。
-
 ~~~html
 <form action="/notification-settings" method="post">
   <label for="email">Notification email</label>
@@ -164,14 +162,18 @@ email.addEventListener("input", () => {
 });
 ~~~
 
-`validity` 提供错因，`aria-invalid` 报告字段是否出错，实时区域提供可读的反馈文字。首次提交失败后，后续输入才会更新反馈。多字段表单可以把焦点移到第一个无效字段，或者移到列有全部错误的摘要。
+`validity` 提供错因，`aria-invalid` 报告字段是否出错，实时区域提供可读的反馈文字。下图从一次空值提交开始，说明何时开始随输入更新提示，以及焦点何时回到邮箱框。
 
-| 时刻 | 字段值 | 可见与程序化状态 | 焦点 |
-| --- | --- | --- | --- |
-| 初始 | 空 | 显示帮助文字和占位样例，反馈为空，尚无 `aria-invalid` | 由用户决定 |
-| 提交空值后 | 空 | `valueMissing` 为真，显示 `Enter your notification email.`，设置 `aria-invalid="true"` | 回到邮箱字段 |
-| 输入 `person@` | `person@` | `typeMismatch` 为真，更新为 `Enter a valid email address.`，保留 `aria-invalid="true"` | 留在字段 |
-| 改成 `team@example.com` | `team@example.com` | `validity.valid` 为真，更新为 `Email format looks valid.`，移除 `aria-invalid` | 留在字段，可继续 Tab |
+~~~mermaid
+%%{init: {"flowchart": {"rankSpacing": 30, "wrappingWidth": 380}}}%%
+flowchart TD
+  A["初始值为空，无反馈，无 aria-invalid"]
+  A -->|"空值提交触发 invalid<br/>启用随输入更新反馈"| B["valueMissing · 设置 aria-invalid = true<br/>Enter your notification email.<br/>写入反馈后聚焦邮箱框"]
+  B -->|"输入 person@"| C["typeMismatch · 保留 aria-invalid = true<br/>Enter a valid email address."]
+  C -->|"改成 team@example.com"| D["validity.valid · 移除 aria-invalid<br/>Email format looks valid."]
+~~~
+
+若在邮箱框里按 Enter，焦点可能一直在框内，反馈仍会通过实时区域更新。后续输入无需再次移动焦点。多字段表单可以聚焦第一个无效字段，或者聚焦列出全部错误的摘要。
 
 修正后再次提交，字段满足浏览器约束，表单按默认行为 POST 到服务器。`Email format looks valid.` 确认的是输入格式，通知设置要等服务器校验和保存成功后才能确认。
 

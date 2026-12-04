@@ -137,7 +137,7 @@ flowchart LR
 > 在 OfficeQA Pro v2 的 32K 硬输入预算下，GPT-6.1 Sol 的通过率由 21% 升至 56%，相差 35 个百分点。每次按全部 90 题计分，含执行错误，再对重复试验取平均。跨预算汇总，Sol 至少有 19% 的压缩随后发生归档回查。Opus 5.5 在部分紧预算档落后于规则组，MLE-bench Lite 的差异主要出现在最紧预算档。对照测的是触发时机、保留范围、用量提示和回查的合并效果。
 
 > [!info]- 实例：编码榜单能说明什么（Artificial Analysis，Coding Agent Index v2.1，2026-11-24）
-> 只在默认 harness (运行框架) 上测一个模型，无法看出换框架后的表现。这个榜单让同一模型在多个框架上跑同一组任务。
+> 只在默认 agent harness (智能体运行框架) 上测一个模型，无法看出换框架后的表现。这个榜单让同一模型在多个 harness 上跑同一组任务。
 >
 > 在首发的 13 个 harness 中，Codex 搭配 GLM-5.3-Flash 得 28 分，排该模型组第 13，Claude Code 搭配同一模型得 39 分。Codex 搭配 GPT-6 Luna 得 26 分，排该模型组第 1。两组模型都用各自的最高推理档，分数是三个编码任务基准的综合分。
 >
@@ -201,7 +201,7 @@ worker 交回的结论，主流程要对照原证据自己判断，而不是直�
 > - **Manus。** 统一格式追加历史有利于保持缓存前缀，但产品团队观察到批量审阅 20 份简历时，agent 会模仿相似历史里的动作，有时偏离当前任务。团队尝试给序列化加少量结构化变化，文章未报告同题量化对照。
 > - **从最佳候选重启。** 搜索停滞时，可以从当前最佳候选重开会话，代价是丢掉失败尝试的细节，见[清空与保留搜索状态的对照](../evaluation-and-release/automated-improvement-research.md#搜索停滞时重启)。
 > - **GitSwarm。** 独立尝试用共享分支仓库接力，Git `parent` 记录起始版本，`informed_by=` 声明参考过的产物，见[复用记录的三种口径](../evaluation-and-release/automated-improvement-research.md#复用记录的三种口径)。
-> - **Harness²。** 每题从基础框架起步，另为负责提案的框架积累组件与经验，见[改进整个脚手架](../evaluation-and-release/automated-improvement-research.md#改进整个脚手架)。
+> - **Harness²。** 每题从基础框架起步，另为负责提案的框架积累组件与经验，见[改进整个 harness](../evaluation-and-release/automated-improvement-research.md#改进整个%20harness)。
 >
 > 保存并重读一条经验，不证明它改善了新任务；要按相同验收条件对照。这些研究的证据强度对比见[研究里的自动改进方法，哪些证据能借到工程里？](../evaluation-and-release/automated-improvement-research.md)。
 
@@ -227,7 +227,7 @@ worker 交回的结论，主流程要对照原证据自己判断，而不是直�
 不同 owner 的记录互不连带。删除用户偏好，不会删掉某次运行里已经发生的外部操作记录，也不会删掉发布者自己的规则；发布者撤回规则，也不应删除用户偏好。
 
 > [!info] 实例：LangGraph 的存储原语不替应用划分范围（LangGraph Python 1.2.20，文档检查于 2026-11-12）
-> checkpointer (检查点记录器) 按 `thread_id` 保存图状态，够同一线程内续跑。新线程要读同一用户的偏好，可另用 Store 按 namespace (命名空间) 跨线程读写，免去逐个复制。命名空间怎样对应用户，何时允许读取或清理副本，由应用决定。
+> checkpointer (检查点保存器) 按 `thread_id` 保存图状态，同一线程可据此续跑。新线程要读同一用户的偏好，可另用 Store 按 namespace (命名空间) 跨线程读写，免去逐个复制。命名空间怎样对应用户，何时允许读取或清理副本，由应用决定。
 
 什么时候值得把历史进一步加工成偏好摘要、事实索引或过程经验，并与认真调过的原文检索比较得失和成本，见[什么时候值得把历史加工成 Agent 记忆？](agent-memory-design-and-evaluation.md)。
 

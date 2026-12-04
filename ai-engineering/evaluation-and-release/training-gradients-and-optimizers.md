@@ -34,13 +34,7 @@ $$
 L=\frac{-\ln(1/3)-\ln(1/2)}{2}=\frac{\ln 6}{2}\approx 0.895880.
 $$
 
-这个数说明两行预测离目标多远，但没有列出每个 logit 的影响。单行交叉熵可以写成
-
-$$
-\ell(z,y)=\log\!\left(\sum_j e^{z_j}\right)-z_y.
-$$
-
-对第 `j` 个 logit 求导，第一项给出 $e^{z_j}/\sum_k e^{z_k}$，也就是 softmax 概率 $p_j$。第二项只在正确类别减去 `1`。目标向量因此用 one-hot (独热) 表示，`[a,c]` 顺序下两行分别是 `[0,1]`、`[1,0]`。两个位置等权取平均，所以每一行的梯度还要除以 2。
+按[单个位置的 logit 梯度公式](../model/how-training-updates-parameters.md#logit%20的梯度为什么是%20p%20−%20onehot)，每行用概率减去 one-hot (独热) 标签。按 `[a,c]` 排列，两个位置的标签分别是 `[0,1]` 和 `[1,0]`。损失对两个位置取平均，梯度的每一行还要除以 2。
 
 $$
 D=\frac{\partial L}{\partial Y}=\frac{P-\operatorname{onehot}([c,a])}{2}
@@ -49,7 +43,7 @@ $$
 
 ![logits、目标概率、平均损失与 logits 梯度 D](resources/training-gradients-loss-to-logit-gradients.svg)
 
-$D$ 与 $Y$ 同为 `2×2`，但它不是概率矩阵，而是每个 logit 微小变化会怎样改变 $L$ 的局部斜率。正值表示提高这个分数会让损失上升，负值表示会让损失下降。第一行的 `a` 是错词，对应 `+1/3`；正确的 `c` 对应 `−1/3`。
+$D$ 与 $Y$ 同为 `2×2`。$D_{tj}$ 是损失 $L$ 对位置 `t`、候选 `j` 的 logit 的变化率。接下来用这两行梯度计算同一个 $W$ 在两个位置得到的更新信号。
 
 ### 参数梯度 $X^TD$ 与输入梯度 $DW^T$
 
@@ -92,9 +86,7 @@ $$
 
 ## 反向模式自动微分怎样把局部规则串成整张图？
 
-复核刚才的 $G_{W_{11}}$ 时，可以给 $W_{11}$ 加一个很小的量，重算损失，再用损失差除以扰动量。这叫有限差分。逐个坐标这样算，要为每个可训练参数再跑一次前向。
-
-reverse-mode automatic differentiation (反向模式自动微分) 沿用上一节的链式法则，从 $\partial L/\partial L=1$ 开始逆序传播。每个算子用局部规则（例如 $X^TD$ 和 $DW^T$）接着往前传。对一个标量损失，一次反向遍历就能求出所有所需梯度，代价是要保存或重算前向的中间激活。
+按[reverse-mode automatic differentiation (反向模式自动微分)](../model/how-training-updates-parameters.md#反向传播怎样把误差分到每个参数？)，把 $X^TD$ 和 $DW^T$ 用作各线性层的局部反向规则。前者需要前向的输入 $X$，所以这类中间激活要在反向时从保存的结果取得，或重新计算。
 
 接下来追踪一个 decoder-only (纯解码器) block。原始 Transformer 在加回残差后归一化，Xiong 等人发现，在其初始化假设下，输出附近的梯度容易偏大，学习率预热可以缓和这个问题。下面用 pre-norm (前置归一化)，进子层前先归一化，残差旁路直接传输入。第 $\ell$ 层的输入 $H_\ell$ 有 $T$ 个位置和 $d_{model}$ 个特征。前半段过 self-attention (自注意力) 得到中间状态 $U_\ell$，后半段过 feed-forward network (前馈网络，FFN) 得到下一层输入 $H_{\ell+1}$。
 
@@ -168,23 +160,23 @@ A=\operatorname{softmax}_{keys}(S),\qquad
 Z=AV.
 $$
 
-以下假设每个参与计算的 query 至少有一个可读的 key。整行都被屏蔽时，输入全为 $-\infty$，普通 softmax 公式不适用。
+$S$、$A$ 的形状都是 $T_q\times T_k$，$Z$ 是 $T_q\times d_h$。以下假设每个参与计算的 query 至少有一个可读的 key。整行都被屏蔽时，输入全为 $-\infty$，普通 softmax 公式不适用。
 
-下图跟踪 $G_Z$ 怎样分到 $Q$、$K$、$V$，小格取 3 个 query 位置、4 个 key 位置和 2 个特征坐标来对照形状。
+下图沿无 dropout 的路径跟踪 $G_Z$ 怎样分到 $Q$、$K$、$V$。小格取 3 个 query 位置、4 个 key 位置和 2 个特征坐标来对照形状。
 
 ![单头从 G_Z 分出 G_V 和 G_A。G_A 沿 key 轴逐行穿过 softmax 得到 G_S，再传给 Q 和 K。](resources/training-gradients-attention-head.svg)
 
-提高 query 位置 `t` 对 key `j` 的分数，会把权重分给 `j`、从同一行其他位置收回权重。因此它对损失的影响，取决于这一位置的权重梯度高出整行加权平均多少。用 `k` 遍历该行的 key：
+一行有多个可读 key 时，提高 query 位置 `t` 对其中一个 key `j` 的分数，会把权重分给 `j`、从同一行其他位置收回权重。因此它对损失的影响，取决于这一位置的权重梯度高出整行加权平均多少。用 `k` 遍历该行的 key：
 
 $$
 (G_S)_{tj}=A_{tj}\left((G_A)_{tj}-\sum_k A_{tk}(G_A)_{tk}\right).
 $$
 
 > [!example] 一行 softmax 的反向
-> 设某行 $A=(1/4,\ 3/4)$、$G_A=(2,\ 0)$。加权平均 $\sum_k A_{tk}(G_A)_{tk}=1/2$，所以
+> 设某行有两个可读的 key，只写出这两项的 $A=(1/4,\ 3/4)$ 和 $G_A=(2,\ 0)$。加权平均 $\sum_k A_{tk}(G_A)_{tk}=1/2$，所以
 > $G_S=(1/4\cdot 3/2,\ 3/4\cdot(-1/2))=(3/8,\ -3/8)$，一行之和为零。
 
-因果掩码让屏蔽位置的 $A_{tj}$ 为零，所以上式在这些位置也给出零梯度。$\mathrm{Mask}$ 是常量。
+因果掩码让屏蔽位置的 $A_{tj}$ 为零，所以上式在这些位置也给出零梯度。$\mathrm{Mask}$ 是固定的加数，$G_S$ 原样传回缩放后的点积，再沿图中两路分给 $Q$ 和 $K$。
 
 ## Attention 的反向（二）：从 Q、K、V 回到投影、输入和多个头
 
@@ -223,7 +215,7 @@ $$
 
 Q 的梯度回到 query 的来源；K 和 V 共享 key/value 输入，在那里相加。$T_q\ne T_k$ 的另一个常见场景是增量解码：当前 query 只有一行，K/V 轴包含整个可读前缀。
 
-两个位置的键向量完全相同时，单看点积无法区分它们。用 [rotary positional embedding (旋转位置编码，RoPE)](../model/next-token-computation.md#RoPE%20怎样把位置写进分数？) 时，点积前按位置旋转 Q/K，反向再乘同一个旋转矩阵的转置。行向量记法下，若 $q'=q\operatorname{Rot}_t$，就有
+采用 [rotary position embedding (旋转位置编码，RoPE)](../model/next-token-computation.md#RoPE%20怎样把位置写进分数？) 时，点积前按位置旋转 Q/K，反向再乘同一个旋转矩阵的转置。行向量记法下，若 $q'=q\operatorname{Rot}_t$，就有
 
 $$
 G_q=G_{q'}\operatorname{Rot}_t^T,
@@ -251,7 +243,7 @@ $$
 
 梯度最终到达最底层的 embedding。embedding lookup (嵌入查表) 从 $E\in\mathbb{R}^{N\times d}$ 中按整数 ID 取一行：位置 `t` 的 ID 是 `q` 时，$X_t=E_{q,:}$。反向把该位置的 $G_{X,t}$ 加到 $G_E$ 的第 `q` 行。同一 ID 出现多次，贡献累加；ID 本身是离散整数，不从连续损失得到普通梯度。
 
-记刚才由输入查表积累的梯度为 $G_{lookup}$。embedding 和 language model head (语言模型头，LM head) 若分别存大小为 $N\times d$ 的表，共有 $2Nd$ 个参数。采用 weight tying (权重共享) 后，模型用同一张 $E$ 查表，也用它的转置 $W=E^T$ 给词表打分，只存 $Nd$ 个参数。词表打分一侧的 $G_W$ 对应转置后的坐标，转回去才能和 $G_{lookup}$ 相加。
+记输入查表积累的梯度为 $G_{lookup}$。采用 [weight tying (权重绑定)](../model/next-token-computation.md#LM%20head%20为整个词表打分) 时，language model head (语言模型头，LM head) 用同一张 $E$ 的转置 $W=E^T$ 给词表打分。把该侧的 $G_W$ 转回 $E$ 的坐标后，才能与 $G_{lookup}$ 相加。
 
 $$
 G_E=G_{lookup}+G_W^T.
@@ -283,13 +275,7 @@ $$
 
 ### SGD：沿梯度反方向走一步
 
-数据少时，可以算完全体样本的平均梯度再更新。训练集变大后，做一步也要等整批梯度算完。stochastic gradient descent (随机梯度下降，SGD) 沿用同一更新式，用抽取的小批量估计梯度，各批的方向会有波动。
-
-$$
-W_t=W_{t-1}-\eta G_t.
-$$
-
-$\eta$ 是学习率，决定这一步走多远。沿用第一节的 $G_W$、取 $\eta=0.01$ 对整张矩阵走一步，再用新矩阵对同一批数据重算交叉熵，损失从 `0.895880` 降到约 `0.894492`。实际训练不保证每一步损失都下降。学习率调度器可以随训练步调整 $\eta$，但它本身不保证到达全局最优。
+按 [stochastic gradient descent (随机梯度下降，SGD) 的更新式](../model/how-training-updates-parameters.md#一步更新怎样让损失下降？)，用第一节的 $G_W$ 和学习率 $\eta=0.01$，第一步后 $W_{11}=\ln2-0.01/12\approx0.692314$。下一节用同一初始权重与梯度，比较 AdamW 在这个坐标走了多远。
 
 ### AdamW：逐坐标按历史缩放
 
@@ -371,7 +357,8 @@ DeepSeek-V4 要在沿用 AdamW 学习率的同时控制每个矩阵的更新幅�
 > - **前置与后置归一化的初始化梯度对照。** Xiong et al., [*On Layer Normalization in the Transformer Architecture*](https://proceedings.mlr.press/v119/xiong20b.html)，ICML 2020，§§2–4：归一化位置、输出端梯度与学习率 warm-up，结论限于论文的初始化分析和实验。
 > - **RMSNorm 的输入与缩放梯度。** [PyTorch `RMSNorm` 的前向定义](https://github.com/pytorch/pytorch/blob/main/torch/nn/modules/normalization.py)，主分支于 2026-12-03 核对。正文从共享的均方根分母和逐特征缩放用链式法则推导。
 > - **FFN 激活与门控、输入输出词嵌入共享。** Shazeer, [*GLU Variants Improve Transformer*](https://arxiv.org/abs/2002.05202)，2020，§§1–3；Press and Wolf, [*Using the Output Embedding to Improve Language Models*](https://aclanthology.org/E17-2025/)，EACL 2017，§§2–3。梯度与参数量按正文形状推导。
-> - **交叉熵与反向模式（第一、二节；“冻结、detach”一节）。** [PyTorch `CrossEntropyLoss` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.nn.CrossEntropyLoss.html)：输入为未归一化 logits，类别索引目标、忽略位置与平均规则；本例取无类别权重、无 label smoothing。[PyTorch Autograd mechanics 2.15](https://docs.pytorch.org/docs/2.15/notes/autograd.html)：“How autograd encodes the history” 说明计算图沿链式法则反向求导，“Setting `requires_grad`” 说明只有启用梯度的叶参数累积参数梯度、所需输入梯度仍沿已记录运算传播。[`torch.Tensor.detach` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.Tensor.detach.html)：detach 返回与当前图分离的张量。[Baydin et al., *Automatic Differentiation in Machine Learning: A Survey*, arXiv v4, 2018-02-05, §§3.2、4.2](https://arxiv.org/html/1502.05767v4#S3.SS2)：反向模式从标量目标沿计算图计算对多个输入的导数。
+> - **交叉熵的平均范围与忽略位置**（矩阵梯度算例）。[PyTorch `CrossEntropyLoss` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.nn.CrossEntropyLoss.html) 给出类别索引目标、忽略位置和平均规则。本例取无类别权重、无 label smoothing。
+> - **冻结权重与切断计算图**（“冻结、detach 和离散选择各切断了什么？”）。[PyTorch Autograd mechanics 2.15](https://docs.pytorch.org/docs/2.15/notes/autograd.html) 的 “Setting `requires_grad`” 说明参数梯度的累积条件和哪些运算继续被记录。[`torch.Tensor.detach` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.Tensor.detach.html) 说明 detach 返回与当前图分离的张量。
 > - **Attention 与位置旋转（两节 attention 反向）。** [*Attention Is All You Need*, v7, §3.2](https://arxiv.org/html/1706.03762v7#S3.SS2) 给出 $QK^T$、softmax 与 $AV$ 的前向结构；[RoFormer, v5, §3.2.2, equations 14–16](https://arxiv.org/html/2104.09864v5#S3.SS2) 定义 Q/K 位置旋转。反向式由本章按链式法则从这些前向关系推导，RoPE 的转置来自对右乘矩阵求导。
 > - **AdamW（“AdamW”小节）。** [Kingma and Ba, *Adam: A Method for Stochastic Optimization*, arXiv v9, Algorithm 1](https://arxiv.org/abs/1412.6980v9)：矩估计与偏差校正；[Loshchilov and Hutter, *Decoupled Weight Decay Regularization*, arXiv v3, §2](https://arxiv.org/html/1711.05101v3#S2)：权重衰减与自适应更新解耦；[PyTorch `AdamW` 2.15](https://docs.pytorch.org/docs/2.15/generated/torch.optim.AdamW.html)：更新公式与参数。
 > - **Muon 机制（“Muon”小节）。** Jordan, [*Muon: An optimizer for hidden layers in neural networks*](https://kellerjordan.github.io/posts/muon/), 2024-12-08：面向隐藏层二维权重，用 Newton–Schulz 近似正交化，其余参数交给标准优化器；Liu et al., [*Muon is Scalable for LLM Training*, arXiv v1](https://arxiv.org/html/2502.16982v1), §§2.1–2.3、§3.2：大模型中的更新缩放与分布式实现，训练 FLOPs 来自本文缩放比较。

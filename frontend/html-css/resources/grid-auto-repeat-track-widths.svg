@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="292" viewBox="0 0 740 292" role="img" aria-labelledby="title desc">
+  <title id="title">同一比例下的 Grid 自动重复轨道</title>
+  <desc id="desc">880px 容器用 16px 间距排三列，每列约 282.67px。只有两张卡片时，auto-fill 保留第三个空槽，auto-fit 折叠空槽和相邻间距，两列各 432px。220px 容器只有一条同宽轨道。</desc>
+  <rect width="740" height="292" fill="#fff"/>
+  <g font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" fill="#20374d">
+    <path d="M126 45V38H712V45" fill="none" stroke="#778ea6"/>
+    <text x="419" y="29" text-anchor="middle" font-weight="600">容器宽 880px</text>
+    <g fill="#e7f0fb" stroke="#8ba7c3">
+      <rect x="126" y="56" width="188.24" height="44" rx="4"/>
+      <rect x="324.89" y="56" width="188.24" height="44" rx="4"/>
+      <rect x="523.76" y="56" width="188.24" height="44" rx="4"/>
+      <rect x="126" y="112" width="188.24" height="44" rx="4"/>
+      <rect x="324.89" y="112" width="188.24" height="44" rx="4"/>
+      <rect x="126" y="168" width="287.68" height="44" rx="4"/>
+      <rect x="424.32" y="168" width="287.68" height="44" rx="4"/>
+      <rect x="126" y="230" width="146.5" height="44" rx="4"/>
+    </g>
+    <rect x="523.76" y="112" width="188.24" height="44" rx="4" fill="#f6f8fb" stroke="#8298ac" stroke-dasharray="5 4"/>
+    <g font-weight="600">
+      <text x="24" y="75">auto-fit</text>
+      <text x="24" y="131">auto-fill</text>
+      <text x="24" y="187">auto-fit</text>
+      <text x="24" y="249">auto-fit</text>
+    </g>
+    <g font-size="14">
+      <text x="24" y="94">三张卡片</text>
+      <text x="24" y="150">两张卡片</text>
+      <text x="24" y="206">两张卡片</text>
+      <text x="24" y="268">窄容器</text>
+    </g>
+    <g text-anchor="middle">
+      <text x="220.12" y="84">约 282.67px</text>
+      <text x="419" y="84">约 282.67px</text>
+      <text x="617.88" y="84">约 282.67px</text>
+      <text x="220.12" y="140">约 282.67px</text>
+      <text x="419" y="140">约 282.67px</text>
+      <text x="617.88" y="140">空轨道仍占位</text>
+      <text x="269.84" y="196">432px</text>
+      <text x="568.16" y="196">432px</text>
+      <text x="199.25" y="258">220px</text>
+    </g>
+    <text x="288" y="258">一列，用满容器宽度</text>
+  </g>
+</svg>

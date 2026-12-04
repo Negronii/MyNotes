@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="238" viewBox="0 0 740 238" role="img" aria-labelledby="title desc">
+  <title id="title">报表排序优化前后各自交互延迟排第七的点击</title>
+  <desc id="desc">优化前输入、处理、呈现分别为 1、762.3、68.7 毫秒，总时长 832 毫秒；优化后为 1.5、76、50.5 毫秒，总时长 128 毫秒。</desc>
+  <rect width="740" height="238" fill="#fff"/>
+  <g font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" fill="#20374d">
+    <g fill="none" stroke="#dce5ee">
+      <path d="M104 59V183M236 59V183M368 59V183M500 59V183M632 59V183"/>
+    </g>
+    <g font-weight="600">
+      <text x="22" y="86">优化前</text>
+      <text x="22" y="154">优化后</text>
+      <text x="666" y="86">832 ms</text>
+      <text x="201" y="154">128 ms</text>
+    </g>
+    <g fill="#2e6fac">
+      <rect x="104" y="67" width="0.66" height="27"/>
+      <rect x="104" y="135" width="0.99" height="27"/>
+      <circle cx="110" cy="45" r="4.5"/>
+      <circle cx="110" cy="113" r="4.5"/>
+    </g>
+    <g fill="#8a69bd">
+      <rect x="104.66" y="67" width="503.118" height="27"/>
+      <rect x="104.99" y="135" width="50.16" height="27"/>
+      <circle cx="248" cy="45" r="4.5"/>
+      <circle cx="248" cy="113" r="4.5"/>
+    </g>
+    <g fill="#4e9d79">
+      <rect x="607.778" y="67" width="45.342" height="27"/>
+      <rect x="155.15" y="135" width="33.33" height="27"/>
+      <circle cx="407" cy="45" r="4.5"/>
+      <circle cx="407" cy="113" r="4.5"/>
+    </g>
+    <g font-size="15">
+      <text x="123" y="50">输入 1 ms</text>
+      <text x="261" y="50">处理 762.3 ms</text>
+      <text x="420" y="50">呈现 68.7 ms</text>
+      <text x="123" y="118">输入 1.5 ms</text>
+      <text x="261" y="118">处理 76 ms</text>
+      <text x="420" y="118">呈现 50.5 ms</text>
+    </g>
+    <path d="M104 182H699M104 182V189M236 182V189M368 182V189M500 182V189M632 182V189" fill="none" stroke="#71869b" stroke-width="1.2"/>
+    <g font-size="15" text-anchor="middle">
+      <text x="104" y="207">0</text>
+      <text x="236" y="207">200</text>
+      <text x="368" y="207">400</text>
+      <text x="500" y="207">600</text>
+      <text x="632" y="207">800</text>
+      <text x="402" y="225">距输入的时间（ms）</text>
+    </g>
+  </g>
+</svg>
