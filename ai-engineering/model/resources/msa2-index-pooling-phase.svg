@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="296" viewBox="0 0 740 296" role="img" aria-labelledby="title desc">
+  <title id="title">同一条线索在四词元窗口中为什么会漏选？</title>
+  <desc id="desc">教学例。固定逐词元索引分数，只把线索平移三格。第一种排布中，线索得分 8，与 4、0、0 同窗，均分 3，高于竞争块的 2。第二种排布中，8 与 −4、0、0 同窗，均分 1，下一窗均分也是 1。块分数为窗口的最高分。只选一块时，第二种排布的线索所在块未入选。</desc>
+  <style>
+    text { font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif; fill: #27364d; }
+    .center { text-anchor: middle; }
+    .heading { font-size: 18px; font-weight: 600; }
+    .label { font-size: 15px; }
+    .detail { font-size: 14px; fill: #4f5d73; }
+    .score { font-size: 18px; font-weight: 600; }
+    .window { fill: #fff; stroke: #b9c7d8; stroke-width: 1.25; }
+    .target { fill: #ffefc4; stroke: #c3851d; }
+  </style>
+  <rect width="740" height="296" rx="12" fill="#fafbfe"/>
+  <text x="22" y="32" class="heading">同一主 KV 块内，线索平移三格</text>
+  <text x="22" y="55" class="detail">教学例：一个索引头，四词元等权池化，只选一块。竞争块得 2 分。</text>
+
+  <g class="center label">
+    <text x="229" y="81">含线索的索引窗口</text>
+    <text x="413" y="81">下一个索引窗口</text>
+    <text x="616" y="81">所在块的最高窗口分数</text>
+  </g>
+
+  <text x="22" y="120" class="label">在窗口首位</text>
+  <text x="22" y="144" class="detail">相位 0</text>
+  <rect x="145" y="94" width="168" height="72" rx="7" class="window"/>
+  <rect x="329" y="94" width="168" height="72" rx="7" class="window"/>
+  <rect x="514" y="94" width="204" height="72" rx="7" fill="#e5f3ee" stroke="#a0cbbb"/>
+  <rect x="149" y="102" width="34" height="30" rx="5" class="target"/>
+  <g class="center score">
+    <text x="166" y="124">8</text><text x="208" y="124">4</text><text x="250" y="124">0</text><text x="292" y="124">0</text>
+    <text x="350" y="124">0</text><text x="392" y="124">0</text><text x="434" y="124">0</text><text x="476" y="124">0</text>
+    <text x="616" y="124">3 &gt; 2</text>
+  </g>
+  <g class="center label">
+    <text x="229" y="152">均分 3</text><text x="413" y="152">均分 0</text>
+    <text x="616" y="152">入选，可读主 KV</text>
+  </g>
+
+  <text x="22" y="207" class="label">在窗口末位</text>
+  <text x="22" y="231" class="detail">相位 3</text>
+  <rect x="145" y="181" width="168" height="72" rx="7" class="window"/>
+  <rect x="329" y="181" width="168" height="72" rx="7" class="window"/>
+  <rect x="514" y="181" width="204" height="72" rx="7" fill="#fcece8" stroke="#e5b3a7"/>
+  <rect x="275" y="189" width="34" height="30" rx="5" class="target"/>
+  <g class="center score">
+    <text x="166" y="211">−4</text><text x="208" y="211">0</text><text x="250" y="211">0</text><text x="292" y="211">8</text>
+    <text x="350" y="211">4</text><text x="392" y="211">0</text><text x="434" y="211">0</text><text x="476" y="211">0</text>
+    <text x="616" y="211">1 &lt; 2</text>
+  </g>
+  <g class="center label">
+    <text x="229" y="239">均分 1</text><text x="413" y="239">均分 1</text>
+    <text x="616" y="239">落选，本层读不到线索</text>
+  </g>
+
+  <text x="22" y="278" class="detail">每行展示同一块中的两个窗口。其余窗口的均分至多为 1。</text>
+</svg>

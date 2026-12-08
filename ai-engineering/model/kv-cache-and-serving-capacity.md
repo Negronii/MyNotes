@@ -147,16 +147,68 @@ FlashAttention-4 延续分块和在线 softmax，优化的是 Blackwell 上的�
 
 ## 分块之后 prefill 仍拖慢 decode，怎么办？
 
-分块限制了单步的 prefill 工作量，两类计算仍共用 GPU 容量。如果词元间隔或首词元时延仍超标，可以评估 prefill/decode disaggregation (预填充与解码分池)。两阶段交给不同执行池，各自调容量。解码池要接到 prefill 留下的提示 KV，才能从首枚输出继续生成。在本章配置下，每 8,192 个已缓存位置就是 1 GiB，实际传输量还取决于分片和前缀复用。共池已经达标时，可以省去这笔交接。
+分块限制了单步的 prefill 工作量，两类计算仍共用 GPU 容量。如果共池争用仍让词元间隔或首词元时延超标，可以评估 prefill/decode disaggregation (预填充与解码分池)。两阶段交给不同执行池，各自调容量。解码池要接到 prefill 留下的提示 KV，才能从首枚输出继续生成。在本章配置下，每 8,192 个已缓存位置就是 1 GiB，实际传输量还取决于分片和前缀复用。共池已经达标时，可以省去这笔交接。
 
 DistServe 论文在特定工作负载、互连和 TTFT/TPOT (time per output token，每输出词元时延)目标下，优化的是 goodput：满足时延目标的请求处理速率。它的结果不能直接当作当前引擎的性能保证。vLLM 当前的分离式 prefill 仍标为实验功能，文档写明现有实现本身不提升吞吐（核对于 2026-11-25）。
 
+## 活跃 KV 放到 SSD 后，怎样赶上解码？
+
+分池让两类计算各用一池，解码池仍要容纳历史。回到本章的 24 GiB 缓存池，32 条全长请求要 32 GiB。分页可以减少碎片，每条全长序列仍需 1 GiB。显存放得下时，历史可留在 HBM 直接读。放不下时可以暂停一部分请求，或把历史换到容量更大的主存。历史继续增长，主存也可能装不下，这时可以考虑 SSD (固态硬盘)。
+
+能否用上 SSD，要从整段历史算到一层的读盘期限。
+
+1. **完整历史要能找回。** [稀疏注意力](deepseek-compressed-attention.md#DeepSeek-V3.2%20的%20DSA%20怎样按当前查询挑选位置？)本层没选中的词元，下一步仍可能选中。SSD 提供的是完整历史的后备容量。[前缀缓存](prefix-reuse-and-prompt-caching.md)在新请求中复用已有前向结果。这里要处理的是生成中的请求每一步都可能发起的 KV 读取。
+2. **显存留活跃工作集。** 本层选中的 KV 是这一步的工作集，显存也可保留反复读到的热点。HiSparse 把完整主 KV 留在主存，把索引和一小批常用 KV 留在 HBM。每层选完位置后，命中直接读，缺的批量取回。普通全注意力每层都会读完整历史，搬到 SSD 后，每步传输量也随历史增长。
+3. **等齐本层缺的页才能开算。** 假设这一层要从 SSD 补三页，前两页按时到，第 3 页晚到，本层仍要等它。即使命中率高，也得看最慢的未命中页能否赶上。读盘、排队和跨节点传输都占用读取时间。
+
+到了目标层才开始选块，随后发出的读就落在计算的关键路径上。Janus 在追加 prefill 中用较早层的状态预测要读的块。目标层按原逻辑确定最终集合，再补读漏掉的块。这些补读仍会让目标层等 I/O。
+
+### 实例：MiniMax-M4 的「提前两层」提前了什么？
+
+MFlashKV 用适配过的 [MSA2](deepseek-compressed-attention.md#MiniMax%20MSA%20和%20MSA2%20分别选什么、存什么？)，提前算出最终的块 ID，省掉到目标层重选和为预测漏块补读。对同一个词元，第 8 层 attention 更新后的残差流直接交给第 10 层索引器。索引器用第 10 层的参数生成索引 Q 和 key，再用这个 Q 扫描 HBM 里的第 10 层历史索引。到第 10 层，主注意力从本层输入生成自己的 Q，用它给这批已选 KV 打分。
+
+第 8 层的 [mixture of experts (混合专家，MoE)](architecture-variants.md#MoE：每个词元只运行一部分%20FFN) 给选块和缓存规划留出时间，第 9 层给批量读取缺页留出时间。M4 每词元每层存一条 256 维的 FP8 (8 位浮点) 主 KV，占 256 字节。一个 16 词元块占 `16 × 256 = 4,096` 字节，一个未命中块对应一页 4 KiB。下图从第 8 层 attention 结束后开始。
+
+~~~mermaid
+%%{init: {"theme": "neutral", "sequence": {"actorMargin": 55, "messageMargin": 24, "mirrorActors": false}}}%%
+sequenceDiagram
+    participant G as 层计算
+    participant I as 第 10 层索引与规划
+    participant S as SSD 读盘
+    G->>I: 第 8 层 attention 后的残差
+    rect rgb(240, 245, 250)
+        Note over G,I: 第 8 层 MoE 与选块并行
+        Note over I: 选最终块 ID<br/>命中沿用 HBM，缺页预留槽位
+    end
+    rect rgb(240, 245, 250)
+        Note over G,S: 第 9 层计算与读盘并行
+        I->>S: 有缺页时，批量提交 4 KiB 读请求
+        Note over S: 后台读取
+    end
+    S-->>G: 有缺页时确认页已到 HBM，迟到才等待
+    Note over G: 第 10 层用自己的 Q 读入选 KV
+~~~
+
+选块、规划和取回如果超出这段时间，第 10 层还是得等。前两层直接用本层输入选块，主 KV 留在 HBM。
+
+较早层的表示会改变选块。论文直接改索引器输入而不训练时，RULER-32K 多键检索准确率由 81.8% 降到 70.2%。作者在训练中切换到提前选块并续训，所测的 32K 项恢复到了切换前的水平。续训曲线缺少保持原有选块方式继续训练的同期对照。
+
+### 回放何时测出了容量收益？
+
+MFlashKV 论文以同一个适配后的 MiniMax-M4 回放了 429 条 DeepSWE 会话及其副本，请求提示平均 114.4K 词元。每条会话在上一轮完成后，按记录的思考间隔发下一轮。服务输出记录中的词元，各方案用相同的规则模拟推测解码的候选接受。TPOT 先按请求计算，再跨请求取分位数。论文未列出单请求 TPOT 的计算式。
+
+- **768 个并发会话，运行中请求的 KV 放得进 HBM。** SSD 和全 HBM 的 TPOT 中位数均为 14.2 ms，P99 分别为 20.6 ms 和 20.2 ms。SSD 路径仍有 1.7% 的解码时间在等 KV 读取。
+- **1,152 个会话，运行中请求的 KV 超出 HBM 容量。** 全 HBM 淘汰旧会话的历史，下一轮再做 prefill 重算，吞吐降到 2,100 输出词元/秒。SSD 方案达到 47,600 输出词元/秒。
+- **按 TPOT 中位数不超过 25 ms 筛选负载。** 各方案在达标测试点的最高吞吐为 SSD 53,800、同样采用提前选块的主存版 42,900、全 HBM 38,800 输出词元/秒。主存版的后备容量按解码节点独立分配，SSD 池跨节点共享。SSD 的最高值测于 1,920 个会话，此时 TPOT 的 P99 为 32.8 ms。
+
+在这组回放中，SSD 的容量让更多会话能保留历史并继续推进，收益还取决于缺页能否按时进入 HBM。线上真实采样的接受率与请求尾时延仍需另测。
+
 ## 怎样用负载测试确认容量？
 
-纸面载荷只给出下界。容量要靠固定流量回放来确认：
+纸面载荷只给出显存开销的下界。容量要靠固定流量回放来确认：
 
 1. **固定配置。** 记录模型版本、精度、GPU、引擎版本、输入和输出长度分布、并发与到达速率、前缀缓存的冷暖比例。
-2. **测每条请求。** 记录 TTFT、ITL、端到端时延，再按请求算 p50 和 p95；各阶段分别算出的分位数不能相加，原因见[指标分母与分位数](../evaluation-and-release/production-traces-and-metric-denominators.md)。
+2. **测每条请求。** 记录 TTFT、端到端时延和相邻输出间隔。报 ITL 时注明采样单位，每个间隔可以单独入样。有逐词元时间戳时，可以对每条至少输出两个词元的请求用 `(末词元时间 − 首词元时间) / (输出词元数 − 1)` 求 TPOT，再跨请求取 p50、p95 等分位数。各阶段分位数不能相加，原因见[指标分母与分位数](../evaluation-and-release/production-traces-and-metric-denominators.md)。
 3. **测服务整体。** 记录吞吐、峰值 KV 占用、抢占与重算次数，以及满足时延目标的请求数。处理了更多请求却超出交互时延目标的批次，不算解决了交互负载。
 
 引擎自带的基准命令（如 vLLM 的 benchmark CLI）可以作为回放起点；应用侧还要加上排队、数据访问和校验等引擎之外的阶段。
@@ -179,4 +231,6 @@ DistServe 论文在特定工作负载、互连和 TTFT/TPOT (time per output tok
 > - **连续批处理的迭代级调度。** Yu et al.，[Orca](https://www.usenix.org/conference/osdi22/presentation/yu)，OSDI 2022；不表示当前引擎使用同一实现或获得相同性能。
 > - **Chunked prefill。** vLLM，[Optimization: Chunked Prefill](https://docs.vllm.ai/en/latest/configuration/optimization/#chunked-prefill)，核对于 2026-11-12。
 > - **Prefill/decode 分池。** Zhong et al.，[DistServe](https://arxiv.org/html/2401.09670v3)，arXiv v3，优化论文设定下的 goodput；vLLM，[Disaggregated Prefilling](https://docs.vllm.ai/en/latest/features/disagg_prefill/)，标为 experimental，说明当前实现不提升吞吐，核对于 2026-11-25。
+> - **活跃 KV 的主存换入与 SSD 预测预取（“活跃 KV 放到 SSD 后，怎样赶上解码？”）。** HiSparse §3.2–3.4 对应从主存取回选中但未命中的 KV。Janus §4.2 对应追加 prefill 的预测与补读。[HiSparse v1（2026-08-07）](https://arxiv.org/html/2608.07009v1#S3) · [Janus v1（2026-09-29）](https://arxiv.org/html/2609.36938v1#S4.SS2)。
+> - **MFlashKV 的提前选块、4 KiB 对齐和 DeepSWE 回放。** MFlashKV §4.1–4.2、§5.1–5.4、图 8–9 说明时间窗口与页布局，§7.2 说明提交和完成，§8.1–8.2、图 13 和表 3 给出回放条件和性能。MSA2 §3.3 表 5、图 6 给出改索引输入的对照和续训轨迹。M4 技报 §3.3.2 图 11 对应 M4 的读盘时序。[MFlashKV 论文（2026-12-06 仓库快照）](https://github.com/MiniMax-AI/MFlashKV/blob/d9abc9d4d152347b2ddcc4bfca6352596f69c326/docs/MFlashKV-MiniMax.pdf) · [MSA2 v1（2026-12-04）](https://arxiv.org/html/2612.07395v1#S3.SS3) · [M4 技报（2026-12-03 修订）](https://github.com/MiniMax-AI/MiniMax-M4/blob/8ec83a291b93a335f62850d78fb46895af75c4b7/docs/MiniMax_M4_Technical_Report.pdf)。
 > - **负载回放。** vLLM，[Benchmark CLI](https://docs.vllm.ai/en/latest/benchmarking/cli/)，核对于 2026-11-12。
