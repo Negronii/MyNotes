@@ -17,6 +17,13 @@
 
 同一类证据也可能被用于不同阶段。RSI-Anything 用 update data 构造候选，gate data 决定开发循环里保留哪版，held-out audit set (留出审计集) 留到最终报告。前两份数据都影响了选版，按本主线的[独立验收口径](holdout-acceptance-and-paired-statistics.md#开发证据与独立验收)属于开发证据。第三份才适合报告选定后在独立样本上的表现。
 
+训练日志和阶段评测能帮助团队决定下一轮改哪一项。当数据、算力和人工工作同时变化，仅靠成品分数难以分辨模型助研的贡献。
+
+> [!info] 实例：早期 MiniMax-M4 参与研发（2026-12-04）
+> MiniMax 披露，早期 M4 参与了 RL 训练数据构造、训练监控和基础设施优化。M4 后训练研发期间，借助早期版本迭代本代和后续模型所用算力约占研发总算力的 15%。成品 M4 的 Posttrain Bench v1.2 得分为 38.2。
+>
+> 算力占比说明投入，基准分说明成品在测试任务上的表现。要量出助研的净贡献，需要从同一检查点出发，在相同算力和人工预算下比较有无模型助研，再用同一批留出任务验收两组模型。判断哪些改进由模型自主完成，还需要记录每项改动中的人工介入。公开材料缺少这组对照。
+
 如果每项任务都可能改变下一项任务的起点，就用 [EvoLink-Bench 的任务流对照](#实例：EvoLink-Bench%20v1%20怎样测跨任务更新？)比较整条流的表现。
 
 > [!info]- RSI-Anything 的实验结果（各任务互相独立，不可合并）
@@ -248,6 +255,7 @@ L2 测学到的办法能否用在新任务上。助手先做几道需要同一�
 
 > [!info]- 来源
 > - **E0–E3 证据分级、world model 预测、数据三分与配对保留。** [RSI-Anything v1](https://arxiv.org/html/2610.13912v1)，2026-10-09，§§2.1–2.5、3.1–3.4、6.2；候选世界模型预测下一潜在状态，readout 映射任务结果，OPF 将潜在目标拆为互补分量后合成（细节未在正文展开）。CodeContests 的在线测试使用量、LabHorizon Final Score 与 LC–MS 最佳产率按原文口径解释。
+> - **早期 M4 助研的披露（“骨架：按证据来源分级”）。** MiniMax 发布文，2026-12-04，“RL Infrastructure & Algorithms”中的 RSI 段交代助研范围和算力占比。M4 技报 2026-12-03 修订 `8ec83a2`，表 2 和附录 B 给出 Posttrain Bench v1.2 的分数及评估配置。[发布文](https://www.minimax.io/blog/m4) · [技术报告](https://github.com/MiniMax-AI/MiniMax-M4/blob/8ec83a291b93a335f62850d78fb46895af75c4b7/docs/MiniMax_M4_Technical_Report.pdf)
 > - **兼容迁移中的影子反馈。** Anthropic，2026-11-25，§02 “Detecting parity with production”、§03 “Outer loop”，用影子请求发现差异、复验补丁。另取独立请求做最终验收是本书的评估规则。[Migrating our Messages API to Rust](https://www.anthropic.com/research/migrating-api-to-rust)
 > - **按任务历史筛题与成功参照。** [GEPA-Curator v1](https://arxiv.org/html/2610.37651v1)（2026-10-27）；[v2](https://arxiv.org/html/2610.37651v2)（2026-11-24），§§3–4、§§5.3–5.4 表 8–10、附录 A.2、D、H：同 rollout 预算、成本封顶和环境故障引发错误改写的例子。主 Web 实验每站每方法 5,000 次 rollout，训练、验证、最终测试按 3:1:1 划分；通常每 16 次迭代用验证集选版，最终留出题只作评估。[GEPA PR #560](https://github.com/gepa-ai/gepa/pull/560) 截至 2026-11-25 仍是待合并的实现提案。
 > - **可执行程序搜索。** Romera-Paredes et al., [*Mathematical discoveries from program search with large language models*](https://www.nature.com/articles/s41586-023-06924-6)，Nature 625, 468–475 (2024)，2023-12-14 在线发表；8 维 cap-set 规模 512 的构造在 140 次实验中 4 次找到。官方[仓库](https://github.com/google-deepmind/funsearch)公开演化算法与单线程实现，完整运行还需另接生成模型、沙箱与分布式设施。

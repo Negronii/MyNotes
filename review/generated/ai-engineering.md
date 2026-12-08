@@ -8418,6 +8418,24 @@ clipped surrogate (裁剪代理目标) 取未裁剪项和裁剪项中较小的�
 
 在平台内，该项的值对参数不变，梯度为零。比如 D 在 `1.30` 时，正优势已经停推，不过其他词元、共享参数和 KL 项仍可能改变 `14` 的概率。优势为负时，平台出现在较低比值一侧。若 $\rho<0.8$，乘上负优势后 $0.8\hat A_i$ 反而更小，目标选这个常数。图上另一个点 $\rho=1.10$ 用于[后面的梯度手算](#%E4%B8%80%E4%B8%AA%E5%9B%9E%E7%AD%94%E7%9A%84%E4%BC%98%E5%8A%BF%E6%80%8E%E6%A0%B7%E8%90%BD%E5%88%B0%E5%8F%82%E6%95%B0%E4%B8%8A%EF%BC%9F)，那里斜率还在。裁剪宽度决定了多大的变化后暂停这个信号，要在目标任务上检查稳定性和有效更新量。
 
+#### 越过裁剪上界后，词元还能提供梯度吗？
+
+多次复用一批轨迹时，旧概率很低的词元稍被上调，概率比就容易越界。若越界的是触发有效回查的词元，只要它停在平台上，这份正优势就无法推动更新。MiniMax-M1 的早期训练遇到了这种情况。
+
+MiniMax-M4 沿用 Clipped Importance Sampling Policy Optimization (裁剪重要性采样权重的策略优化，CISPO)，给概率比设上限 $c$。记 $p_\theta$ 为当前策略给已采样词元的概率，单项目标为
+
+$$
+\operatorname{sg}\!\left[\min(\rho_{i,t},c)\right]\hat A_i\log p_\theta.
+$$
+
+$\operatorname{sg}$ 表示 stop-gradient (停止梯度)。每次重新计算权重，求导时把它当常数。沿用 D，若把演示上限也设为 `1.20`，$\rho=1.30$ 时，`14` 仍有约 $1.697\nabla_\theta\log p_\theta$ 的更新信号，原裁剪目标在这一点已停推。截断权重会给重要性加权的梯度估计引入偏差。M4 技报缺少同规模、同配置的 GRPO 对照。
+
+#### 同一份权重为什么会算出不同概率？
+
+若推理引擎负责采样，训练引擎负责重算，光同步权重还不够。假如 D 的 `14` 采样时概率是 `0.20`，训练端在权重尚未更新时就算出 `0.21`，比值已是 `1.05`。差异可能来自量化舍入、算子融合或浮点归约顺序。分数稍变，还可能让稀疏注意力的 top-k 选到不同的块。
+
+Forge V2.0 先让各引擎的计算结果不随批次切分变化，再逐模块对齐量化和内核，让同权重、同前缀的前向结果逐位一致。例如，训练侧复用推理用的 MegaMoE 内核。作者报告，对齐后的端到端 RL 效率是未对齐时的 95.64%。异步队列中的轨迹仍可能来自更早的权重，需要另查采样快照的版本。
+
 ### KL 项和完整目标函数怎样写？
 
 #### 参考策略与 KL 惩罚
@@ -8552,6 +8570,14 @@ $$
 
 **截断的回答怎样处理。** 若长度上限就是交付要求，超长未完成可以计为失败。训练解题时，若要区分没来得及写答案和推理出错，可以将被截断的回答排除出损失，代价是失去这些轨迹的信号。也可以对接近上限的回答加 soft overlong punishment (软超长惩罚)，引导模型缩短回答。DAPO 的 Qwen2.5-32B 配方在 16,384 词元后逐步加罚，额外留 4,096 词元，硬上限为 20,480。复验时按正确性、长度和终止原因分别报告。
 
+#### 工具任务还要看交互轮数
+
+螺丝题一次作答就结束。多轮任务只罚思考词元时，模型可以少想一点就调用工具，之后花更多轮次来修正。直接按绝对长度扣分时，长轨迹还可能一起扣满，奖励就区分不了各自的额外开销。
+
+M4 在思考词元数之外加罚交互轮数。在同题、同一推理档位内，分别取两种成本的低分位数作参照，只罚超出的部分。两项扣分相加后封顶。若成功得 `1`、失败得 `0`，总扣分上限设在 `1` 以下，扣分最多的成功轨迹依然排在失败轨迹前。
+
+M4 技报图 16 从同一检查点出发，对比只罚思考长度和两项都罚。联合惩罚减少了轮数，留给每轮的生成反而更多。在 DeepSWE v1.1 的 mini-SWE-agent 和 OpenCode 设置中，各推理档位的通过率均提高，输出词元约为原先的 80%。
+
 ### DeepSeek-R1-Zero 与最终 R1 走了哪两条训练线？
 
 先用完整解法做 SFT，再用奖励训练，需要先拿到可靠的示范。DeepSeek-R1-Zero 想验证基础模型的推理能否只靠奖励训练改善。
@@ -8636,6 +8662,55 @@ OPD 是否一定比直接做 GRPO 划算？2026-11-05 的一篇预印本在 Qwen
 
 这些结果限于该预印本的模型、数据、训练和评估设置。OPD 是否合适，要按教师与学生的差距、部署目标和总计算成本来验收。
 
+##### 实例：MiniMax-M4 怎样合并领域专家？
+
+把各领域样本混合做 RL 时，螺丝题写完就能判分，工具任务却要等多轮交互完成。同步批次会等最慢的轨迹。上面的 V4 配方先分域训练，再用全词表蒸馏整合各域能力。即使复用教师的末层表示，训练仍要为每个位置重建整张词表分布。
+
+M4 同样先分域训练。技报为最终配方列出覆盖 7 个以上领域的 28 条训练轨道。各轨道从同一个 SFT 检查点起步，按本域任务、环境和奖励做 RL，部分轨道还搭配领域 SFT。每条轨道产出一套能独立运行的模型权重，为合并阶段提供教师。
+
+在 multi-teacher on-policy distillation (多教师在策略蒸馏，MOPD) 的每个阶段，选定的教师权重保持冻结。学生自己运行任务，每条轨迹交给对应领域的一个教师。教师用学生走过的前缀做批量前向评分，前缀里也包含当时的工具返回和环境观察。
+
+教师仍需用词表做概率归一化。M4 在每个位置只回传已采样词元的对数概率，省去了存储、传输整张教师分布以及训练端的全词表 KL 求和。V4 保留全词表求和，减少抽一个词元估计梯度带来的方差。两份报告缺少同模型、同预算的两种评分对照。
+
+假设采到 D 的 `14` 时，学生采样快照给它 `0.20`，教师在同一前缀给它 `0.80`。教师减去采样快照的对数概率，差值为 $\ln(0.80/0.20)\approx1.386$，表明教师更倾向于这个词元。固定前缀，未裁剪的差值按采样快照的分布取平均，等于该快照到教师的反向 KL 取负。M4 把差值裁剪到设定区间，再用作 [CISPO](#%E8%B6%8A%E8%BF%87%E8%A3%81%E5%89%AA%E4%B8%8A%E7%95%8C%E5%90%8E%EF%BC%8C%E8%AF%8D%E5%85%83%E8%BF%98%E8%83%BD%E6%8F%90%E4%BE%9B%E6%A2%AF%E5%BA%A6%E5%90%97%EF%BC%9F) 的逐词元优势。概率比仍由当前学生和采样快照计算。
+
+~~~mermaid
+%%{init: {"theme": "neutral", "themeVariables": {"fontSize": "17px", "fontFamily": "PingFang SC, Microsoft YaHei, sans-serif"}, "htmlLabels": false, "flowchart": {"nodeSpacing": 36, "rankSpacing": 24, "padding": 10, "wrappingWidth": 320, "curve": "linear"}}}%%
+flowchart TD
+    accTitle: M4 蒸馏中谁采样、谁给分、谁更新
+    accDescr: 学生采样快照生成主轨迹并保存概率。冻结教师和当前学生在同一前缀上给同一个已采样词元评分。用教师概率和采样概率计算优势，用当前概率和采样概率计算权重。更新当前学生，再同步权重供后续采样。辅助调用的生成词元与主策略词元分开。
+    Roll["学生采样快照<br/>生成主轨迹，保存采样概率"]
+    Aux["摘要等辅助调用<br/>结果可作上下文<br/>生成词元不计入训练"]
+    Trace["前缀（含工具返回）<br/>已采样词元及采样概率"]
+    Expert["按领域选冻结教师<br/>批量做前向评分"]
+    Student["当前学生<br/>重算该词元的概率"]
+    Advantage["教师与采样概率的对数差<br/>裁剪为逐词元优势"]
+    Weight["当前概率 ÷ 采样概率<br/>设上限，停止权重梯度"]
+    Update["优势和权重乘当前对数概率<br/>对当前学生求梯度并更新"]
+    Next["给后续采样同步权重"]
+    Roll --> Trace
+    Aux -.-> Trace
+    Trace --> Expert --> Advantage
+    Trace --> Student --> Weight
+    Trace -->|采样概率| Advantage
+    Trace -->|采样概率| Weight
+    Advantage --> Update
+    Weight --> Update
+    Student -->|当前对数概率| Update
+    Update -.-> Next
+~~~
+
+**长轨迹从哪里开始练。** 一开始就用较大的生成上限，更新可能要等长尾生成并给后段词元评分。学生早先一次不同的工具操作还可能改变后续观察。作者认为，教师在自己较少遇到的后段状态上评分容易失准。M4 先限长采样并评分，例如从 32K 词元起步。短前缀训练收敛后，再为末段有检查或收尾动作的领域扩到 64K 或 128K。
+
+图 19 在 DeepSWE v1.1、ProgramBench 和 AutomationBench 上以从头跑全长的 MOPD 作对照。短前缀阶段用约 10%–15% 的全长加速卡时，弥合学生起点与教师之间约 80% 或更多的分差。扩长后，学生接近或略超各自的教师，累计卡时不超过全长预算的 40%。全长组耗费的卡时超过分阶段方案的 2.5 倍，在 DeepSWE v1.1 和 ProgramBench 上仍低于教师。
+
+这组对照只计合并阶段的卡时。要判断先分域训练再合并是否比混合 RL 划算，还需要计入教师训练的同预算对照。作者也报告，不同教师的行为可能冲突，合并模型在一些领域达不到单域教师的成绩或词元效率。
+
+> [!info]- Forge V2.0 怎样组织教师评分和学生更新？
+> - 研发期间，一次合并运行可有 40 多个教师参与评分。给每个教师独占一组实例，流量少的领域会空置加速卡。Forge 让教师共享评分实例，切换时传输同源检查点之间压缩过的权重差量。
+> - 把所有推理调用都当成策略动作，会把上下文压缩、摘要等辅助调用也记进训练。AFlow 在网关区分主策略回合和辅助调用，策略损失只用主策略生成的词元。
+> - FP32 主权重的小更新在确定性舍入后可能仍落在同一个 FP4 档位，采样模型就感受不到变化。Forge 按领域试验从高精度 SFT 主权重初始化，或在同步 FP4 权重时用 stochastic rounding (随机舍入)，让小更新也有机会改变采样端的量化值。
+
 ### 实例：TRL 与 verl 的 GRPO 配置项（核对于 2026-11-25）
 
 接手一份 GRPO 配置时，先回到更新路径核对三个决定：同题分数怎样变为优势，概率比和 KL 怎样进入目标，最后按什么单位平均。同叫 `GRPO` 的两个配置，可能在这些地方做不同选择。以下两个固定版本的默认值可以用来对照检查。
@@ -8692,7 +8767,10 @@ TRL 的 GRPO 指南提供了用 `GRPOTrainer`、提示数据集和数学准确�
 > - **长度归一化的理论权衡（“回答长度”）。** Ding et al., *On the Impossibility of Unbiased and Length-Invariant Policy Optimization with Outcome Rewards*（arXiv:2607.23364v1，2026-07-25；§3、§4.1–4.4），[v1 HTML](https://arxiv.org/html/2607.23364v1)。理论预印本结论，限于其结果奖励设置与假设。
 > - **GSPO（“回答长度”）。** Zheng et al., *Group Sequence Policy Optimization*（arXiv:2507.18071v2，2025-07-28；§4.1、§5.1、§5.3），[v2 HTML](https://arxiv.org/html/2507.18071v2)。几何平均序列概率比、序列级裁剪，以及 Qwen3-30B-A3B 冷启动实验中的 MoE expert 激活稳定性报告。
 > - **DeepSeek-V4 的 GRM、多教师 OPD 与 MoE 路由（“R1-Zero 与最终 R1”末段；“OPD”小节）。** DeepSeek-AI, *DeepSeek-V4: Towards Highly Efficient Million-Token Context Intelligence*（arXiv:2606.19348v1；§2.1、§4.2.1、§5.1.1–5.1.2、§5.2.2），[v1 HTML](https://arxiv.org/html/2606.19348v1)。初始 MoE 层的词元 ID 哈希路由、specialist 阶段 SFT+GRPO、难验证任务的 rubric-guided GRM、学生前缀上的多教师 reverse KL 与全词表 logits 蒸馏及其缓存实现。V4-Pro [固定版本 Gate 实现](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/inference/model.py#L546-L584)区分按词元 ID 查表与按当前表示打分选 expert 的路径，具体层数由配置决定。
-> - **OPD 与 GRPO 的计算效率（“OPD”小节末段）。** Liu et al., *Unpacking the Compute Efficiency of Strong-to-Weak OPD against GRPO*（arXiv:2611.08453v1，2026-11-05；§4–§6、Appendix E），[v1 HTML](https://arxiv.org/html/2611.08453v1)。外部教师与 self-GRPO 教师的 Qwen3 实验、多域 specialist 合并的总 FLOPs；预印本证据。
+> - **OPD 与 GRPO 的计算效率（Qwen3 预算对照）。** Liu et al., *Unpacking the Compute Efficiency of Strong-to-Weak OPD against GRPO*（arXiv:2611.08453v1，2026-11-05；§4–§6、Appendix E），[v1 HTML](https://arxiv.org/html/2611.08453v1)。外部教师与 self-GRPO 教师的 Qwen3 实验、多域 specialist 合并的总 FLOPs；预印本证据。
+> - **CISPO 的动机和重要性权重上限（“概率比”）。** MiniMax，arXiv v1，2025-06-16，§3.1、式 4–5、图 2。罕见词元在复用采样时的梯度损失来自作者的早期训练实验。[MiniMax-M1: Scaling Test-Time Compute Efficiently with Lightning Attention](https://arxiv.org/html/2506.13585v1#S3.SS1)
+> - **M4 的领域 RL、CISPO、长度与轮数惩罚、冻结教师打分及阶段扩长（“概率比”“回答长度”和 M4 实例）。** MiniMax，2026-12-03 修订 `8ec83a2`，§6.2.1–6.2.3、式 21–22、图 16、§6.3.1–6.3.5、式 32–34、图 19、§7。图 19 的预算均为合并阶段的加速卡时。[MiniMax-M4: Scaling Model Intelligence Under Compute Constraints](https://github.com/MiniMax-AI/MiniMax-M4/blob/8ec83a291b93a335f62850d78fb46895af75c4b7/docs/MiniMax_M4_Technical_Report.pdf)
+> - **训推逐位对齐和 MOPD 的运行条件（“概率比”和 M4 实例）。** MiniMax，2026-12-04。“Bitwise Rollout–Training Alignment with Minimal Overhead”给出端到端效率比，“Eliminating the Rollout Long Tail with Semi-Async + Fast MegaEngine”解释策略滞后。“Checkpoint Service and MOPD Expert Hot-Switching”“AFlow”“MOPD Consolidation”“FP4 Recipe”交代评分与同步。[Forge V2.0: Cluster-Scale Agentic RL Systems and Algorithms Behind MiniMax M4](https://www.minimax.io/blog/forge-v2)
 > - **TRL 配置（实例小节）。** Hugging Face [TRL `v1.18.2` 发布记录](https://github.com/huggingface/trl/releases/tag/v1.18.2)（2026-11-19，截至 2026-11-25 为最新发布版）及其 [`grpo_config.py`](https://github.com/huggingface/trl/blob/v1.18.2/trl/trainer/grpo_config.py)、[`grpo_trainer.py`](https://github.com/huggingface/trl/blob/v1.18.2/trl/trainer/grpo_trainer.py#L3344-L3357)（DAPO loss 分支的全局词元归约）、[`async_grpo_trainer.py`](https://github.com/huggingface/trl/blob/v1.18.2/trl/trainer/async_grpo_trainer.py#L1812-L1850)（丢弃合计奖励全相同的组）。2026-11-25 核对。
 > - **verl 配置（实例小节）。** [verl `v0.9.1` 发布记录](https://github.com/verl-project/verl/releases/tag/v0.9.1)（2026-09-20，截至 2026-11-25 仍为最新发布版）、[通用 PPO trainer 配置](https://github.com/verl-project/verl/blob/v0.9.1/verl/trainer/config/ppo_trainer.yaml)、[actor 配置](https://github.com/verl-project/verl/blob/v0.9.1/verl/trainer/config/actor/actor.yaml)、[GRPO 结果优势实现](https://github.com/verl-project/verl/blob/v0.9.1/verl/trainer/ppo/core_algos.py)。实际训练还须检查所用 recipe 的覆盖值。
 > - **verl DAPO recipe 的超长处理（实例小节）。** verl-project [`verl-recipe` 固定 commit `b27e321`](https://github.com/verl-project/verl-recipe/blob/b27e321a57427a23159c167ca12a7ea381a2453d/dapo/README.md#L146-L180)（“Overlong Reward Shaping”与 FAQ）。只适用于此 recipe 与其记录的实验。
@@ -8714,6 +8792,13 @@ TRL 的 GRPO 指南提供了用 `GRPOTrainer`、提示数据集和数学准确�
 对诊断助手，行号和结构检查是 E0，候选排序的预测是 E1。在 200 道新题上运行后，由独立审阅者对照原日志核验，得到对实际输出的观测。即使两项都用程序给分，也要分清分数来自运行一次实际任务，还是来自另一个模型的预测。
 
 同一类证据也可能被用于不同阶段。RSI-Anything 用 update data 构造候选，gate data 决定开发循环里保留哪版，held-out audit set (留出审计集) 留到最终报告。前两份数据都影响了选版，按本主线的[独立验收口径](#%E5%BC%80%E5%8F%91%E8%AF%81%E6%8D%AE%E4%B8%8E%E7%8B%AC%E7%AB%8B%E9%AA%8C%E6%94%B6)属于开发证据。第三份才适合报告选定后在独立样本上的表现。
+
+训练日志和阶段评测能帮助团队决定下一轮改哪一项。当数据、算力和人工工作同时变化，仅靠成品分数难以分辨模型助研的贡献。
+
+> [!info] 实例：早期 MiniMax-M4 参与研发（2026-12-04）
+> MiniMax 披露，早期 M4 参与了 RL 训练数据构造、训练监控和基础设施优化。M4 后训练研发期间，借助早期版本迭代本代和后续模型所用算力约占研发总算力的 15%。成品 M4 的 Posttrain Bench v1.2 得分为 38.2。
+>
+> 算力占比说明投入，基准分说明成品在测试任务上的表现。要量出助研的净贡献，需要从同一检查点出发，在相同算力和人工预算下比较有无模型助研，再用同一批留出任务验收两组模型。判断哪些改进由模型自主完成，还需要记录每项改动中的人工介入。公开材料缺少这组对照。
 
 如果每项任务都可能改变下一项任务的起点，就用 [EvoLink-Bench 的任务流对照](#%E5%AE%9E%E4%BE%8B%EF%BC%9AEvoLink-Bench%20v1%20%E6%80%8E%E6%A0%B7%E6%B5%8B%E8%B7%A8%E4%BB%BB%E5%8A%A1%E6%9B%B4%E6%96%B0%EF%BC%9F)比较整条流的表现。
 
@@ -8946,6 +9031,7 @@ L2 测学到的办法能否用在新任务上。助手先做几道需要同一�
 
 > [!info]- 来源
 > - **E0–E3 证据分级、world model 预测、数据三分与配对保留。** [RSI-Anything v1](https://arxiv.org/html/2610.13912v1)，2026-10-09，§§2.1–2.5、3.1–3.4、6.2；候选世界模型预测下一潜在状态，readout 映射任务结果，OPF 将潜在目标拆为互补分量后合成（细节未在正文展开）。CodeContests 的在线测试使用量、LabHorizon Final Score 与 LC–MS 最佳产率按原文口径解释。
+> - **早期 M4 助研的披露（“骨架：按证据来源分级”）。** MiniMax 发布文，2026-12-04，“RL Infrastructure & Algorithms”中的 RSI 段交代助研范围和算力占比。M4 技报 2026-12-03 修订 `8ec83a2`，表 2 和附录 B 给出 Posttrain Bench v1.2 的分数及评估配置。[发布文](https://www.minimax.io/blog/m4) · [技术报告](https://github.com/MiniMax-AI/MiniMax-M4/blob/8ec83a291b93a335f62850d78fb46895af75c4b7/docs/MiniMax_M4_Technical_Report.pdf)
 > - **兼容迁移中的影子反馈。** Anthropic，2026-11-25，§02 “Detecting parity with production”、§03 “Outer loop”，用影子请求发现差异、复验补丁。另取独立请求做最终验收是本书的评估规则。[Migrating our Messages API to Rust](https://www.anthropic.com/research/migrating-api-to-rust)
 > - **按任务历史筛题与成功参照。** [GEPA-Curator v1](https://arxiv.org/html/2610.37651v1)（2026-10-27）；[v2](https://arxiv.org/html/2610.37651v2)（2026-11-24），§§3–4、§§5.3–5.4 表 8–10、附录 A.2、D、H：同 rollout 预算、成本封顶和环境故障引发错误改写的例子。主 Web 实验每站每方法 5,000 次 rollout，训练、验证、最终测试按 3:1:1 划分；通常每 16 次迭代用验证集选版，最终留出题只作评估。[GEPA PR #560](https://github.com/gepa-ai/gepa/pull/560) 截至 2026-11-25 仍是待合并的实现提案。
 > - **可执行程序搜索。** Romera-Paredes et al., [*Mathematical discoveries from program search with large language models*](https://www.nature.com/articles/s41586-023-06924-6)，Nature 625, 468–475 (2024)，2023-12-14 在线发表；8 维 cap-set 规模 512 的构造在 140 次实验中 4 次找到。官方[仓库](https://github.com/google-deepmind/funsearch)公开演化算法与单线程实现，完整运行还需另接生成模型、沙箱与分布式设施。
@@ -9183,6 +9269,13 @@ $$
 >
 > 100 次尝试无重试，98 份报告内容和结构都通过。推理总费用为 $100\times0.0036=0.36$ 美元，每份成功报告分摊 $0.36/98\approx0.00367$ 美元。直接用单次价格做预算，会把两次失败花的 0.0072 美元漏掉。这里的分摊只涵盖推理费，人工另计。
 
+> [!example] 实例：按 MiniMax-M4 报价分摊缓存后的费用（2026-12-08）
+> 另取一批月报，假设也有 98 份通过内容和结构检查。全部尝试的模型调用累计输入 100 万、输出 10 万词元，含失败和重试。按每百万普通输入 0.80 美元、输出 3.10 美元计，输入全按普通价时，模型费为 $0.80+0.10\times3.10=1.11$ 美元。
+>
+> 若其中 90 万输入词元按每百万 0.05 美元的缓存读取价结算，其余 10 万输入词元仍按普通价计，模型费为 $0.10\times0.80+0.90\times0.05+0.10\times3.10=0.435$ 美元。这里的 90% 按输入词元数计算，见[缓存生效的用量口径](#%E6%80%8E%E6%A0%B7%E5%88%A4%E6%96%AD%E7%BC%93%E5%AD%98%E7%9C%9F%E7%9A%84%E7%94%9F%E6%95%88%EF%BC%9F)。
+>
+> 沿用成功报告作分母，每份分摊的模型费为 $0.435/98\approx0.00444$ 美元。算完整成本时，把这一批的工具调用、人工复核与本期固定或共享费用加到分子里，再除以 98。
+
 月度预算的结构是：
 
 $$
@@ -9209,7 +9302,8 @@ $$
 仍未测的是真实请求与重试次数、峰值并发、月末峰值时延、端点的数据策略和完整总成本。[部署与回滚](#42.%20%E5%80%99%E9%80%89%E7%89%88%E6%9C%AC%E4%BB%8E%E7%A6%BB%E7%BA%BF%E9%80%9A%E8%BF%87%E5%88%B0%E5%85%A8%E9%87%8F%EF%BC%8C%E8%A6%81%E7%BB%8F%E8%BF%87%E5%93%AA%E4%BA%9B%E5%85%B3%EF%BC%8C%E5%9B%9E%E6%BB%9A%E5%8F%88%E6%92%A4%E5%BE%97%E5%9B%9E%E4%BB%80%E4%B9%88%EF%BC%9F)从这里接手：先用这些门槛判断甲现在能做哪些测试，再分阶段取得剩下的证据。
 
 > [!info]- 来源
-> - **月报数据、契约边界、预筛和费用。** 总变化率、成功数的上下界和两组费用均由正文的教学数据计算。
+> - **月报数据、契约边界、预筛和费用。** 总变化率、成功数的上下界和月报案例的预筛费用均由正文的教学数据计算。
+> - **M4 缓存费用实例。** MiniMax 官方价格表，核对 2026-12-08，“LLM”表的 MiniMax-M4 行，单位为美元/百万词元。调用用量、缓存词元占比和通过数是演算假设。[Pricing Overview](https://platform.minimax.io/docs/pricing/overview#llm)
 > - **同任务比较、动态模型目录**（“先定比较目标”“硬门槛先于质量比较”）：OpenAI，[Model selection](https://developers.openai.com/api/docs/guides/model-selection)，核对 2026-11-12；“Experiment”建议尽量用相同输入比较，并提醒产品、模型版本、工具和使用限制会影响可用性。只作方法参考，不作跨供应商排名。
 > - **任务化评测与持续追加样例**（“在同一条件下比较候选”）：OpenAI，[Evaluation best practices](https://developers.openai.com/api/docs/guides/evaluation-best-practices)，核对 2026-11-12，“Design task-specific evals”“Continuously evaluate”。页面声明 OpenAI Evals 平台已于 2026-10-31 转为只读、计划 2026-11-30 关闭；本章只引用其评测设计原则。
 > - **结构化输出、函数调用、模型标识与生命周期**（“硬门槛先于质量比较”实例）：OpenAI，[Structured model outputs](https://developers.openai.com/api/docs/guides/structured-outputs)、[List models API](https://developers.openai.com/api/reference/resources/models/methods/list)、[Deprecations](https://developers.openai.com/api/docs/deprecations)，核对 2026-11-12。结构化响应与函数调用是不同接口方式；严格模式支持 JSON Schema 子集；`GET /v1/models` 返回模型标识与已公布的 `shutdown_date`。

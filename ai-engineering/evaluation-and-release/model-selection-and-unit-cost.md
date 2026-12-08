@@ -222,6 +222,13 @@ $$
 >
 > 100 次尝试无重试，98 份报告内容和结构都通过。推理总费用为 $100\times0.0036=0.36$ 美元，每份成功报告分摊 $0.36/98\approx0.00367$ 美元。直接用单次价格做预算，会把两次失败花的 0.0072 美元漏掉。这里的分摊只涵盖推理费，人工另计。
 
+> [!example] 实例：按 MiniMax-M4 报价分摊缓存后的费用（2026-12-08）
+> 另取一批月报，假设也有 98 份通过内容和结构检查。全部尝试的模型调用累计输入 100 万、输出 10 万词元，含失败和重试。按每百万普通输入 0.80 美元、输出 3.10 美元计，输入全按普通价时，模型费为 $0.80+0.10\times3.10=1.11$ 美元。
+>
+> 若其中 90 万输入词元按每百万 0.05 美元的缓存读取价结算，其余 10 万输入词元仍按普通价计，模型费为 $0.10\times0.80+0.90\times0.05+0.10\times3.10=0.435$ 美元。这里的 90% 按输入词元数计算，见[缓存生效的用量口径](../model/prefix-reuse-and-prompt-caching.md#怎样判断缓存真的生效？)。
+>
+> 沿用成功报告作分母，每份分摊的模型费为 $0.435/98\approx0.00444$ 美元。算完整成本时，把这一批的工具调用、人工复核与本期固定或共享费用加到分子里，再除以 98。
+
 月度预算的结构是：
 
 $$
@@ -248,7 +255,8 @@ $$
 仍未测的是真实请求与重试次数、峰值并发、月末峰值时延、端点的数据策略和完整总成本。[部署与回滚](deployment-rollout-and-rollback.md)从这里接手：先用这些门槛判断甲现在能做哪些测试，再分阶段取得剩下的证据。
 
 > [!info]- 来源
-> - **月报数据、契约边界、预筛和费用。** 总变化率、成功数的上下界和两组费用均由正文的教学数据计算。
+> - **月报数据、契约边界、预筛和费用。** 总变化率、成功数的上下界和月报案例的预筛费用均由正文的教学数据计算。
+> - **M4 缓存费用实例。** MiniMax 官方价格表，核对 2026-12-08，“LLM”表的 MiniMax-M4 行，单位为美元/百万词元。调用用量、缓存词元占比和通过数是演算假设。[Pricing Overview](https://platform.minimax.io/docs/pricing/overview#llm)
 > - **同任务比较、动态模型目录**（“先定比较目标”“硬门槛先于质量比较”）：OpenAI，[Model selection](https://developers.openai.com/api/docs/guides/model-selection)，核对 2026-11-12；“Experiment”建议尽量用相同输入比较，并提醒产品、模型版本、工具和使用限制会影响可用性。只作方法参考，不作跨供应商排名。
 > - **任务化评测与持续追加样例**（“在同一条件下比较候选”）：OpenAI，[Evaluation best practices](https://developers.openai.com/api/docs/guides/evaluation-best-practices)，核对 2026-11-12，“Design task-specific evals”“Continuously evaluate”。页面声明 OpenAI Evals 平台已于 2026-10-31 转为只读、计划 2026-11-30 关闭；本章只引用其评测设计原则。
 > - **结构化输出、函数调用、模型标识与生命周期**（“硬门槛先于质量比较”实例）：OpenAI，[Structured model outputs](https://developers.openai.com/api/docs/guides/structured-outputs)、[List models API](https://developers.openai.com/api/reference/resources/models/methods/list)、[Deprecations](https://developers.openai.com/api/docs/deprecations)，核对 2026-11-12。结构化响应与函数调用是不同接口方式；严格模式支持 JSON Schema 子集；`GET /v1/models` 返回模型标识与已公布的 `shutdown_date`。
