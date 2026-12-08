@@ -297,12 +297,12 @@ $$
 
 #### 多个 Q 头共享 K/V 时省下什么？
 
-后续生成的新位置也要读取前面的 K 和 V，服务会把它们按层保存为 KV cache (键值缓存)。MHA 为每个 Q 头保存一组独立的 K、V。请求越长，每层就要留下越多这样的向量。grouped-query attention (分组查询注意力，GQA) 让一组 Q 头读同一组 K、V。令 `H_q` 和 `H_kv` 分别表示 Q 头数和 K/V 头数，MHA 的两者相等，所有 Q 头共用一组 K/V（`H_kv = 1`）则称为 multi-query attention (多查询注意力，MQA)。
+后续生成的新位置也要读取前面的 K 和 V，服务会把它们按层保存为 KV cache (键值缓存)。MHA 为每个 Q 头保存一组独立的 K、V。历史越长，缓存越大，每步还要从显存读出更多数据。grouped-query attention (分组查询注意力，GQA) 把 Q 头分组，每组只生成一份 K 和一份 V。组内各头仍有自己的 Q 投影。令 `H_q` 和 `H_kv` 分别表示 Q 头数和 K/V 头数，MHA 的两者相等，所有 Q 头共用一组 K/V（`H_kv = 1`）则称为 multi-query attention (多查询注意力，MQA)。
 
 玩具模型保留两个 Q 头、只用一个 K/V 头时，`W_Q` 仍是 `8 × 8`，`W_K` 和 `W_V` 变成 `8 × 4`。两个 Q 头各自和同一份 K 打分、混合同一份 V，仍各输出宽度 `4`，所以拼接后的形状和 `W_O` 都不变。
 
 > [!example] 同一组 K/V 怎样得到两个输出？
-> 仍算 `ababca` 的位置 2（`c`）。取 `H_q = 2`、`H_kv = 1`，两个头共用[前面手算](#%E5%9B%A0%E6%9E%9C%E6%8E%A9%E7%A0%81%E5%92%8C%20softmax%20%E6%80%8E%E6%A0%B7%E6%8A%8A%E5%88%86%E6%95%B0%E5%8F%98%E6%88%90%E6%9D%83%E9%87%8D%EF%BC%9F)里的 K 和 V。第 1 个头沿用旋转后的 Q `[2, 0, 0, 0]`。第 2 个头旋转后的 Q 取 `[0, 2, 0, 0]`，与三行 K 的点积为 `[0, 2, 0]`。除以 `√d_h = 2`，再遮住未来位置，得到 `[0, 1, −∞]`。
+> 用两头的 MQA 重算 `ababca` 的位置 2（`c`）。两个头读[同一张 K 表和同一张 V 表](#%E5%9B%A0%E6%9E%9C%E6%8E%A9%E7%A0%81%E5%92%8C%20softmax%20%E6%80%8E%E6%A0%B7%E6%8A%8A%E5%88%86%E6%95%B0%E5%8F%98%E6%88%90%E6%9D%83%E9%87%8D%EF%BC%9F)，每张表仍按位置分行。第 1 个头沿用旋转后的 Q `[2, 0, 0, 0]`。第 2 个头旋转后的 Q 取 `[0, 2, 0, 0]`，与三行 K 的点积为 `[0, 2, 0]`。除以 `√d_h = 2`，再遮住未来位置，得到 `[0, 1, −∞]`。
 >
 > 两个头各用自己的权重，混合前两个位置的 V `[1, 0, 0, 0]` 和 `[0, 2, 0, 0]`。
 >
@@ -311,11 +311,9 @@ $$
 > | 第 1 个头 | `[1, 0, −∞]` | `[0.731, 0.269, 0]` | `(0.731, 0.538, 0, 0)` |
 > | 第 2 个头 | `[0, 1, −∞]` | `[0.269, 0.731, 0]` | `(0.269, 1.462, 0, 0)` |
 >
-> 第 1 个头给 `abab` 的权重更大，第 2 个头给 `c` 的权重更大。同一批 V 按两套权重混合，得到不同的输出。
+> 第 1 个头更看重位置 1 的 `abab`，第 2 个头更看重位置 2 的 `c`。两行结果仍走上面那条拼接与输出投影路径。
 
-这个两头例子里，`H_kv = 1`，属于 MQA。每个位置的 K/V 存储量减半，具体乘法见[一条请求的 KV 占多少显存](#%E4%B8%80%E6%9D%A1%E8%AF%B7%E6%B1%82%E7%9A%84%20KV%20%E5%8D%A0%E5%A4%9A%E5%B0%91%E6%98%BE%E5%AD%98%EF%BC%9F)。组内各头需要用同一组 K/V 投影。GQA 论文表 1 比较了 T5-XXL 的 CNN/Daily Mail 摘要分数。衡量与参考摘要单词重合度的 ROUGE-1，MHA 得 43.8，8 组的 GQA 得 43.5，MQA 得 43.0。缓存预算充足且需要各头独立表示时，可以保留 MHA。本章后面的运行实例继续用两个独立的 K/V 头。
-
-推理时，头数由载入的权重结构决定。把 MHA checkpoint 转成 GQA 或 MQA 需要改变 K/V 投影。GQA 论文评估的做法是先平均组内 K/V 投影的权重，再继续训练。
+这个例子里每个位置的 K/V 存储量减半，具体乘法见[一条请求的 KV 占多少显存](#%E4%B8%80%E6%9D%A1%E8%AF%B7%E6%B1%82%E7%9A%84%20KV%20%E5%8D%A0%E5%A4%9A%E5%B0%91%E6%98%BE%E5%AD%98%EF%BC%9F)。代价是组内各头少了独立的 K/V 投影。推理时，头数由载入的模型结构决定。GQA 论文从 T5-XXL 的 MHA 检查点出发，先平均组内的 K/V 投影权重，再用原预训练步数的 5% 续训。在 CNN/Daily Mail 摘要开发集上，衡量与参考摘要单词重合度的 ROUGE-1，原 MHA 得 43.8，8 组的 GQA 得 43.5，MQA 得 43.0。缓存预算充足且需要各头独立表示时，可以保留 MHA。本章后面的运行实例继续用两个独立的 K/V 头。
 
 GQA 减少了每个位置要存的数，但没有减少位置数。上下文长到几十万词元时，还可以继续压缩每个位置的缓存，或让 query 只读一部分历史，见[DeepSeek 怎样压缩长上下文的注意力状态](#6.%20DeepSeek%20%E6%80%8E%E6%A0%B7%E5%8E%8B%E7%BC%A9%E9%95%BF%E4%B8%8A%E4%B8%8B%E6%96%87%E7%9A%84%E6%B3%A8%E6%84%8F%E5%8A%9B%E7%8A%B6%E6%80%81%EF%BC%9F)。
 
@@ -502,8 +500,8 @@ decoding (解码) 要把词表分数变成一个实际选中的 ID。为了看�
 > - **pre-norm、权重布局与 bias。** [The Llama 3 Herd of Models, v3, §3.2](https://arxiv.org/html/2407.21783v3#S3.SS2) 记录 RoPE、SwiGLU、GQA 的现代 decoder-only 配置，[Meta Llama 3 参考实现](https://github.com/meta-llama/llama-models/blob/main/models/llama3/model.py)给出实现路径；二者作对照，不代表本章小维度配置。[PyTorch 2.10 `Linear`](https://docs.pytorch.org/docs/2.10/generated/torch.nn.Linear.html) 说明权重按 `out_features × in_features` 存储、bias 独立可选。
 > - **嵌入表查行。** [PyTorch 2.10 `Embedding`](https://docs.pytorch.org/docs/2.10/generated/torch.nn.Embedding.html) 给出按 ID 读取和 `词表大小 × 向量宽度` 的形状。与独热向量相乘的等价性由同一行的选择推得。
 > - **attention 头的解释边界（怎样追查某个词元的分数从哪里来）。** Anthropic [研究导读](https://www.anthropic.com/research/tracing-thoughts-language-model)、[Claude 3.5 Haiku 个案](https://transformer-circuits.pub/2025/attribution-graphs/biology.html)与[归因方法及其限制](https://transformer-circuits.pub/2025/attribution-graphs/methods.html#limitations)（2025-03-27）说明韵脚规划的观察、干预和近似模型的覆盖边界；[内部工作空间实验](https://www.anthropic.com/research/global-workspace)（2026-07-06）也通过替换表示检验韵脚对整行的影响。
-> - **GQA、滑动窗口与 KV cache。** GQA §2 说明多个 Q 头共享较少 K/V 头以及如何转换 MHA checkpoint，§3 表 1 给出 T5-XXL 的摘要对照。Mistral 7B §2、图 1–3 给出窗口可见范围与滚动缓存。Transformers 文档说明因果前缀复用和新位置追加缓存。[GQA, EMNLP 2023](https://aclanthology.org/2023.emnlp-main.298/) · [Mistral 7B, v1](https://arxiv.org/html/2310.06825v1#S2) · [Transformers 缓存说明](https://huggingface.co/docs/transformers/main/en/cache_explanation)。
-> - **同一组 K/V 上的逐头打分（“多个 Q 头共享 K/V 时省下什么？”）。** Shazeer 的 MQA 论文 v1（2019-11-06）§3 给出全头共享 K/V 时各头独立算分的形式。位置 2 的例子沿用本章的教学数值。[Fast Transformer Decoding](https://arxiv.org/html/1911.02150v1#S3)。
+> - **同一组 K/V 上的逐头打分与模型转换（“多个 Q 头共享 K/V 时省下什么？”）。** MQA v1（2019-11-06）§3 给出全头共享 K/V 的逐头计算，GQA §2 说明分组和平均投影权重的转换，§3 表 1 给出 T5-XXL 的摘要对照。位置 2 的例子沿用本章的教学数值。[Fast Transformer Decoding](https://arxiv.org/html/1911.02150v1#S3) · [GQA, EMNLP 2023](https://aclanthology.org/2023.emnlp-main.298/)。
+> - **滑动窗口与 KV cache（“计算量和缓存怎样随长度增长？”）。** Mistral 7B §2、图 1–3 给出窗口可见范围与滚动缓存。Transformers 文档说明因果前缀复用和新位置追加缓存。[Mistral 7B, v1](https://arxiv.org/html/2310.06825v1#S2) · [Transformers 缓存说明](https://huggingface.co/docs/transformers/main/en/cache_explanation)。
 > - **标准块与变体的边界。** *DeepCrossAttention* v2（2025-07-23）§3.2、图 4 对应三路残差读出。*Mixture-of-Loops Transformer* v1（2026-11-25）§3.1、图 1 对应同一组层的多轮执行。*Cross-Layer Attention* v1（2024-05-21）§2.2、图 1 对应跨层共享一份 K/V。[DCA](https://arxiv.org/html/2502.06785v2#S3.SS2) · [MoLT](https://arxiv.org/pdf/2611.34923v1#page=6) · [CLA](https://arxiv.org/html/2405.12981v1#S2.SS2)。
 > - **固定矩阵状态（计算量和缓存怎样随长度增长？）。** [Kimi Linear, arXiv v2, §3](https://arxiv.org/html/2510.26692v2) 给出每个 KDA 头的矩阵状态更新。
 > - **SwiGLU 与 FFN 的解释范围。** [GLU Variants Improve Transformer, v1, §§1–2](https://arxiv.org/html/2002.05202#S2) 给出普通 FFN 和门控 FFN，并用中间宽度调整匹配参数与计算预算。[Geva et al., EMNLP 2021](https://aclanthology.org/2021.emnlp-main.446/) 分析所研究 FFN 中的文本模式与输出影响，不能推广为每个 FFN 都是事实库。
@@ -1056,49 +1054,50 @@ DistServe 论文在特定工作负载、互连和 TTFT/TPOT (time per output tok
 
 ### 活跃 KV 放到 SSD 后，怎样赶上解码？
 
-分池让两类计算各用一池，解码池仍要容纳历史。回到本章的 24 GiB 缓存池，32 条全长请求要 32 GiB。分页可以减少碎片，每条全长序列仍需 1 GiB。显存放得下时，历史可留在 HBM 直接读。放不下时可以暂停一部分请求，或把历史换到容量更大的主存。历史继续增长，主存也可能装不下，这时可以考虑 SSD (固态硬盘)。
+分池后，解码池仍要容纳历史。回到本章的 24 GiB 缓存池，32 条全长请求需要 32 GiB 数据载荷。分页节省预留空间，但这一批都长满时仍要放下这 32 GiB。显存够用时，历史留在 HBM 就能直接读。容量吃紧时可以限制同时运行的请求，或把历史搬到容量更大的主存。更多的长会话也可能填满主存，这时可以用 SSD (固态硬盘) 扩大存放历史的容量。
 
-能否用上 SSD，要从整段历史算到一层的读盘期限。
+全注意力每层会读整段历史，搬到 SSD 后，每步需要传回的数据也随历史增长。[稀疏注意力](#DeepSeek-V3.2%20%E7%9A%84%20DSA%20%E6%80%8E%E6%A0%B7%E6%8C%89%E5%BD%93%E5%89%8D%E6%9F%A5%E8%AF%A2%E6%8C%91%E9%80%89%E4%BD%8D%E7%BD%AE%EF%BC%9F)每步只需要本层选中的 KV，也就是这一层在当前步的工作集。未选中的词元下一步仍可能选中，完整历史必须留在某处。HiSparse 把完整主 KV 放在主存，索引和一部分常用的 KV 留在 HBM。目标层选完位置后，命中就从 HBM 读，缺的再批量取回。[前缀缓存](#10.%20%E9%87%8D%E5%A4%8D%E7%9A%84%E5%89%8D%E7%BC%80%E6%80%8E%E6%A0%B7%E5%9C%A8%E5%BC%95%E6%93%8E%E9%87%8C%E5%A4%8D%E7%94%A8%EF%BC%8C%E5%8F%88%E6%80%8E%E6%A0%B7%E4%BD%93%E7%8E%B0%E5%9C%A8%20API%20%E8%B4%A6%E5%8D%95%E4%B8%8A%EF%BC%9F)解决的是复用已有前向结果，这里的换入发生在请求仍在生成的时候。
 
-1. **完整历史要能找回。** [稀疏注意力](#DeepSeek-V3.2%20%E7%9A%84%20DSA%20%E6%80%8E%E6%A0%B7%E6%8C%89%E5%BD%93%E5%89%8D%E6%9F%A5%E8%AF%A2%E6%8C%91%E9%80%89%E4%BD%8D%E7%BD%AE%EF%BC%9F)本层没选中的词元，下一步仍可能选中。SSD 提供的是完整历史的后备容量。[前缀缓存](#10.%20%E9%87%8D%E5%A4%8D%E7%9A%84%E5%89%8D%E7%BC%80%E6%80%8E%E6%A0%B7%E5%9C%A8%E5%BC%95%E6%93%8E%E9%87%8C%E5%A4%8D%E7%94%A8%EF%BC%8C%E5%8F%88%E6%80%8E%E6%A0%B7%E4%BD%93%E7%8E%B0%E5%9C%A8%20API%20%E8%B4%A6%E5%8D%95%E4%B8%8A%EF%BC%9F)在新请求中复用已有前向结果。这里要处理的是生成中的请求每一步都可能发起的 KV 读取。
-2. **显存留活跃工作集。** 本层选中的 KV 是这一步的工作集，显存也可保留反复读到的热点。HiSparse 把完整主 KV 留在主存，把索引和一小批常用 KV 留在 HBM。每层选完位置后，命中直接读，缺的批量取回。普通全注意力每层都会读完整历史，搬到 SSD 后，每步传输量也随历史增长。
-3. **等齐本层缺的页才能开算。** 假设这一层要从 SSD 补三页，前两页按时到，第 3 页晚到，本层仍要等它。即使命中率高，也得看最慢的未命中页能否赶上。读盘、排队和跨节点传输都占用读取时间。
-
-到了目标层才开始选块，随后发出的读就落在计算的关键路径上。Janus 在追加 prefill 中用较早层的状态预测要读的块。目标层按原逻辑确定最终集合，再补读漏掉的块。这些补读仍会让目标层等 I/O。
+光把主存换成 SSD，目标层仍要等选块、排队、读盘和传输。即使只缺三页，两页按时到，只要第三页晚到就会推迟这一层的注意力。Janus 在追加 prefill（沿用旧 KV、处理新输入）时用较早层的状态预测要读的块，边算边取。到目标层照常选出最终集合，漏预测的页再补读。这样可以沿用原来的模型，补读仍要占目标层的时间。
 
 #### 实例：MiniMax-M4 的「提前两层」提前了什么？
 
-MFlashKV 用适配过的 [MSA2](#MiniMax%20MSA%20%E5%92%8C%20MSA2%20%E5%88%86%E5%88%AB%E9%80%89%E4%BB%80%E4%B9%88%E3%80%81%E5%AD%98%E4%BB%80%E4%B9%88%EF%BC%9F)，提前算出最终的块 ID，省掉到目标层重选和为预测漏块补读。对同一个词元，第 8 层 attention 更新后的残差流直接交给第 10 层索引器。索引器用第 10 层的参数生成索引 Q 和 key，再用这个 Q 扫描 HBM 里的第 10 层历史索引。到第 10 层，主注意力从本层输入生成自己的 Q，用它给这批已选 KV 打分。
+MFlashKV 改的是 [MSA2](#MiniMax%20MSA%20%E5%92%8C%20MSA2%20%E5%88%86%E5%88%AB%E9%80%89%E4%BB%80%E4%B9%88%E3%80%81%E5%AD%98%E4%BB%80%E4%B9%88%EF%BC%9F)索引器的输入。沿着**同一个新词元**看，目标是给第 10 层准备主 KV。第 8 层把 attention 更新加回表示后，把这个中间结果送给第 10 层索引器。索引器仍用第 10 层的参数生成索引 Q 和 key，并用索引 Q 给 HBM 中第 10 层的历史索引打分。提前这一轮算出的块 ID 就是第 10 层最终采用的集合。
 
-第 8 层的 [mixture of experts (混合专家，MoE)](#MoE%EF%BC%9A%E6%AF%8F%E4%B8%AA%E8%AF%8D%E5%85%83%E5%8F%AA%E8%BF%90%E8%A1%8C%E4%B8%80%E9%83%A8%E5%88%86%20FFN) 给选块和缓存规划留出时间，第 9 层给批量读取缺页留出时间。M4 每词元每层存一条 256 维的 FP8 (8 位浮点) 主 KV，占 256 字节。一个 16 词元块占 `16 × 256 = 4,096` 字节，一个未命中块对应一页 4 KiB。下图从第 8 层 attention 结束后开始。
+第 8 层执行 [mixture of experts (混合专家，MoE)](#MoE%EF%BC%9A%E6%AF%8F%E4%B8%AA%E8%AF%8D%E5%85%83%E5%8F%AA%E8%BF%90%E8%A1%8C%E4%B8%80%E9%83%A8%E5%88%86%20FFN) 时，索引器可以选块，缓存管理器查显存并为缺块留位置。第 9 层执行期间可让 SSD 并行读缺页。到第 10 层，主注意力用本层输入生成主 Q 和新词元的 KV，再用主 Q 给入选块内的可见位置打分。第 10 层沿用提前算出的块 ID，省去重选及预测遗漏后的补读。
+
+在论文的布局中，每词元每层的主 KV 是一条 256 维 FP8 (8 位浮点) 向量，占 256 字节。一个 16 词元块占 `16 × 256 = 4,096` 字节，恰好对应一次对齐的 4 KiB 读。近期块和序列开头固定保留的块都在 HBM，只有选中且未命中的历史块需要读盘。
 
 ~~~mermaid
-%%{init: {"theme": "neutral", "sequence": {"actorMargin": 55, "messageMargin": 24, "mirrorActors": false}}}%%
+%%{init: {"theme": "neutral", "sequence": {"actorMargin": 36, "messageMargin": 22, "mirrorActors": false}}}%%
 sequenceDiagram
-    participant G as 层计算
-    participant I as 第 10 层索引与规划
-    participant S as SSD 读盘
-    G->>I: 第 8 层 attention 后的残差
+    accTitle: 同一个词元怎样为第 10 层准备主 KV
+    accDescr: 第 8 层 attention 更新后的表示送给第 10 层索引器。选块与第 8 层 MoE 同时进行，SSD 后台读取与第 9 层计算重叠。缺页就绪后，第 10 层用本层主查询计算注意力。
+    participant G as 主干计算
+    participant I as 第 10 层选块与取页
+    participant S as SSD 存储节点
+    G->>I: 第 8 层 attention 后的表示
     rect rgb(240, 245, 250)
         Note over G,I: 第 8 层 MoE 与选块并行
-        Note over I: 选最终块 ID<br/>命中沿用 HBM，缺页预留槽位
+        Note over I: 得到最终块 ID<br/>查 HBM，为缺页留空间
     end
+    I->>S: 批量提交读取（缺一块读 4 KiB）
     rect rgb(240, 245, 250)
-        Note over G,S: 第 9 层计算与读盘并行
-        I->>S: 有缺页时，批量提交 4 KiB 读请求
-        Note over S: 后台读取
+        Note over G,S: 第 9 层计算与 SSD 读盘并行
     end
-    S-->>G: 有缺页时确认页已到 HBM，迟到才等待
-    Note over G: 第 10 层用自己的 Q 读入选 KV
+    I->>S: 取完成状态和页数据
+    S-->>I: 确认读完，缺页进入 HBM
+    I-->>G: 入选块齐备
+    Note over G: 第 10 层用主 Q<br/>对入选 KV 算注意力
 ~~~
 
-选块、规划和取回如果超出这段时间，第 10 层还是得等。前两层直接用本层输入选块，主 KV 留在 HBM。
+图中走的是存在缺页的路径。选块、规划和取回在第 10 层用到 KV 前完成，就能把这些时间藏在前面的计算里。缺页晚到时，主注意力要等齐再算。前两层没有可用的上游层，直接用本层输入选块，主 KV 留在 HBM。
 
-较早层的表示会改变选块。论文直接改索引器输入而不训练时，RULER-32K 多键检索准确率由 81.8% 降到 70.2%。作者在训练中切换到提前选块并续训，所测的 32K 项恢复到了切换前的水平。续训曲线缺少保持原有选块方式继续训练的同期对照。
+较早层的表示会改变选块。MSA2 论文直接改索引器输入、沿用原权重时，RULER-32K 多键检索准确率由 81.8% 降到 70.2%。作者在训练中切换到提前选块并续训，所测的 32K 项回到了切换前的水平。图 6 没有保持原选块方式继续训练的同期对照，能从中观察到的是切换后的恢复。
 
 #### 回放何时测出了容量收益？
 
-MFlashKV 论文以同一个适配后的 MiniMax-M4 回放了 429 条 DeepSWE 会话及其副本，请求提示平均 114.4K 词元。每条会话在上一轮完成后，按记录的思考间隔发下一轮。服务输出记录中的词元，各方案用相同的规则模拟推测解码的候选接受。TPOT 先按请求计算，再跨请求取分位数。论文未列出单请求 TPOT 的计算式。
+MFlashKV 论文用同一个适配后的 MiniMax-M4 比较各方案，回放 429 条 DeepSWE 会话及其副本。每条会话在上一轮完成后，按记录的思考间隔发下一轮，请求提示平均 114.4K 词元。服务按记录回放输出，各方案用相同的规则模拟推测解码的候选接受。图 13 的 TPOT 分位数按请求统计。
 
 - **768 个并发会话，运行中请求的 KV 放得进 HBM。** SSD 和全 HBM 的 TPOT 中位数均为 14.2 ms，P99 分别为 20.6 ms 和 20.2 ms。SSD 路径仍有 1.7% 的解码时间在等 KV 读取。
 - **1,152 个会话，运行中请求的 KV 超出 HBM 容量。** 全 HBM 淘汰旧会话的历史，下一轮再做 prefill 重算，吞吐降到 2,100 输出词元/秒。SSD 方案达到 47,600 输出词元/秒。
@@ -1135,11 +1134,11 @@ MFlashKV 论文以同一个适配后的 MiniMax-M4 回放了 429 条 DeepSWE 会
 > - **Chunked prefill。** vLLM，[Optimization: Chunked Prefill](https://docs.vllm.ai/en/latest/configuration/optimization/#chunked-prefill)，核对于 2026-11-12。
 > - **Prefill/decode 分池。** Zhong et al.，[DistServe](https://arxiv.org/html/2401.09670v3)，arXiv v3，优化论文设定下的 goodput；vLLM，[Disaggregated Prefilling](https://docs.vllm.ai/en/latest/features/disagg_prefill/)，标为 experimental，说明当前实现不提升吞吐，核对于 2026-11-25。
 > - **活跃 KV 的主存换入与 SSD 预测预取（“活跃 KV 放到 SSD 后，怎样赶上解码？”）。** HiSparse §3.2–3.4 对应从主存取回选中但未命中的 KV。Janus §4.2 对应追加 prefill 的预测与补读。[HiSparse v1（2026-08-07）](https://arxiv.org/html/2608.07009v1#S3) · [Janus v1（2026-09-29）](https://arxiv.org/html/2609.36938v1#S4.SS2)。
-> - **MFlashKV 的提前选块、4 KiB 对齐和 DeepSWE 回放。** MFlashKV §4.1–4.2、§5.1–5.4、图 8–9 说明时间窗口与页布局，§7.2 说明提交和完成，§8.1–8.2、图 13 和表 3 给出回放条件和性能。MSA2 §3.3 表 5、图 6 给出改索引输入的对照和续训轨迹。M4 技报 §3.3.2 图 11 对应 M4 的读盘时序。[MFlashKV 论文（2026-12-06 仓库快照）](https://github.com/MiniMax-AI/MFlashKV/blob/d9abc9d4d152347b2ddcc4bfca6352596f69c326/docs/MFlashKV-MiniMax.pdf) · [MSA2 v1（2026-12-04）](https://arxiv.org/html/2612.07395v1#S3.SS3) · [M4 技报（2026-12-03 修订）](https://github.com/MiniMax-AI/MiniMax-M4/blob/8ec83a291b93a335f62850d78fb46895af75c4b7/docs/MiniMax_M4_Technical_Report.pdf)。
+> - **MFlashKV 的提前选块、4 KiB 对齐和 DeepSWE 回放。** MFlashKV §4.1–4.2、§5.1–5.4、图 7–9 说明选块、时间窗口与页布局，§7.2 图 12 说明提交和完成，§8.1–8.2、图 13 和表 3 给出回放条件和性能。MSA2 §3.3 表 5、图 6 给出改索引输入的对照和续训轨迹。M4 技报 §3.3.2 图 11 对应 M4 的读盘时序。[MFlashKV 论文（2026-12-06 仓库快照）](https://github.com/MiniMax-AI/MFlashKV/blob/d9abc9d4d152347b2ddcc4bfca6352596f69c326/docs/MFlashKV-MiniMax.pdf) · [MSA2 v1（2026-12-04）](https://arxiv.org/html/2612.07395v1#S3.SS3) · [M4 技报（2026-12-03 修订）](https://github.com/MiniMax-AI/MiniMax-M4/blob/8ec83a291b93a335f62850d78fb46895af75c4b7/docs/MiniMax_M4_Technical_Report.pdf)。
 > - **负载回放。** vLLM，[Benchmark CLI](https://docs.vllm.ai/en/latest/benchmarking/cli/)，核对于 2026-11-12。
 ## 6. DeepSeek 怎样压缩长上下文的注意力状态？
 
-设有一份长技术报告，靠前的章节定义了阈值，结尾才给出要拿来比较的测量值。模型回答时要同时找到两处线索。[容量章](#%E4%B8%80%E6%9D%A1%E8%AF%B7%E6%B1%82%E7%9A%84%20KV%20%E5%8D%A0%E5%A4%9A%E5%B0%91%E6%98%BE%E5%AD%98%EF%BC%9F)的因果全注意力可以直接读每个历史位置，却要在每层保存并反复读取全长 K/V。本章沿这笔代价看三代 DeepSeek 设计。V3 缩窄一个位置的记录，V3.2 按查询挑位置，V4 预览版把邻近位置合成摘要再读。
+设有一份长技术报告，靠前的章节定义了阈值，结尾才给出要拿来比较的测量值。模型回答时要同时找到两处线索。[容量章](#%E4%B8%80%E6%9D%A1%E8%AF%B7%E6%B1%82%E7%9A%84%20KV%20%E5%8D%A0%E5%A4%9A%E5%B0%91%E6%98%BE%E5%AD%98%EF%BC%9F)的因果全注意力可以直接读每个历史位置，却要在每层保存并反复读取全长 K/V。本章沿这笔代价看三代 DeepSeek 设计。V3 缩窄一个位置的记录，V3.2 按查询挑位置，V4 预览版把邻近位置合成摘要再读。随后用 MiniMax MSA2 作对照，看只沿序列压缩索引时，为什么也会漏掉远处的线索。
 
 公式沿用主线的行向量写法，输入右乘权重，例如 $hW$。对照用列向量记号的 DeepSeek-V2/V3 论文时，矩阵相应转置。
 
@@ -1289,6 +1288,12 @@ $\mathcal{S}_t$ 只交出入选 ID。每个位置有专供排序的索引 key，
 比如三个候选的玩具分数为 $[2.3,1.9,0.3]$、$k=2$，只有前两个位置的主 KV 参与本次加权。选择由当前 query 决定，不是固定窗口：如果第三个位置才含所需线索，它仍在缓存里，只是这次不能直接参与主注意力；后面的 query 仍可能选中它。
 
 V3.2 的 top-k 单位是历史位置。主缓存仍像 V3 一样保存每个位置的 MLA latent 和位置 key，此外每个位置还要存一条索引 key。
+
+#### 稀疏选择留下的 KV 为什么仍有上下文？
+
+假设报告前面写着「常压下，阈值为 80」，结尾给出测量值。主注意力选中阈值和测量值所在的位置，就能直接汇集两处信息，略过中间无关的位置。若开头那段只选中了阈值数字所在的位置，它的 KV 来自本层的输入，前面几层可能已把「常压」汇入这个位置的表示。如果报告把「仅适用于常压」写在数字之后，受因果掩码限制，数字所在的位置无法汇入这条限定。此时还得读到携带限定条件的位置，才有依据判断这个阈值是否适用。
+
+选中位置会按原位置编号查缓存。DSA 的主分支和索引分支都用 [RoPE](#RoPE%20%E6%80%8E%E6%A0%B7%E6%8A%8A%E4%BD%8D%E7%BD%AE%E5%86%99%E8%BF%9B%E5%88%86%E6%95%B0%EF%BC%9F)，即使把取出的主 KV 排在连续缓冲区里，key 也保留原位置对应的旋转。
 
 #### 逻辑上只读 k 条，实际省了多少？
 
@@ -1596,29 +1601,31 @@ DeepSeek-V4 论文用 V4-Pro 在**约一百万词元上下文**下的单步 deco
 > [!info]- 实例：怎样观察某层输出对相位的影响？
 > 论文在 V4-Flash-Base 上用另一组提示算出校准均值。在评测时，选某一层，在注意力输出投影后、hyper-connection 前，把查询后缀的 16 个位置逐个替换成该均值，测目标词元准确率。各来源相位的下降幅度不同。这个观测的粒度是整层输出，若要查到特定头、压缩分支或写入操作，还需要更细的干预。
 
-公开评审指出，刚才的 128K 检索实验把目标键和干扰记录一起平移了。作者随后把不同长度的填充插到记录之间，使干扰记录分散在不同相位，并保持总长度、查询位置和各相位的目标位置分布可比。重新测得的最好与最差相位差为 Flash-Base 28.9 个百分点、Pro-Base 20.7 个百分点。换一种填充方式后，相位差仍在，幅度随测试构造变化。
+前面的 128K 测试同时平移目标与干扰记录，两者都会改变相位。若要单独估计目标键相位的影响，还需让干扰记录的相位在各组之间可比。论文的 Qwen3 对照支持分块会带来相位差，其幅度仍要在目标模型和任务上测量。
 
 #### 主 KV 逐词元保留，线索还会漏掉吗？
 
-给每个词元的索引 key 单独打分，块内一条高分 key 就能抬高整块的排序分数。历史越长，这轮扫描越贵。把相邻四条 key 取平均能缩短扫描，但低分邻居会拉低高分线索对该块的贡献。
+主 KV 可以逐词元保留，能否读到仍取决于索引选中了哪些块。给每个词元的索引 key 单独打分时，块内一条高分 key 就能抬高整块的排序分数。历史越长，这轮扫描越贵。把相邻四条 key 取平均，完整窗口只需要算一次点积。低分邻居也随之混入，可能让原来高分的块掉出候选。
 
-回到开头的长技术报告。设阈值和它附近的词元在一个索引头上的原始分数如图，阈值得 8 分。把这段内容在同一个块里平移三格，分数保持不变。每四个位置等权平均，再取块内的最高窗口分数。只选一块时，阈值在窗口首位，所在块得 3 分，压过得 2 分的竞争块。移到末位后，原来同窗的 `4` 进了下一个窗口，所在块只得 1 分，本层就读不到这条线索。
+沿用报告里的阈值，假设它和邻近词元在同一个索引头上的分数为 `[−4, 0, 0, 8, 4, 0, 0]`，其中 `8` 对应阈值线索。这七项先放在一个 16 词元历史块的位置 2–8，再整体挪到位置 5–11，其他位置取 0。竞争块每个位置得 2 分，索引只选一个历史块。不池化时两种排布下线索所在块都得 8 分，都会入选。
 
-![阈值位置在四词元窗口首位和末位时的平均分。所在块的最高窗口分数从 3 降到 1，落到得 2 分的竞争块之后。](../../ai-engineering/model/resources/msa2-index-pooling-phase.svg)
+若每四个位置取均分，再用块内最高的均分排序，阈值位于窗口首位时，块得 3 分，压过竞争块。移到窗口末位时，带 4 分的邻居进了下一个窗口，两个窗口的均分都只有 1，整块就落选了。固定四词元分组时，每平移四格就回到同一相位。在格式重复的记录中，邻居组合也会随相位重复，因而会出现周期性的漏检。
 
-**MiniMax MSA2 的索引池化。** [MSA2](#MiniMax%20MSA%20%E5%92%8C%20MSA2%20%E5%88%86%E5%88%AB%E9%80%89%E4%BB%80%E4%B9%88%E3%80%81%E5%AD%98%E4%BB%80%E4%B9%88%EF%BC%9F)用 Softmax Pool (softmax 池化)替代等权平均。每层用训练得到的探针向量与窗口内四条索引 key 分别做点积，再用 softmax 得到合并权重。当前索引 Q 对池化 key 的打分，相当于按这组权重汇总原来的分数。每个完整的 16 词元块包含四条池化 key。索引器取各个索引头对这四条 key 所打的最高分，让整块参加 top-k 排序。
+![同一 16 词元块的中间两窗。阈值线索由窗口首位移到末位时，块的最高均分从 3 降到 1，落到得 2 分的竞争块之后。](../../ai-engineering/model/resources/msa2-index-pooling-phase.svg)
 
-论文图 28 跟踪了一条单键检索提示中一个索引头的打分。目标键与本条记录中得正分的值词元同窗时，池化分数为 0.603–0.660。目标键移到后半窗时，同窗的高权重邻居换成前一条记录中得负分的值词元，池化分数降到 0.249–0.310。如果降分让整个块掉出 top-k，这一层就读不到该块里逐词元保存的主 KV。
+##### 实例：MiniMax MSA2 的索引池化
+
+[MSA2](#MiniMax%20MSA%20%E5%92%8C%20MSA2%20%E5%88%86%E5%88%AB%E9%80%89%E4%BB%80%E4%B9%88%E3%80%81%E5%AD%98%E4%BB%80%E4%B9%88%EF%BC%9F)用 Softmax Pool (softmax 池化)给同窗的四条索引 key 分配不同的权重。写入索引时，每层用一个学到的向量和旋转后的 key 做点积，沿窗口做 softmax，再把四条 key 按这些权重合成一条。以后查询到来，对这条合成 key 做点积，等价于按同一组权重汇总原来四个分数。写入权重已固定，新的查询可能恰好需要合并时被压低的词元。
+
+论文图 28 跟踪了一道单键检索题中一个索引头的打分。目标键与本条记录中得正分的值词元同窗时，池化分数为 0.603–0.660。目标键移到窗口后半段时，权重高的邻居换成前一条记录中得负分的值词元，池化分数降到 0.249–0.310。即使主 KV 仍逐词元保存，块一旦掉出 top-k，本层就读不到这些 KV。
 
 论文用同一检查点做了 128K 的单键检索对照。1,000 个原始提示各做八种相位变体，保持问题、记录内容和总长度，调节前后填充让记录区平移 0–7 个词元。关闭索引池化时平均准确率为 97.2%。全层池化后降至 68.2%，峰值每四个词元重复一次。
 
-另一组 128K 的 800 条提示中，作者先取 200 条选层。逐层计算只关闭本层池化能提高多少、只开启本层池化会降低多少，按两项之和取前五层。在 800 条上，全层池化的准确率为 74.50%，仅这五层保留逐词元索引时为 93.38%，全层保留逐词元索引时为 94.50%。放开这些层会多存索引 key、多做点积。MSA2 最终保留全层池化，续训后另测的 RULER 和 LongBio 成绩恢复到切换前的水平，单键诊断的弱点仍在。
+另一组 128K 的 800 条提示中，作者先取 200 条挑选对池化最敏感的五层。以全层池化为基线，测只关闭某层池化增加的准确率，再以全层不池化为基线，测只开启该层池化减少的准确率，按增减幅度之和排序。在含选层样本的全部 800 条题上，全层池化为 74.50%，仅这五层用逐词元索引为 93.38%，全层用逐词元索引为 94.50%。保留更多索引 key 会增加缓存和打分开销。作者默认仍用全层池化，续训后所测的 RULER-256K、RULER-512K 和 LongBio-512K 恢复到切换前的水平。单词元精确检索仍需用单键任务单独测。
 
 #### 最差相位和每题八种前缀均正确，各算什么？
 
-最差相位准确率先对每个相位算一遍正确率，再取最低值。robust accuracy (稳健准确率) 先按题计数，八种前缀全对才记一题正确，再求这类题的比例。各相位可能错在不同题上，所以即使最差相位的准确率不低，过得了八种前缀的题仍可能很少。
-
-Seed 团队后来在 64K 和 128K 的 BABILong 上给每题加了八种前缀，相邻两种的长度差一个词元。逐词元核对标准答案，各词元都排首位才算正确。以需要串起两条线索的 `qa2` 为例，后训练 V4-Flash（0731）和 V3.1 的平均准确率为 38.6% 和 36.5%。要求每题八个版本全对时，两者分别为 23.5% 和 27.5%。这两个 checkpoint 的架构与训练均不同。评估自己的任务时，可保持内容和查询条件可比，同时报告平均准确率、最差相位和逐题全对比例，再检查错误集中在哪些位置或题目。
+最差相位准确率先对每个相位算一遍正确率，再取最低值。要知道一道题能否经受前缀变化，可以用 robust accuracy (稳健准确率)，即每题的八个版本全对才计为一道通过题。假设两道题各做八个前缀版本，第一题只在相位 0 答错，第二题只在相位 1 答错。平均准确率为 14/16（87.5%），最差相位的准确率为 1/2（50%）。两道题各错一次，逐题全对比例为 0/2。评估自己的任务时，可以同时报告这三项，再查错误集中在什么位置或哪些题目。
 
 ### 其他模型的长上下文结构能从名字推断吗？
 
@@ -1629,20 +1636,20 @@ Seed 团队后来在 64K 和 128K 的 BABILong 上给每题加了八种前缀，
 
 #### MiniMax MSA 和 MSA2 分别选什么、存什么？
 
-要从报告里找远处的阈值，全量 GQA 得给所有可见位置打分。[DSA](#DeepSeek-V3.2%20%E7%9A%84%20DSA%20%E6%80%8E%E6%A0%B7%E6%8C%89%E5%BD%93%E5%89%8D%E6%9F%A5%E8%AF%A2%E6%8C%91%E9%80%89%E4%BD%8D%E7%BD%AE%EF%BC%9F)先选出至多 2,048 个独立位置，主注意力再读对应的 MLA 缓存。内核得能高效处理分散的访问。初版 MiniMax Sparse Attention (MiniMax 稀疏注意力，MSA) 把选择单位改成连续块，让内核成块读入。索引器逐词元打分，每块取最高分，每个 GQA 组各选 16 块，每块 128 个词元。组内各头用自己的 Q 重新为块内可见位置打分，主 KV 照常逐词元存储。
+要从报告里找远处的阈值，全量 GQA 得给所有可见位置打分。[DSA](#DeepSeek-V3.2%20%E7%9A%84%20DSA%20%E6%80%8E%E6%A0%B7%E6%8C%89%E5%BD%93%E5%89%8D%E6%9F%A5%E8%AF%A2%E6%8C%91%E9%80%89%E4%BD%8D%E7%BD%AE%EF%BC%9F)先选至多 2,048 个位置，主注意力再读对应的 MLA 缓存。逐位置挑选可能让内核要到许多分散的地址取数据。初版 MiniMax Sparse Attention (MiniMax 稀疏注意力，MSA) 以连续块为选择单位，让内核成块读入。每个 GQA 组分别给词元打分，取块内最高分作排序依据，再选 16 个块。每块有 128 个词元，包含当前位置的块固定入选。组内主查询头各用自己的 Q 给入选块内的可见位置重新打分。
 
-含阈值的词元一旦让块入选，另外至多 127 个位置也会进入本轮注意力。块做得更小，原有 GQA 内核又难以填满计算单元。索引器也仍要扫描全历史。MSA2 论文固定追加 16K，压缩索引前，历史从 64K 增到 1008K 时，索引耗时占 prefill 的比例由 16.6% 升到 66.0%。
+含阈值的词元一旦让块入选，附近至多 127 个位置也会进入本次注意力。想把块做小，原内核却要靠大块复用读入的数据，因为同一位置的每个 GQA 组只有 16 个查询头，难以填满 GPU 一次矩阵乘法所用的计算块。索引扫描也随历史增长。MSA2 论文在尚未压缩索引的模型上测量追加 prefill，固定新增 16K 词元，历史从 64K 增到 1008K 时，索引占新增段 prefill 的耗时比例从 16.6% 升到 66.0%。
 
-M4 的 MSA2 让主注意力的 128 个查询头共用每次载入的主 KV，提高计算单元的利用率，从而把块缩到 16 个词元，改选 128 块。每个主查询头的读取预算仍为 2,048 个词元。16 个索引查询头给每块的池化 key 打分，取所有这些分数中的最大值给块排序。主查询头共用入选块，各用自己的 Q 对块内词元计算注意力。论文报告的两个四倍分别出现在主 KV 宽度和索引条数上。
+MiniMax-M4 使用 MSA2。主注意力让同一位置的 128 个查询头共用每次载入的主 KV，这些头的点积可以填满计算单元，块因而缩到 16 个词元。索引器选至多 128 块，主查询头仍各有至多 `128 × 16 = 2,048` 个候选词元。原来每个 GQA 组有自己的块名单，现在主查询头共用一份。索引器用 16 个索引查询头打分，避免只用一个索引头筛选时的检索瓶颈。每头给完整块中的四条池化 key 打分，所有头、所有窗中的最高分是块的排序分。主注意力拿到块 ID 后，仍按[前面的稀疏读取过程](#%E7%A8%80%E7%96%8F%E9%80%89%E6%8B%A9%E7%95%99%E4%B8%8B%E7%9A%84%20KV%20%E4%B8%BA%E4%BB%80%E4%B9%88%E4%BB%8D%E6%9C%89%E4%B8%8A%E4%B8%8B%E6%96%87%EF%BC%9F)用各头的 Q 读取逐词元 KV。
 
 | 状态 | 初版 MSA | MSA2 的改动 |
 | --- | --- | --- |
 | 主 KV 每词元每层的宽度 | 4 组 K/V，每组有 K、V 两条独立向量，共 $2\times4\times128=1{,}024$ 个数 | 128 个 Q 头共用一条 256 维向量，K 用全向量并旋转其中 64 维，V 用其余 192 维。每词元的存储元素数为原先的 1/4 |
-| 索引缓存沿序列的条数 | 每词元存一个索引 key | [每四个连续位置合成一个索引 key](#%E4%B8%BB%20KV%20%E9%80%90%E8%AF%8D%E5%85%83%E4%BF%9D%E7%95%99%EF%BC%8C%E7%BA%BF%E7%B4%A2%E8%BF%98%E4%BC%9A%E6%BC%8F%E6%8E%89%E5%90%97%EF%BC%9F)，每个完整的 16 词元块只存四条。在 MSA2 内对比，key 条数和每个索引头的打分次数为池化前的 1/4 |
+| 索引缓存沿序列的条数 | 每词元存一个索引 key | [每四个连续位置合成一个索引 key](#%E4%B8%BB%20KV%20%E9%80%90%E8%AF%8D%E5%85%83%E4%BF%9D%E7%95%99%EF%BC%8C%E7%BA%BF%E7%B4%A2%E8%BF%98%E4%BC%9A%E6%BC%8F%E6%8E%89%E5%90%97%EF%BC%9F)，完整块的 key 条数和每个索引头的点积次数都是池化前的 1/4 |
 
-V4 预览版的 CSA 把相邻位置的主 KV 也合成摘要。MSA2 保留主注意力对入选块中各词元的直接访问，沿序列合并的是选块用的索引。某词元的主 KV 来自本层输入，其中可能已有前面层汇集的上下文。把选中的 KV 搬进连续缓冲区时，K 的 [RoPE](#RoPE%20%E6%80%8E%E6%A0%B7%E6%8A%8A%E4%BD%8D%E7%BD%AE%E5%86%99%E8%BF%9B%E5%88%86%E6%95%B0%EF%BC%9F)仍对应词元原来的位置。
+V4 预览版的 CSA 把相邻位置的主 KV 合成摘要。MSA2 只沿序列压缩索引，入选块中各词元的主 KV 仍可按原位置读取。上表的两个四分之一分别数主 KV 每位置的元素和索引沿序列的条数，比较的是两笔不同的载荷。
 
-MSA2 论文图 13 的 FP8 prefill 4.48 倍和 decode 8 倍，是各自头配置下相对 MSA 的稀疏注意力内核有效 TFLOP/s。这些报告缺少同条件下几种结构的检索质量对照，整模型吞吐也要在匹配的服务负载下另测。[活跃 KV 放到 SSD 后，怎样赶上解码？](#%E6%B4%BB%E8%B7%83%20KV%20%E6%94%BE%E5%88%B0%20SSD%20%E5%90%8E%EF%BC%8C%E6%80%8E%E6%A0%B7%E8%B5%B6%E4%B8%8A%E8%A7%A3%E7%A0%81%EF%BC%9F)接着看这些入选块怎样及时送到计算层。
+MSA2 论文图 13 用各自的头配置比较稀疏注意力内核。按有用的注意力计算量折算成每秒浮点运算，FP8 下 MSA2 是 MSA 的 4.48 倍（prefill）和 8 倍（decode）。长上下文检索质量和整模型吞吐仍需在同一应用负载下比较。[活跃 KV 放到 SSD 后，怎样赶上解码？](#%E6%B4%BB%E8%B7%83%20KV%20%E6%94%BE%E5%88%B0%20SSD%20%E5%90%8E%EF%BC%8C%E6%80%8E%E6%A0%B7%E8%B5%B6%E4%B8%8A%E8%A7%A3%E7%A0%81%EF%BC%9F)接着看这些入选块怎样及时送到计算层。
 
 ### 压缩之后，哪些决定仍要交给服务和应用？
 
@@ -1656,7 +1663,7 @@ MSA2 论文图 13 的 FP8 prefill 4.48 倍和 decode 8 倍，是各自头配置�
 > - **GQA 对照、MLA 的低秩 KV latent、矩阵吸收、RoPE 解耦与 query latent 边界（“长上下文的注意力成本由哪三个量决定？”“DeepSeek-V3 的 MLA……”各小节）：** DeepSeek-V2 技术报告 v5（2024-06-19），§2.1.1–2.1.4、式 (1)–(19)，[arXiv HTML](https://arxiv.org/html/2405.04434v5)。
 > - **V3 的 MLA 投影关系与配置 $d_c=512$、$d_R=64$、61 层（“DeepSeek-V3 实际缓存多少？”）：** DeepSeek-V3 Technical Report arXiv v2，投影关系见 [§2.1.1](https://arxiv.org/html/2412.19437v2#S2.SS1.SSS1)（投影式未写入 RMSNorm），超参数见 [§4.2](https://arxiv.org/html/2412.19437v2#S4.SS2)。
 > - **`naive`/`absorb` 两条路径、latent RMSNorm、`pe_cache` 与 `k_cache/v_cache`（“DeepSeek-V3 实际缓存多少？”）：** 官方 [DeepSeek-V3 `inference/model.py`](https://github.com/deepseek-ai/DeepSeek-V3/blob/9b4e9788e4a3a731f7567338ed15d3ec549ce03b/inference/model.py)：默认 `attn_impl="absorb"` 见[构造参数](https://github.com/deepseek-ai/DeepSeek-V3/blob/9b4e9788e4a3a731f7567338ed15d3ec549ce03b/inference/model.py#L17-L22)，两条路径的缓存与前向见[L430–L495](https://github.com/deepseek-ai/DeepSeek-V3/blob/9b4e9788e4a3a731f7567338ed15d3ec549ce03b/inference/model.py#L430-L495)；commit `9b4e9788e4a3a731f7567338ed15d3ec549ce03b`，核对日期 2026-11-12。
-> - **DSA 的索引器分数、top-k、基于 MLA 的构造与索引器训练（“DeepSeek-V3.2 的 DSA……”各小节）：** DeepSeek-V3.2 技术报告 v1（2025-12-02），§2.1、§2.1.1、§2.3，[arXiv HTML](https://arxiv.org/html/2512.02556v1)；截至 2026-11-06 仍只有 v1。KL 目标 $p$ 的构造、输入 `detach` 与损失分工来自报告；把 `main attention scores` 解释为注意力权重是本文按概率语义的理解。dense 加掩码的参考实现：[DeepSeek-V3.2-Exp `inference/model.py`](https://github.com/deepseek-ai/DeepSeek-V3.2-Exp/blob/87e509a2e5a100d221c97df52c6e8be7835f0057/inference/model.py#L435)，commit `87e509a2e5a100d221c97df52c6e8be7835f0057`（2026-11-06），只用于核对推理路径，不作训练证据。
+> - **DSA 的索引器分数、top-k、基于 MLA 的构造与索引器训练（“DeepSeek-V3.2 的 DSA……”各小节）。** DeepSeek-V3.2 技术报告 v1（2025-12-02），§2.1、§2.1.1、§2.3。KL 目标 $p$ 的构造、输入 `detach` 与损失分工来自报告，文中的 `main attention scores` 按概率语义解释为注意力权重。参考实现的索引器和主注意力都在取已选 KV 前应用 RoPE，参考实现也给出了 dense 加掩码的计算路径。报告开头带限定条件的阈值是教学例。[技术报告](https://arxiv.org/html/2512.02556v1) · [DeepSeek-V3.2-Exp 索引器](https://github.com/deepseek-ai/DeepSeek-V3.2-Exp/blob/87e509a2e5a100d221c97df52c6e8be7835f0057/inference/model.py#L457-L487) · [主注意力](https://github.com/deepseek-ai/DeepSeek-V3.2-Exp/blob/87e509a2e5a100d221c97df52c6e8be7835f0057/inference/model.py#L557-L605)。
 > - **CSA/HCA 的压缩公式、共享 KV MQA、局部 SWA 与未完成尾部（“CSA 怎样每 4 个位置写出一条重叠摘要？”“HCA……”“局部窗口与未完成的尾块……”）：** DeepSeek-V4 预览技术报告 v1（2026-04-26），CSA 重叠双流见 §2.3.1 式 (9)–(12)，HCA 非重叠压缩见 §2.3.2 式 (20)–(23)，压缩率与共享 KV MQA 见 §2.3.2，SWA 与尾部状态见 §2.3.3、§3.5.1，[arXiv HTML](https://arxiv.org/html/2606.19348v1)。
 > - **Lightning Indexer、独立索引 key、top-k 后主 KV 重新打分、逐头输出与输出投影（“Lightning Indexer……”“主注意力……”）：** V4 报告 v1，§2.3.1 式 (13)–(19)、§2.3.3 式 (27)，含共享 KV 兼作 K/V、末 64 维 RoPE、逆 RoPE 与 attention sink。官方 Pro 参考实现 [`Indexer`](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/inference/model.py#L380-L430)、[`Attention`](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/inference/model.py#L432-L543)、[`Block.forward`](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/inference/model.py#L688-L693)：核对 latent RMSNorm、索引掩码、组末条目可读性、decode 组末先写 $K^I$ 再写 $C$ 的顺序、量化模拟、逆旋转，以及注意力输入先经 mHC 读出再过 `attn_norm`（2026-11-12）。
 > - **V4 的训练阶段与 FP4 QAT（“主注意力……”末段）：** V4 报告 v1，§4.2.2、§5.2.1；未公开完整的索引器损失或 `detach` 配方。
@@ -1664,8 +1671,8 @@ MSA2 论文图 13 的 FP8 prefill 4.48 倍和 decode 8 倍，是各自头配置�
 > - **异构状态分区、前缀命中、尾部重算与三种 SWA 磁盘策略（“服务引擎怎样命中、恢复和回收这些异构状态？”）：** V4 报告 v1 [§3.5.1](https://arxiv.org/html/2606.19348v1#S3.SS5.SSS1)（按层变化的压缩 KV、独立索引器、固定状态池）与 [§3.5.2](https://arxiv.org/html/2606.19348v1#S3.SS5.SSS2)（未完成压缩尾部重算，完整/周期/零 SWA 磁盘缓存）。C4 重叠状态与独立索引压缩器状态的存在由参考实现的 [C4 `Compressor`](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/inference/model.py#L279-L359) 与 [索引器的 `Compressor`](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/inference/model.py#L380-L421) 核对；这不代表论文披露了它们的磁盘布局。
 > - **服务框架的 V4 状态页与分块（“分页池按什么粒度分配？”）：** vLLM commit `c64134cbc4f67f6ce348050d877d5d5475d79a75` 的 [`compressor.py` L1463–L1525](https://github.com/vllm-project/vllm/blob/c64134cbc4f67f6ce348050d877d5d5475d79a75/vllm/models/deepseek_v4/compressor.py#L1463-L1525)（C4/C128 状态页 `block_size` 与共享物理张量，2026-11-12）；另见 vLLM 快照 `86564975c5a5ba96b0bea94708101480ca18a2cd` 的 [attention.py](https://github.com/vllm-project/vllm/blob/86564975c5a5ba96b0bea94708101480ca18a2cd/vllm/models/deepseek_v4/attention.py)、[compressor.py](https://github.com/vllm-project/vllm/blob/86564975c5a5ba96b0bea94708101480ca18a2cd/vllm/models/deepseek_v4/compressor.py)，SGLang 快照 `91fd6756e773ab857d5f6ddf3876fead1992b29b` 的 [deepseek_v4.py](https://github.com/sgl-project/sglang/blob/91fd6756e773ab857d5f6ddf3876fead1992b29b/python/sglang/srt/models/deepseek_v4.py)（2026-11-06）。均为代码核对，不是本机运行或性能实测。
 > - **相位现象与控制实验（“压缩块的位置为什么会造成周期性弱点？”）：** Zhu et al., “Periodic Weak Spots: Phase Sensitivity from Chunked KV-Cache Compression,” arXiv v1（2026-09-28），§2.1 的 16 个 filler 长度代码补全，§2.2 的 128K/16K NIAH 与各 checkpoint 相位差，§3.2 的压缩步长与 Qwen3-0.6B 控制，§4.1 的 KV 头/层干预，附录 E.6 的 V4-Flash-Base 整层输出替换（每个来源相位组 256 个评测 prompt），附录 F 的 W8/S8 指标，[arXiv PDF](https://arxiv.org/pdf/2609.36322v1)；2026-11-12 打开核对图、表与正文。论文实验不是本地复现。
-> - **相位补测。** Zhu 等在 ICLR 2027 投稿的公开回复中说明记录间填充的控制和两种 checkpoint 的相位差，另给出 BABILong 的前缀变化协议与 qa2 结果。[记录间填充（2026-11-16）](https://openreview.net/forum?id=2dhoYgHiC2&noteId=r1JGqyeYH7) · [八前缀评测协议](https://openreview.net/forum?id=2dhoYgHiC2&noteId=OOuxXSrAgR) · [BABILong 补测（2026-11-19）](https://openreview.net/forum?id=2dhoYgHiC2&noteId=fDWHWLllfZ)
-> - **MSA 与 MSA2 的主 KV、选择粒度和索引，索引池化的相位诊断与五层干预。** 初版 MSA §3.1、§5.4 图 5 给出分组选择、块大小和头数。MSA2 §2.1–2.2、§3.1、§3.4 表 6 和图 10 对应两类状态、prefill 测量与续训，§4.2.4 图 13 比较内核，附录 F 图 26–28 和表 11 给出相位实验。M4 技报 §2.1 对应 M4 的 MSA2 配置。[MSA v2（2026-06-12）](https://arxiv.org/html/2606.13392v2) · [MSA2 v1（2026-12-04）](https://arxiv.org/html/2612.07395v1) · [MiniMax-M4 技术报告（2026-12-03 仓库修订）](https://github.com/MiniMax-AI/MiniMax-M4/blob/8ec83a291b93a335f62850d78fb46895af75c4b7/docs/MiniMax_M4_Technical_Report.pdf)。
+> - **相位现象的后续讨论。** [记录间填充](https://openreview.net/forum?id=2dhoYgHiC2&noteId=r1JGqyeYH7) · [八前缀评测协议](https://openreview.net/forum?id=2dhoYgHiC2&noteId=OOuxXSrAgR) · [BABILong 补测](https://openreview.net/forum?id=2dhoYgHiC2&noteId=fDWHWLllfZ)。
+> - **MSA 与 MSA2 的主 KV、块选择和索引池化。** 初版 MSA §3.1、§5.1、附录 A 图 5 给出分组选择和实验配置。MSA2 §2.1–2.2、§3.1–3.2 对应两类状态与打分，§3.4 式 17、表 6、图 10 分别对应池化、prefill 测量与续训。§4.2.4 图 13 比较内核，附录 F 图 26–28 和表 11 给出相位诊断和五层干预。M4 技报 §2.1 对应 M4 的 MSA2 配置。等权池化的分数及逐题全对的计数是教学例。[MSA v2（2026-06-12）](https://arxiv.org/html/2606.13392v2) · [MSA2 v1（2026-12-04）](https://arxiv.org/html/2612.07395v1) · [MiniMax-M4 技术报告（2026-12-03 仓库修订）](https://github.com/MiniMax-AI/MiniMax-M4/blob/8ec83a291b93a335f62850d78fb46895af75c4b7/docs/MiniMax_M4_Technical_Report.pdf)。
 > - **“KV 约 10%、FLOPs 约 27%”的口径与 2% 基线：** V4 报告 v1，§1 图 1、§2.3.4，[arXiv HTML](https://arxiv.org/html/2606.19348v1)。
 > - **V4.1 与 V4 预览版的架构边界（V4.1-Flash 实例、相位表中的 V4.1 行）：** DeepSeek-V4.1-Flash Technical Report v1（2026-09-17）：§2.2 CED 从最终 encoder hidden states 投影 decoder 全局 KV；§2 开头说明 CSA2 去掉 V4 CSA 的重叠压缩与绝对位置嵌入，其索引 key 由主 KV 投影而来；§2.3.1 跨层 Full/Reindex/Reuse 模式；§2.4.1 Single-Pass mHC；§4.2.1 的 40 层配置中 encoder CSA2 步长 2、decoder CSA2 ratio 1；摘要的 890 bytes/token 是该配置的全局 KV。[arXiv HTML](https://arxiv.org/html/2609.19969v1)；[DeepSeek 官方发布](https://www.deepseek.com/en/news/deepseek-v4-1-flash/)；2026-11-12 打开核对。
 > - **其他模型的公开与未公开架构（“其他模型的长上下文结构能从名字推断吗？”）：** gpt-oss-120b 的 [`config.json`](https://huggingface.co/openai/gpt-oss-120b/blob/b5c939de8f754692c1647ca79fbf85e8c1e70f8a/config.json) 与 [`gpt_oss/torch/model.py` L176–L241](https://github.com/openai/gpt-oss/blob/277020131d524f06bed5f66b694a92ed7f6e5224/gpt_oss/torch/model.py#L176-L241)（64 查询头、8 KV 头、128 窗口、隔层滑窗；2026-11-11）；[GPT-4 Technical Report v6 §2](https://arxiv.org/html/2303.08774v6#S2)；[Claude Opus 5 System Card §1 导言](https://www-cdn.anthropic.com/b514064af1408018e64b1ad24e7d5e75850b4ffd/Claude%20Opus%205%20System%20Card.pdf#page=10)。
@@ -8422,19 +8429,19 @@ clipped surrogate (裁剪代理目标) 取未裁剪项和裁剪项中较小的�
 
 多次复用一批轨迹时，旧概率很低的词元稍被上调，概率比就容易越界。若越界的是触发有效回查的词元，只要它停在平台上，这份正优势就无法推动更新。MiniMax-M1 的早期训练遇到了这种情况。
 
-MiniMax-M4 沿用 Clipped Importance Sampling Policy Optimization (裁剪重要性采样权重的策略优化，CISPO)，给概率比设上限 $c$。记 $p_\theta$ 为当前策略给已采样词元的概率，单项目标为
+MiniMax-M4 沿用 Clipped Importance Sampling Policy Optimization (裁剪重要性采样权重的策略优化，CISPO)。它给概率比设上限 $c$，把截过的比值用作当前对数概率的梯度权重。沿用回答 D 的优势 $\hat A_i$，记 $p_\theta$ 为当前策略在同一前缀上给已采样词元的概率，最大化的单项目标为
 
 $$
 \operatorname{sg}\!\left[\min(\rho_{i,t},c)\right]\hat A_i\log p_\theta.
 $$
 
-$\operatorname{sg}$ 表示 stop-gradient (停止梯度)。每次重新计算权重，求导时把它当常数。沿用 D，若把演示上限也设为 `1.20`，$\rho=1.30$ 时，`14` 仍有约 $1.697\nabla_\theta\log p_\theta$ 的更新信号，原裁剪目标在这一点已停推。截断权重会给重要性加权的梯度估计引入偏差。M4 技报缺少同规模、同配置的 GRPO 对照。
+$\operatorname{sg}$ 表示 stop-gradient (停止梯度)。每次重新计算权重，求导时把它当常数，梯度仍沿 $\log p_\theta$ 回传。把演示上限也设为 `1.20`，$\rho=1.30$ 时，`14` 仍有约 $1.697\nabla_\theta\log p_\theta$ 的更新信号。截短大的概率比会给重要性加权的梯度估计引入偏差。M4 技报未提供同规模、同配置的 GRPO 对照。
 
 #### 同一份权重为什么会算出不同概率？
 
 若推理引擎负责采样，训练引擎负责重算，光同步权重还不够。假如 D 的 `14` 采样时概率是 `0.20`，训练端在权重尚未更新时就算出 `0.21`，比值已是 `1.05`。差异可能来自量化舍入、算子融合或浮点归约顺序。分数稍变，还可能让稀疏注意力的 top-k 选到不同的块。
 
-Forge V2.0 先让各引擎的计算结果不随批次切分变化，再逐模块对齐量化和内核，让同权重、同前缀的前向结果逐位一致。例如，训练侧复用推理用的 MegaMoE 内核。作者报告，对齐后的端到端 RL 效率是未对齐时的 95.64%。异步队列中的轨迹仍可能来自更早的权重，需要另查采样快照的版本。
+Forge V2.0 先让各引擎在改变批次大小或切分方式时给出相同结果，再逐模块对齐量化和内核，让同权重、同前缀的输出分布逐位一致。例如，训练侧复用推理用的 MegaMoE 内核。作者报告，对齐后的端到端 RL 效率是未对齐时的 95.64%。计算对齐后，异步队列仍可能交来更早权重生成的轨迹，查概率比时还要对上采样快照的版本。
 
 ### KL 项和完整目标函数怎样写？
 
@@ -8572,11 +8579,11 @@ $$
 
 #### 工具任务还要看交互轮数
 
-螺丝题一次作答就结束。多轮任务只罚思考词元时，模型可以少想一点就调用工具，之后花更多轮次来修正。直接按绝对长度扣分时，长轨迹还可能一起扣满，奖励就区分不了各自的额外开销。
+螺丝题一次作答就结束。多轮任务若只罚整条轨迹的思考词元数，模型可以把每轮思考压短，剩下的工作靠反复调用工具和修订完成。交互轮数也会花时间。直接按绝对长度扣分时，长轨迹还可能一起碰到扣分上限，奖励就很难区分它们各自多花了多少。
 
 M4 在思考词元数之外加罚交互轮数。在同题、同一推理档位内，分别取两种成本的低分位数作参照，只罚超出的部分。两项扣分相加后封顶。若成功得 `1`、失败得 `0`，总扣分上限设在 `1` 以下，扣分最多的成功轨迹依然排在失败轨迹前。
 
-M4 技报图 16 从同一检查点出发，对比只罚思考长度和两项都罚。联合惩罚减少了轮数，留给每轮的生成反而更多。在 DeepSWE v1.1 的 mini-SWE-agent 和 OpenCode 设置中，各推理档位的通过率均提高，输出词元约为原先的 80%。
+M4 技报图 16 从同一检查点出发，对比只罚思考长度和两项都罚。训练中，联合惩罚使轮数减少、每轮生成的词元增多，整条轨迹仍缩短了。在 DeepSWE v1.1 的 mini-SWE-agent 和 OpenCode 设置中，各推理档位的通过率均提高，输出词元约为原先的 80%。
 
 ### DeepSeek-R1-Zero 与最终 R1 走了哪两条训练线？
 
@@ -8664,29 +8671,31 @@ OPD 是否一定比直接做 GRPO 划算？2026-11-05 的一篇预印本在 Qwen
 
 ##### 实例：MiniMax-M4 怎样合并领域专家？
 
-把各领域样本混合做 RL 时，螺丝题写完就能判分，工具任务却要等多轮交互完成。同步批次会等最慢的轨迹。上面的 V4 配方先分域训练，再用全词表蒸馏整合各域能力。即使复用教师的末层表示，训练仍要为每个位置重建整张词表分布。
+把各领域样本混合做 RL，可以直接训练一个模型。螺丝题写完就能判分，多轮工具任务要等到交互结束，不同任务还各有环境和评分规则。同步采样的批次会等最慢的轨迹。上面的 V4 配方先分域训练，再用全词表蒸馏合并各域能力，即使复用教师的末层表示，训练时仍要重建每个位置的词表分布。
 
-M4 同样先分域训练。技报为最终配方列出覆盖 7 个以上领域的 28 条训练轨道。各轨道从同一个 SFT 检查点起步，按本域任务、环境和奖励做 RL，部分轨道还搭配领域 SFT。每条轨道产出一套能独立运行的模型权重，为合并阶段提供教师。
+M4 同样先分域训练。技报列出的最终教师组合来自覆盖至少 7 个领域的 28 条训练轨道。每条轨道从同一个 SFT 检查点起步，拿本领域的任务和判分规则单独做 RL，部分轨道还搭配领域 SFT。例如，代码轨道可以用测试通过与否给一条改代码的轨迹打分。训练出的每份检查点都是一套能独立运行的模型，可供下一阶段选作教师。
 
-在 multi-teacher on-policy distillation (多教师在策略蒸馏，MOPD) 的每个阶段，选定的教师权重保持冻结。学生自己运行任务，每条轨迹交给对应领域的一个教师。教师用学生走过的前缀做批量前向评分，前缀里也包含当时的工具返回和环境观察。
+在 multi-teacher on-policy distillation (多教师在策略蒸馏，MOPD) 中，学生自己运行任务，记录每个采样词元及其采样概率。按任务领域挑一个教师，教师的权重在这一阶段保持冻结。教师看同一段学生前缀，连同当时的工具返回和环境观察，在一次批量前向中给学生实际选择的词元评分。教师可以在下一阶段换成同领域更新的检查点。
 
-教师仍需用词表做概率归一化。M4 在每个位置只回传已采样词元的对数概率，省去了存储、传输整张教师分布以及训练端的全词表 KL 求和。V4 保留全词表求和，减少抽一个词元估计梯度带来的方差。两份报告缺少同模型、同预算的两种评分对照。
+M4 的教师仍要用词表归一化来算概率，但每个位置只交回学生实际采到的词元的对数概率。教师不用再运行一条轨迹，训练侧也省去了存储、传输整张教师分布和逐位置计算全词表 KL 的开销。代价是用采样词元估计训练信号会引入方差。V4 和 M4 的报告未在同一模型、同一预算上比较两种评分配方。
 
-假设采到 D 的 `14` 时，学生采样快照给它 `0.20`，教师在同一前缀给它 `0.80`。教师减去采样快照的对数概率，差值为 $\ln(0.80/0.20)\approx1.386$，表明教师更倾向于这个词元。固定前缀，未裁剪的差值按采样快照的分布取平均，等于该快照到教师的反向 KL 取负。M4 把差值裁剪到设定区间，再用作 [CISPO](#%E8%B6%8A%E8%BF%87%E8%A3%81%E5%89%AA%E4%B8%8A%E7%95%8C%E5%90%8E%EF%BC%8C%E8%AF%8D%E5%85%83%E8%BF%98%E8%83%BD%E6%8F%90%E4%BE%9B%E6%A2%AF%E5%BA%A6%E5%90%97%EF%BC%9F) 的逐词元优势。概率比仍由当前学生和采样快照计算。
+回到 D 的答案 `14`。设生成轨迹的学生快照给它的概率 $p_{\rm roll}=0.20$，教师在同一前缀给出 $p_E=0.80$。两者的对数概率差为 $\log p_E-\log p_{\rm roll}=\ln(0.80/0.20)\approx1.386$。正值表示教师更偏向选这个词元。固定前缀时，按采样分布对原始差值取期望，等于采样策略到教师的反向 KL 取负。
+
+M4 先给这个差值设上下界，再把它作为 [CISPO](#%E8%B6%8A%E8%BF%87%E8%A3%81%E5%89%AA%E4%B8%8A%E7%95%8C%E5%90%8E%EF%BC%8C%E8%AF%8D%E5%85%83%E8%BF%98%E8%83%BD%E6%8F%90%E4%BE%9B%E6%A2%AF%E5%BA%A6%E5%90%97%EF%BC%9F) 的逐词元优势，替代前面螺丝题按结果奖励算出的组内优势。当前学生重算同一词元的概率 $p_\theta$，用 $\rho=p_\theta/p_{\rm roll}$ 决定本次更新权重。裁剪优势和限制概率比是两步，更新时梯度只沿当前学生的对数概率回传。
 
 ~~~mermaid
 %%{init: {"theme": "neutral", "themeVariables": {"fontSize": "17px", "fontFamily": "PingFang SC, Microsoft YaHei, sans-serif"}, "htmlLabels": false, "flowchart": {"nodeSpacing": 36, "rankSpacing": 24, "padding": 10, "wrappingWidth": 320, "curve": "linear"}}}%%
 flowchart TD
     accTitle: M4 蒸馏中谁采样、谁给分、谁更新
-    accDescr: 学生采样快照生成主轨迹并保存概率。冻结教师和当前学生在同一前缀上给同一个已采样词元评分。用教师概率和采样概率计算优势，用当前概率和采样概率计算权重。更新当前学生，再同步权重供后续采样。辅助调用的生成词元与主策略词元分开。
+    accDescr: 学生采样快照生成主轨迹并保存概率。按领域选出的冻结教师和当前学生都在同一前缀上给已采样词元评分。教师与采样快照的对数概率差给出优势，当前学生与采样快照的概率比给出权重。辅助调用只提供上下文。更新当前学生后，把权重同步给后续采样。
     Roll["学生采样快照<br/>生成主轨迹，保存采样概率"]
-    Aux["摘要等辅助调用<br/>结果可作上下文<br/>生成词元不计入训练"]
-    Trace["前缀（含工具返回）<br/>已采样词元及采样概率"]
-    Expert["按领域选冻结教师<br/>批量做前向评分"]
-    Student["当前学生<br/>重算该词元的概率"]
-    Advantage["教师与采样概率的对数差<br/>裁剪为逐词元优势"]
-    Weight["当前概率 ÷ 采样概率<br/>设上限，停止权重梯度"]
-    Update["优势和权重乘当前对数概率<br/>对当前学生求梯度并更新"]
+    Aux["工具返回、辅助摘要<br/>进入上下文"]
+    Trace["主策略采样的词元<br/>及其前缀、采样概率"]
+    Expert["匹配领域的冻结教师<br/>给该词元的对数概率"]
+    Student["当前学生<br/>在同一前缀重算概率"]
+    Advantage["教师与采样快照的对数概率差<br/>裁剪为逐词元优势"]
+    Weight["当前概率 ÷ 采样概率<br/>给权重设上限并停梯度"]
+    Update["优势 × 权重 × 当前对数概率<br/>求梯度，更新当前学生"]
     Next["给后续采样同步权重"]
     Roll --> Trace
     Aux -.-> Trace
@@ -8700,14 +8709,14 @@ flowchart TD
     Update -.-> Next
 ~~~
 
-**长轨迹从哪里开始练。** 一开始就用较大的生成上限，更新可能要等长尾生成并给后段词元评分。学生早先一次不同的工具操作还可能改变后续观察。作者认为，教师在自己较少遇到的后段状态上评分容易失准。M4 先限长采样并评分，例如从 32K 词元起步。短前缀训练收敛后，再为末段有检查或收尾动作的领域扩到 64K 或 128K。
+从第一轮就允许学生跑完很长的轨迹，更新可能要等长尾任务生成完并给后段词元评分。学生早先一次不同的工具操作还可能改变后续观察，教师在自己较少遇到的后段状态上容易评分失准。这是作者为分阶段训练提出的解释。M4 先限制执行长度，例如只让学生走到 32K 词元，教师也只为这段前缀评分。短前缀训练收敛后，再为末段有检查或收尾动作的领域扩到 64K 或 128K。
 
 图 19 在 DeepSWE v1.1、ProgramBench 和 AutomationBench 上以从头跑全长的 MOPD 作对照。短前缀阶段用约 10%–15% 的全长加速卡时，弥合学生起点与教师之间约 80% 或更多的分差。扩长后，学生接近或略超各自的教师，累计卡时不超过全长预算的 40%。全长组耗费的卡时超过分阶段方案的 2.5 倍，在 DeepSWE v1.1 和 ProgramBench 上仍低于教师。
 
 这组对照只计合并阶段的卡时。要判断先分域训练再合并是否比混合 RL 划算，还需要计入教师训练的同预算对照。作者也报告，不同教师的行为可能冲突，合并模型在一些领域达不到单域教师的成绩或词元效率。
 
 > [!info]- Forge V2.0 怎样组织教师评分和学生更新？
-> - 研发期间，一次合并运行可有 40 多个教师参与评分。给每个教师独占一组实例，流量少的领域会空置加速卡。Forge 让教师共享评分实例，切换时传输同源检查点之间压缩过的权重差量。
+> - 研发中训练、替换的教师多于最终组合，一次合并运行可有 40 多个教师参与评分。给每个教师独占一组实例，流量少的领域会空置加速卡。Forge 让教师分时使用评分实例，切换时传输同源检查点之间压缩过的权重差量。
 > - 把所有推理调用都当成策略动作，会把上下文压缩、摘要等辅助调用也记进训练。AFlow 在网关区分主策略回合和辅助调用，策略损失只用主策略生成的词元。
 > - FP32 主权重的小更新在确定性舍入后可能仍落在同一个 FP4 档位，采样模型就感受不到变化。Forge 按领域试验从高精度 SFT 主权重初始化，或在同步 FP4 权重时用 stochastic rounding (随机舍入)，让小更新也有机会改变采样端的量化值。
 
@@ -8769,7 +8778,7 @@ TRL 的 GRPO 指南提供了用 `GRPOTrainer`、提示数据集和数学准确�
 > - **DeepSeek-V4 的 GRM、多教师 OPD 与 MoE 路由（“R1-Zero 与最终 R1”末段；“OPD”小节）。** DeepSeek-AI, *DeepSeek-V4: Towards Highly Efficient Million-Token Context Intelligence*（arXiv:2606.19348v1；§2.1、§4.2.1、§5.1.1–5.1.2、§5.2.2），[v1 HTML](https://arxiv.org/html/2606.19348v1)。初始 MoE 层的词元 ID 哈希路由、specialist 阶段 SFT+GRPO、难验证任务的 rubric-guided GRM、学生前缀上的多教师 reverse KL 与全词表 logits 蒸馏及其缓存实现。V4-Pro [固定版本 Gate 实现](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/inference/model.py#L546-L584)区分按词元 ID 查表与按当前表示打分选 expert 的路径，具体层数由配置决定。
 > - **OPD 与 GRPO 的计算效率（Qwen3 预算对照）。** Liu et al., *Unpacking the Compute Efficiency of Strong-to-Weak OPD against GRPO*（arXiv:2611.08453v1，2026-11-05；§4–§6、Appendix E），[v1 HTML](https://arxiv.org/html/2611.08453v1)。外部教师与 self-GRPO 教师的 Qwen3 实验、多域 specialist 合并的总 FLOPs；预印本证据。
 > - **CISPO 的动机和重要性权重上限（“概率比”）。** MiniMax，arXiv v1，2025-06-16，§3.1、式 4–5、图 2。罕见词元在复用采样时的梯度损失来自作者的早期训练实验。[MiniMax-M1: Scaling Test-Time Compute Efficiently with Lightning Attention](https://arxiv.org/html/2506.13585v1#S3.SS1)
-> - **M4 的领域 RL、CISPO、长度与轮数惩罚、冻结教师打分及阶段扩长（“概率比”“回答长度”和 M4 实例）。** MiniMax，2026-12-03 修订 `8ec83a2`，§6.2.1–6.2.3、式 21–22、图 16、§6.3.1–6.3.5、式 32–34、图 19、§7。图 19 的预算均为合并阶段的加速卡时。[MiniMax-M4: Scaling Model Intelligence Under Compute Constraints](https://github.com/MiniMax-AI/MiniMax-M4/blob/8ec83a291b93a335f62850d78fb46895af75c4b7/docs/MiniMax_M4_Technical_Report.pdf)
+> - **M4 的领域 RL、CISPO、长度与轮数惩罚、冻结教师打分及阶段扩长（“概率比”“回答长度”和 M4 实例）。** MiniMax，2026-12-03 修订 `8ec83a2`，§6.2.1 表 1 为教师来源，§6.2.2 式 21–22 为裁剪目标，§6.2.3 式 28–31 与图 16 为联合惩罚，§6.2.4 为领域判分。§6.3.1–6.3.5、式 32–34、图 19 对应采样词元评分与阶段扩长，图 19 只计合并阶段卡时。§7 说明合并后的能力和效率折损。[MiniMax-M4: Scaling Model Intelligence Under Compute Constraints](https://github.com/MiniMax-AI/MiniMax-M4/blob/8ec83a291b93a335f62850d78fb46895af75c4b7/docs/MiniMax_M4_Technical_Report.pdf)
 > - **训推逐位对齐和 MOPD 的运行条件（“概率比”和 M4 实例）。** MiniMax，2026-12-04。“Bitwise Rollout–Training Alignment with Minimal Overhead”给出端到端效率比，“Eliminating the Rollout Long Tail with Semi-Async + Fast MegaEngine”解释策略滞后。“Checkpoint Service and MOPD Expert Hot-Switching”“AFlow”“MOPD Consolidation”“FP4 Recipe”交代评分与同步。[Forge V2.0: Cluster-Scale Agentic RL Systems and Algorithms Behind MiniMax M4](https://www.minimax.io/blog/forge-v2)
 > - **TRL 配置（实例小节）。** Hugging Face [TRL `v1.18.2` 发布记录](https://github.com/huggingface/trl/releases/tag/v1.18.2)（2026-11-19，截至 2026-11-25 为最新发布版）及其 [`grpo_config.py`](https://github.com/huggingface/trl/blob/v1.18.2/trl/trainer/grpo_config.py)、[`grpo_trainer.py`](https://github.com/huggingface/trl/blob/v1.18.2/trl/trainer/grpo_trainer.py#L3344-L3357)（DAPO loss 分支的全局词元归约）、[`async_grpo_trainer.py`](https://github.com/huggingface/trl/blob/v1.18.2/trl/trainer/async_grpo_trainer.py#L1812-L1850)（丢弃合计奖励全相同的组）。2026-11-25 核对。
 > - **verl 配置（实例小节）。** [verl `v0.9.1` 发布记录](https://github.com/verl-project/verl/releases/tag/v0.9.1)（2026-09-20，截至 2026-11-25 仍为最新发布版）、[通用 PPO trainer 配置](https://github.com/verl-project/verl/blob/v0.9.1/verl/trainer/config/ppo_trainer.yaml)、[actor 配置](https://github.com/verl-project/verl/blob/v0.9.1/verl/trainer/config/actor/actor.yaml)、[GRPO 结果优势实现](https://github.com/verl-project/verl/blob/v0.9.1/verl/trainer/ppo/core_algos.py)。实际训练还须检查所用 recipe 的覆盖值。
@@ -8780,7 +8789,7 @@ TRL 的 GRPO 指南提供了用 `GRPOTrainer`、提示数据集和数学准确�
 
 ### 骨架：按证据来源分级
 
-程序能查 build 73 的引用行号，审阅者还要判断原文是否支持诊断。若模型预测某条提示词会更好，能据此安排试跑顺序。三种分数各回答一个问题。RSI-Anything v1 把递归自我改进（recursive self-improvement, RSI）中的证据按来源分四类。编号帮助追查分数怎样得来，结果能支撑多强的结论还要看检验覆盖和对照条件。
+程序能查 build 73 的引用行号，审阅者还要判断原文是否支持诊断。若模型预测某条提示词会更好，可以据此安排试跑顺序。RSI-Anything v1 把 recursive self-improvement (递归自我改进，RSI) 中的证据按来源分四类。编号帮助追查分数怎样得来，检验覆盖和对照条件决定它能说明什么。
 
 | 级别 | 代表什么 | 还需要什么外部检查 |
 |---|---|---|
@@ -8793,12 +8802,12 @@ TRL 的 GRPO 指南提供了用 `GRPOTrainer`、提示数据集和数学准确�
 
 同一类证据也可能被用于不同阶段。RSI-Anything 用 update data 构造候选，gate data 决定开发循环里保留哪版，held-out audit set (留出审计集) 留到最终报告。前两份数据都影响了选版，按本主线的[独立验收口径](#%E5%BC%80%E5%8F%91%E8%AF%81%E6%8D%AE%E4%B8%8E%E7%8B%AC%E7%AB%8B%E9%AA%8C%E6%94%B6)属于开发证据。第三份才适合报告选定后在独立样本上的表现。
 
-训练日志和阶段评测能帮助团队决定下一轮改哪一项。当数据、算力和人工工作同时变化，仅靠成品分数难以分辨模型助研的贡献。
+研发团队可以从训练日志和阶段评测中找出失败，再调整数据或训练流程。如果让早期模型参与这些工作，怎样知道它带来了多大收益？当数据、算力和人工工作同时变化，成品分数只给出这些变化叠加后的结果。
 
 > [!info] 实例：早期 MiniMax-M4 参与研发（2026-12-04）
-> MiniMax 披露，早期 M4 参与了 RL 训练数据构造、训练监控和基础设施优化。M4 后训练研发期间，借助早期版本迭代本代和后续模型所用算力约占研发总算力的 15%。成品 M4 的 Posttrain Bench v1.2 得分为 38.2。
+> MiniMax 披露，在 M4 后训练研发期间，团队用早期 M4 参与强化学习数据的构造、训练监控和基础设施优化。按发布文的口径，借助早期版本迭代本代与后续模型所用的算力，约占该阶段研发总算力的 15%。技报还给出发布版 M4 在 Posttrain Bench v1.2 上的内部评估分数 38.2。
 >
-> 算力占比说明投入，基准分说明成品在测试任务上的表现。要量出助研的净贡献，需要从同一检查点出发，在相同算力和人工预算下比较有无模型助研，再用同一批留出任务验收两组模型。判断哪些改进由模型自主完成，还需要记录每项改动中的人工介入。公开材料缺少这组对照。
+> 要量出助研的净贡献，需要从同一检查点出发，在相同算力和人工预算下比较有无模型助研，再用同一批留出任务验收两组模型。若要判断改进由谁完成，还需要记录每项改动中哪些环节由人负责。公开材料给出了投入占比和成品测评，缺少这组对照及人工介入记录。
 
 如果每项任务都可能改变下一项任务的起点，就用 [EvoLink-Bench 的任务流对照](#%E5%AE%9E%E4%BE%8B%EF%BC%9AEvoLink-Bench%20v1%20%E6%80%8E%E6%A0%B7%E6%B5%8B%E8%B7%A8%E4%BB%BB%E5%8A%A1%E6%9B%B4%E6%96%B0%EF%BC%9F)比较整条流的表现。
 
@@ -9056,7 +9065,7 @@ L2 测学到的办法能否用在新任务上。助手先做几道需要同一�
 > [!example] 案例：月报助手（虚构）
 > 某公司要做一个月报助手。应用先完成授权检查，再把区域销售汇总交给模型，问它：“哪些区域的环比变化率绝对值超过 8%，总额变化了多少？”模型输入包含行号、区域名和两期原始金额；租户隔离和行级权限由应用负责。
 >
-> 销售数据、候选成绩、时延、价格和流量目标都是教学假设。
+> 销售数据、匿名候选的成绩与费用、时延和流量目标都是教学假设。引用实际报价的算例会标明模型和核对日期。
 
 对这个固定问题，用 SQL 或表格公式筛选、合计，再填模板就能逐行复算。若员工还会追问“为什么合计的变化率和各区变化率的平均值不同”，逐种维护答复模板会增加工作量。可以让模型组织说明，应用仍按原规则授权、计算和校验。本例预筛把原始金额交给模型，检验让它承担计算时的表现。
 
@@ -9270,9 +9279,9 @@ $$
 > 100 次尝试无重试，98 份报告内容和结构都通过。推理总费用为 $100\times0.0036=0.36$ 美元，每份成功报告分摊 $0.36/98\approx0.00367$ 美元。直接用单次价格做预算，会把两次失败花的 0.0072 美元漏掉。这里的分摊只涵盖推理费，人工另计。
 
 > [!example] 实例：按 MiniMax-M4 报价分摊缓存后的费用（2026-12-08）
-> 另取一批月报，假设也有 98 份通过内容和结构检查。全部尝试的模型调用累计输入 100 万、输出 10 万词元，含失败和重试。按每百万普通输入 0.80 美元、输出 3.10 美元计，输入全按普通价时，模型费为 $0.80+0.10\times3.10=1.11$ 美元。
+> 月报助手反复提交相同的指令和报告模板时，按普通输入价估算会漏掉缓存读取带来的价差。另取一批月报，假设也有 98 份通过内容和结构检查。全部尝试的模型调用累计输入 100 万、输出 10 万词元，含失败和重试。按每百万普通输入 0.80 美元、输出 3.10 美元计，输入全按普通价时，模型费为 $0.80+0.10\times3.10=1.11$ 美元。
 >
-> 若其中 90 万输入词元按每百万 0.05 美元的缓存读取价结算，其余 10 万输入词元仍按普通价计，模型费为 $0.10\times0.80+0.90\times0.05+0.10\times3.10=0.435$ 美元。这里的 90% 按输入词元数计算，见[缓存生效的用量口径](#%E6%80%8E%E6%A0%B7%E5%88%A4%E6%96%AD%E7%BC%93%E5%AD%98%E7%9C%9F%E7%9A%84%E7%94%9F%E6%95%88%EF%BC%9F)。
+> 假设账单把其中 90 万输入词元按每百万 0.05 美元的缓存读取价计费，其余 10 万按普通价计。输入、输出总量相同，模型费变为 $0.10\times0.80+0.90\times0.05+0.10\times3.10=0.435$ 美元。这里的 90% 是[账单中的缓存读取词元占输入的比例](#%E6%80%8E%E6%A0%B7%E5%88%A4%E6%96%AD%E7%BC%93%E5%AD%98%E7%9C%9F%E7%9A%84%E7%94%9F%E6%95%88%EF%BC%9F)。
 >
 > 沿用成功报告作分母，每份分摊的模型费为 $0.435/98\approx0.00444$ 美元。算完整成本时，把这一批的工具调用、人工复核与本期固定或共享费用加到分子里，再除以 98。
 
@@ -9303,7 +9312,7 @@ $$
 
 > [!info]- 来源
 > - **月报数据、契约边界、预筛和费用。** 总变化率、成功数的上下界和月报案例的预筛费用均由正文的教学数据计算。
-> - **M4 缓存费用实例。** MiniMax 官方价格表，核对 2026-12-08，“LLM”表的 MiniMax-M4 行，单位为美元/百万词元。调用用量、缓存词元占比和通过数是演算假设。[Pricing Overview](https://platform.minimax.io/docs/pricing/overview#llm)
+> - **M4 缓存费用实例（“每份成功报告的完整成本”）。** MiniMax 官方价格表，核对 2026-12-08，“LLM”表的 MiniMax-M4 行分别给出普通输入 0.80、缓存读取 0.05、输出 3.10 美元/百万词元。调用用量、缓存读取词元占比和通过数是演算假设。[Pricing Overview](https://platform.minimax.io/docs/pricing/overview#llm)
 > - **同任务比较、动态模型目录**（“先定比较目标”“硬门槛先于质量比较”）：OpenAI，[Model selection](https://developers.openai.com/api/docs/guides/model-selection)，核对 2026-11-12；“Experiment”建议尽量用相同输入比较，并提醒产品、模型版本、工具和使用限制会影响可用性。只作方法参考，不作跨供应商排名。
 > - **任务化评测与持续追加样例**（“在同一条件下比较候选”）：OpenAI，[Evaluation best practices](https://developers.openai.com/api/docs/guides/evaluation-best-practices)，核对 2026-11-12，“Design task-specific evals”“Continuously evaluate”。页面声明 OpenAI Evals 平台已于 2026-10-31 转为只读、计划 2026-11-30 关闭；本章只引用其评测设计原则。
 > - **结构化输出、函数调用、模型标识与生命周期**（“硬门槛先于质量比较”实例）：OpenAI，[Structured model outputs](https://developers.openai.com/api/docs/guides/structured-outputs)、[List models API](https://developers.openai.com/api/reference/resources/models/methods/list)、[Deprecations](https://developers.openai.com/api/docs/deprecations)，核对 2026-11-12。结构化响应与函数调用是不同接口方式；严格模式支持 JSON Schema 子集；`GET /v1/models` 返回模型标识与已公布的 `shutdown_date`。

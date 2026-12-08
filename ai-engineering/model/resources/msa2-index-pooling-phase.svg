@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="740" height="296" viewBox="0 0 740 296" role="img" aria-labelledby="title desc">
   <title id="title">同一条线索在四词元窗口中为什么会漏选？</title>
-  <desc id="desc">教学例。固定逐词元索引分数，只把线索平移三格。第一种排布中，线索得分 8，与 4、0、0 同窗，均分 3，高于竞争块的 2。第二种排布中，8 与 −4、0、0 同窗，均分 1，下一窗均分也是 1。块分数为窗口的最高分。只选一块时，第二种排布的线索所在块未入选。</desc>
+  <desc id="desc">教学例。图中两窗分别覆盖同一 16 词元块的位置 5–8 和 9–12。线索得 8 分，平移三格前与 4、0、0 同窗，均分 3，高于竞争块的 2。平移后 8 与 −4、0、0 同窗，均分 1，下一窗均分也是 1。每块按最高均分排序，只选一个历史块，线索所在块落选。</desc>
   <style>
     text { font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif; fill: #27364d; }
     .center { text-anchor: middle; }
@@ -13,12 +13,12 @@
   </style>
   <rect width="740" height="296" rx="12" fill="#fafbfe"/>
   <text x="22" y="32" class="heading">同一主 KV 块内，线索平移三格</text>
-  <text x="22" y="55" class="detail">教学例：一个索引头，四词元等权池化，只选一块。竞争块得 2 分。</text>
+  <text x="22" y="55" class="detail">一个索引头，每四个位置取平均，只选一个历史块。竞争块得 2 分。</text>
 
   <g class="center label">
-    <text x="229" y="81">含线索的索引窗口</text>
-    <text x="413" y="81">下一个索引窗口</text>
-    <text x="616" y="81">所在块的最高窗口分数</text>
+    <text x="229" y="81">块内位置 5–8</text>
+    <text x="413" y="81">块内位置 9–12</text>
+    <text x="616" y="81">块分数取最高均分</text>
   </g>
 
   <text x="22" y="120" class="label">在窗口首位</text>
@@ -50,8 +50,8 @@
   </g>
   <g class="center label">
     <text x="229" y="239">均分 1</text><text x="413" y="239">均分 1</text>
-    <text x="616" y="239">落选，本层读不到线索</text>
+    <text x="616" y="239">落选，主 KV 未读入</text>
   </g>
 
-  <text x="22" y="278" class="detail">每行展示同一块中的两个窗口。其余窗口的均分至多为 1。</text>
+  <text x="22" y="278" class="detail">每行只画同一 16 词元块的中间两窗，其余窗口的均分至多为 0。</text>
 </svg>

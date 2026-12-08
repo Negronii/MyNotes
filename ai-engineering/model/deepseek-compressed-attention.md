@@ -1,6 +1,6 @@
 # DeepSeek 怎样压缩长上下文的注意力状态？
 
-设有一份长技术报告，靠前的章节定义了阈值，结尾才给出要拿来比较的测量值。模型回答时要同时找到两处线索。[容量章](kv-cache-and-serving-capacity.md#一条请求的%20KV%20占多少显存？)的因果全注意力可以直接读每个历史位置，却要在每层保存并反复读取全长 K/V。本章沿这笔代价看三代 DeepSeek 设计。V3 缩窄一个位置的记录，V3.2 按查询挑位置，V4 预览版把邻近位置合成摘要再读。
+设有一份长技术报告，靠前的章节定义了阈值，结尾才给出要拿来比较的测量值。模型回答时要同时找到两处线索。[容量章](kv-cache-and-serving-capacity.md#一条请求的%20KV%20占多少显存？)的因果全注意力可以直接读每个历史位置，却要在每层保存并反复读取全长 K/V。本章沿这笔代价看三代 DeepSeek 设计。V3 缩窄一个位置的记录，V3.2 按查询挑位置，V4 预览版把邻近位置合成摘要再读。随后用 MiniMax MSA2 作对照，看只沿序列压缩索引时，为什么也会漏掉远处的线索。
 
 公式沿用主线的行向量写法，输入右乘权重，例如 $hW$。对照用列向量记号的 DeepSeek-V2/V3 论文时，矩阵相应转置。
 
@@ -150,6 +150,12 @@ $\mathcal{S}_t$ 只交出入选 ID。每个位置有专供排序的索引 key，
 比如三个候选的玩具分数为 $[2.3,1.9,0.3]$、$k=2$，只有前两个位置的主 KV 参与本次加权。选择由当前 query 决定，不是固定窗口：如果第三个位置才含所需线索，它仍在缓存里，只是这次不能直接参与主注意力；后面的 query 仍可能选中它。
 
 V3.2 的 top-k 单位是历史位置。主缓存仍像 V3 一样保存每个位置的 MLA latent 和位置 key，此外每个位置还要存一条索引 key。
+
+### 稀疏选择留下的 KV 为什么仍有上下文？
+
+假设报告前面写着「常压下，阈值为 80」，结尾给出测量值。主注意力选中阈值和测量值所在的位置，就能直接汇集两处信息，略过中间无关的位置。若开头那段只选中了阈值数字所在的位置，它的 KV 来自本层的输入，前面几层可能已把「常压」汇入这个位置的表示。如果报告把「仅适用于常压」写在数字之后，受因果掩码限制，数字所在的位置无法汇入这条限定。此时还得读到携带限定条件的位置，才有依据判断这个阈值是否适用。
+
+选中位置会按原位置编号查缓存。DSA 的主分支和索引分支都用 [RoPE](next-token-computation.md#RoPE%20怎样把位置写进分数？)，即使把取出的主 KV 排在连续缓冲区里，key 也保留原位置对应的旋转。
 
 ### 逻辑上只读 k 条，实际省了多少？
 
@@ -457,29 +463,31 @@ DeepSeek-V4 论文用 V4-Pro 在**约一百万词元上下文**下的单步 deco
 > [!info]- 实例：怎样观察某层输出对相位的影响？
 > 论文在 V4-Flash-Base 上用另一组提示算出校准均值。在评测时，选某一层，在注意力输出投影后、hyper-connection 前，把查询后缀的 16 个位置逐个替换成该均值，测目标词元准确率。各来源相位的下降幅度不同。这个观测的粒度是整层输出，若要查到特定头、压缩分支或写入操作，还需要更细的干预。
 
-公开评审指出，刚才的 128K 检索实验把目标键和干扰记录一起平移了。作者随后把不同长度的填充插到记录之间，使干扰记录分散在不同相位，并保持总长度、查询位置和各相位的目标位置分布可比。重新测得的最好与最差相位差为 Flash-Base 28.9 个百分点、Pro-Base 20.7 个百分点。换一种填充方式后，相位差仍在，幅度随测试构造变化。
+前面的 128K 测试同时平移目标与干扰记录，两者都会改变相位。若要单独估计目标键相位的影响，还需让干扰记录的相位在各组之间可比。论文的 Qwen3 对照支持分块会带来相位差，其幅度仍要在目标模型和任务上测量。
 
 ### 主 KV 逐词元保留，线索还会漏掉吗？
 
-给每个词元的索引 key 单独打分，块内一条高分 key 就能抬高整块的排序分数。历史越长，这轮扫描越贵。把相邻四条 key 取平均能缩短扫描，但低分邻居会拉低高分线索对该块的贡献。
+主 KV 可以逐词元保留，能否读到仍取决于索引选中了哪些块。给每个词元的索引 key 单独打分时，块内一条高分 key 就能抬高整块的排序分数。历史越长，这轮扫描越贵。把相邻四条 key 取平均，完整窗口只需要算一次点积。低分邻居也随之混入，可能让原来高分的块掉出候选。
 
-回到开头的长技术报告。设阈值和它附近的词元在一个索引头上的原始分数如图，阈值得 8 分。把这段内容在同一个块里平移三格，分数保持不变。每四个位置等权平均，再取块内的最高窗口分数。只选一块时，阈值在窗口首位，所在块得 3 分，压过得 2 分的竞争块。移到末位后，原来同窗的 `4` 进了下一个窗口，所在块只得 1 分，本层就读不到这条线索。
+沿用报告里的阈值，假设它和邻近词元在同一个索引头上的分数为 `[−4, 0, 0, 8, 4, 0, 0]`，其中 `8` 对应阈值线索。这七项先放在一个 16 词元历史块的位置 2–8，再整体挪到位置 5–11，其他位置取 0。竞争块每个位置得 2 分，索引只选一个历史块。不池化时两种排布下线索所在块都得 8 分，都会入选。
 
-![阈值位置在四词元窗口首位和末位时的平均分。所在块的最高窗口分数从 3 降到 1，落到得 2 分的竞争块之后。](resources/msa2-index-pooling-phase.svg)
+若每四个位置取均分，再用块内最高的均分排序，阈值位于窗口首位时，块得 3 分，压过竞争块。移到窗口末位时，带 4 分的邻居进了下一个窗口，两个窗口的均分都只有 1，整块就落选了。固定四词元分组时，每平移四格就回到同一相位。在格式重复的记录中，邻居组合也会随相位重复，因而会出现周期性的漏检。
 
-**MiniMax MSA2 的索引池化。** [MSA2](#MiniMax%20MSA%20和%20MSA2%20分别选什么、存什么？)用 Softmax Pool (softmax 池化)替代等权平均。每层用训练得到的探针向量与窗口内四条索引 key 分别做点积，再用 softmax 得到合并权重。当前索引 Q 对池化 key 的打分，相当于按这组权重汇总原来的分数。每个完整的 16 词元块包含四条池化 key。索引器取各个索引头对这四条 key 所打的最高分，让整块参加 top-k 排序。
+![同一 16 词元块的中间两窗。阈值线索由窗口首位移到末位时，块的最高均分从 3 降到 1，落到得 2 分的竞争块之后。](resources/msa2-index-pooling-phase.svg)
 
-论文图 28 跟踪了一条单键检索提示中一个索引头的打分。目标键与本条记录中得正分的值词元同窗时，池化分数为 0.603–0.660。目标键移到后半窗时，同窗的高权重邻居换成前一条记录中得负分的值词元，池化分数降到 0.249–0.310。如果降分让整个块掉出 top-k，这一层就读不到该块里逐词元保存的主 KV。
+#### 实例：MiniMax MSA2 的索引池化
+
+[MSA2](#MiniMax%20MSA%20和%20MSA2%20分别选什么、存什么？)用 Softmax Pool (softmax 池化)给同窗的四条索引 key 分配不同的权重。写入索引时，每层用一个学到的向量和旋转后的 key 做点积，沿窗口做 softmax，再把四条 key 按这些权重合成一条。以后查询到来，对这条合成 key 做点积，等价于按同一组权重汇总原来四个分数。写入权重已固定，新的查询可能恰好需要合并时被压低的词元。
+
+论文图 28 跟踪了一道单键检索题中一个索引头的打分。目标键与本条记录中得正分的值词元同窗时，池化分数为 0.603–0.660。目标键移到窗口后半段时，权重高的邻居换成前一条记录中得负分的值词元，池化分数降到 0.249–0.310。即使主 KV 仍逐词元保存，块一旦掉出 top-k，本层就读不到这些 KV。
 
 论文用同一检查点做了 128K 的单键检索对照。1,000 个原始提示各做八种相位变体，保持问题、记录内容和总长度，调节前后填充让记录区平移 0–7 个词元。关闭索引池化时平均准确率为 97.2%。全层池化后降至 68.2%，峰值每四个词元重复一次。
 
-另一组 128K 的 800 条提示中，作者先取 200 条选层。逐层计算只关闭本层池化能提高多少、只开启本层池化会降低多少，按两项之和取前五层。在 800 条上，全层池化的准确率为 74.50%，仅这五层保留逐词元索引时为 93.38%，全层保留逐词元索引时为 94.50%。放开这些层会多存索引 key、多做点积。MSA2 最终保留全层池化，续训后另测的 RULER 和 LongBio 成绩恢复到切换前的水平，单键诊断的弱点仍在。
+另一组 128K 的 800 条提示中，作者先取 200 条挑选对池化最敏感的五层。以全层池化为基线，测只关闭某层池化增加的准确率，再以全层不池化为基线，测只开启该层池化减少的准确率，按增减幅度之和排序。在含选层样本的全部 800 条题上，全层池化为 74.50%，仅这五层用逐词元索引为 93.38%，全层用逐词元索引为 94.50%。保留更多索引 key 会增加缓存和打分开销。作者默认仍用全层池化，续训后所测的 RULER-256K、RULER-512K 和 LongBio-512K 恢复到切换前的水平。单词元精确检索仍需用单键任务单独测。
 
 ### 最差相位和每题八种前缀均正确，各算什么？
 
-最差相位准确率先对每个相位算一遍正确率，再取最低值。robust accuracy (稳健准确率) 先按题计数，八种前缀全对才记一题正确，再求这类题的比例。各相位可能错在不同题上，所以即使最差相位的准确率不低，过得了八种前缀的题仍可能很少。
-
-Seed 团队后来在 64K 和 128K 的 BABILong 上给每题加了八种前缀，相邻两种的长度差一个词元。逐词元核对标准答案，各词元都排首位才算正确。以需要串起两条线索的 `qa2` 为例，后训练 V4-Flash（0731）和 V3.1 的平均准确率为 38.6% 和 36.5%。要求每题八个版本全对时，两者分别为 23.5% 和 27.5%。这两个 checkpoint 的架构与训练均不同。评估自己的任务时，可保持内容和查询条件可比，同时报告平均准确率、最差相位和逐题全对比例，再检查错误集中在哪些位置或题目。
+最差相位准确率先对每个相位算一遍正确率，再取最低值。要知道一道题能否经受前缀变化，可以用 robust accuracy (稳健准确率)，即每题的八个版本全对才计为一道通过题。假设两道题各做八个前缀版本，第一题只在相位 0 答错，第二题只在相位 1 答错。平均准确率为 14/16（87.5%），最差相位的准确率为 1/2（50%）。两道题各错一次，逐题全对比例为 0/2。评估自己的任务时，可以同时报告这三项，再查错误集中在什么位置或哪些题目。
 
 ## 其他模型的长上下文结构能从名字推断吗？
 
@@ -490,20 +498,20 @@ Seed 团队后来在 64K 和 128K 的 BABILong 上给每题加了八种前缀，
 
 ### MiniMax MSA 和 MSA2 分别选什么、存什么？
 
-要从报告里找远处的阈值，全量 GQA 得给所有可见位置打分。[DSA](#DeepSeek-V3.2%20的%20DSA%20怎样按当前查询挑选位置？)先选出至多 2,048 个独立位置，主注意力再读对应的 MLA 缓存。内核得能高效处理分散的访问。初版 MiniMax Sparse Attention (MiniMax 稀疏注意力，MSA) 把选择单位改成连续块，让内核成块读入。索引器逐词元打分，每块取最高分，每个 GQA 组各选 16 块，每块 128 个词元。组内各头用自己的 Q 重新为块内可见位置打分，主 KV 照常逐词元存储。
+要从报告里找远处的阈值，全量 GQA 得给所有可见位置打分。[DSA](#DeepSeek-V3.2%20的%20DSA%20怎样按当前查询挑选位置？)先选至多 2,048 个位置，主注意力再读对应的 MLA 缓存。逐位置挑选可能让内核要到许多分散的地址取数据。初版 MiniMax Sparse Attention (MiniMax 稀疏注意力，MSA) 以连续块为选择单位，让内核成块读入。每个 GQA 组分别给词元打分，取块内最高分作排序依据，再选 16 个块。每块有 128 个词元，包含当前位置的块固定入选。组内主查询头各用自己的 Q 给入选块内的可见位置重新打分。
 
-含阈值的词元一旦让块入选，另外至多 127 个位置也会进入本轮注意力。块做得更小，原有 GQA 内核又难以填满计算单元。索引器也仍要扫描全历史。MSA2 论文固定追加 16K，压缩索引前，历史从 64K 增到 1008K 时，索引耗时占 prefill 的比例由 16.6% 升到 66.0%。
+含阈值的词元一旦让块入选，附近至多 127 个位置也会进入本次注意力。想把块做小，原内核却要靠大块复用读入的数据，因为同一位置的每个 GQA 组只有 16 个查询头，难以填满 GPU 一次矩阵乘法所用的计算块。索引扫描也随历史增长。MSA2 论文在尚未压缩索引的模型上测量追加 prefill，固定新增 16K 词元，历史从 64K 增到 1008K 时，索引占新增段 prefill 的耗时比例从 16.6% 升到 66.0%。
 
-M4 的 MSA2 让主注意力的 128 个查询头共用每次载入的主 KV，提高计算单元的利用率，从而把块缩到 16 个词元，改选 128 块。每个主查询头的读取预算仍为 2,048 个词元。16 个索引查询头给每块的池化 key 打分，取所有这些分数中的最大值给块排序。主查询头共用入选块，各用自己的 Q 对块内词元计算注意力。论文报告的两个四倍分别出现在主 KV 宽度和索引条数上。
+MiniMax-M4 使用 MSA2。主注意力让同一位置的 128 个查询头共用每次载入的主 KV，这些头的点积可以填满计算单元，块因而缩到 16 个词元。索引器选至多 128 块，主查询头仍各有至多 `128 × 16 = 2,048` 个候选词元。原来每个 GQA 组有自己的块名单，现在主查询头共用一份。索引器用 16 个索引查询头打分，避免只用一个索引头筛选时的检索瓶颈。每头给完整块中的四条池化 key 打分，所有头、所有窗中的最高分是块的排序分。主注意力拿到块 ID 后，仍按[前面的稀疏读取过程](#稀疏选择留下的%20KV%20为什么仍有上下文？)用各头的 Q 读取逐词元 KV。
 
 | 状态 | 初版 MSA | MSA2 的改动 |
 | --- | --- | --- |
 | 主 KV 每词元每层的宽度 | 4 组 K/V，每组有 K、V 两条独立向量，共 $2\times4\times128=1{,}024$ 个数 | 128 个 Q 头共用一条 256 维向量，K 用全向量并旋转其中 64 维，V 用其余 192 维。每词元的存储元素数为原先的 1/4 |
-| 索引缓存沿序列的条数 | 每词元存一个索引 key | [每四个连续位置合成一个索引 key](#主%20KV%20逐词元保留，线索还会漏掉吗？)，每个完整的 16 词元块只存四条。在 MSA2 内对比，key 条数和每个索引头的打分次数为池化前的 1/4 |
+| 索引缓存沿序列的条数 | 每词元存一个索引 key | [每四个连续位置合成一个索引 key](#主%20KV%20逐词元保留，线索还会漏掉吗？)，完整块的 key 条数和每个索引头的点积次数都是池化前的 1/4 |
 
-V4 预览版的 CSA 把相邻位置的主 KV 也合成摘要。MSA2 保留主注意力对入选块中各词元的直接访问，沿序列合并的是选块用的索引。某词元的主 KV 来自本层输入，其中可能已有前面层汇集的上下文。把选中的 KV 搬进连续缓冲区时，K 的 [RoPE](next-token-computation.md#RoPE%20怎样把位置写进分数？)仍对应词元原来的位置。
+V4 预览版的 CSA 把相邻位置的主 KV 合成摘要。MSA2 只沿序列压缩索引，入选块中各词元的主 KV 仍可按原位置读取。上表的两个四分之一分别数主 KV 每位置的元素和索引沿序列的条数，比较的是两笔不同的载荷。
 
-MSA2 论文图 13 的 FP8 prefill 4.48 倍和 decode 8 倍，是各自头配置下相对 MSA 的稀疏注意力内核有效 TFLOP/s。这些报告缺少同条件下几种结构的检索质量对照，整模型吞吐也要在匹配的服务负载下另测。[活跃 KV 放到 SSD 后，怎样赶上解码？](kv-cache-and-serving-capacity.md#活跃%20KV%20放到%20SSD%20后，怎样赶上解码？)接着看这些入选块怎样及时送到计算层。
+MSA2 论文图 13 用各自的头配置比较稀疏注意力内核。按有用的注意力计算量折算成每秒浮点运算，FP8 下 MSA2 是 MSA 的 4.48 倍（prefill）和 8 倍（decode）。长上下文检索质量和整模型吞吐仍需在同一应用负载下比较。[活跃 KV 放到 SSD 后，怎样赶上解码？](kv-cache-and-serving-capacity.md#活跃%20KV%20放到%20SSD%20后，怎样赶上解码？)接着看这些入选块怎样及时送到计算层。
 
 ## 压缩之后，哪些决定仍要交给服务和应用？
 
@@ -517,7 +525,7 @@ MSA2 论文图 13 的 FP8 prefill 4.48 倍和 decode 8 倍，是各自头配置�
 > - **GQA 对照、MLA 的低秩 KV latent、矩阵吸收、RoPE 解耦与 query latent 边界（“长上下文的注意力成本由哪三个量决定？”“DeepSeek-V3 的 MLA……”各小节）：** DeepSeek-V2 技术报告 v5（2024-06-19），§2.1.1–2.1.4、式 (1)–(19)，[arXiv HTML](https://arxiv.org/html/2405.04434v5)。
 > - **V3 的 MLA 投影关系与配置 $d_c=512$、$d_R=64$、61 层（“DeepSeek-V3 实际缓存多少？”）：** DeepSeek-V3 Technical Report arXiv v2，投影关系见 [§2.1.1](https://arxiv.org/html/2412.19437v2#S2.SS1.SSS1)（投影式未写入 RMSNorm），超参数见 [§4.2](https://arxiv.org/html/2412.19437v2#S4.SS2)。
 > - **`naive`/`absorb` 两条路径、latent RMSNorm、`pe_cache` 与 `k_cache/v_cache`（“DeepSeek-V3 实际缓存多少？”）：** 官方 [DeepSeek-V3 `inference/model.py`](https://github.com/deepseek-ai/DeepSeek-V3/blob/9b4e9788e4a3a731f7567338ed15d3ec549ce03b/inference/model.py)：默认 `attn_impl="absorb"` 见[构造参数](https://github.com/deepseek-ai/DeepSeek-V3/blob/9b4e9788e4a3a731f7567338ed15d3ec549ce03b/inference/model.py#L17-L22)，两条路径的缓存与前向见[L430–L495](https://github.com/deepseek-ai/DeepSeek-V3/blob/9b4e9788e4a3a731f7567338ed15d3ec549ce03b/inference/model.py#L430-L495)；commit `9b4e9788e4a3a731f7567338ed15d3ec549ce03b`，核对日期 2026-11-12。
-> - **DSA 的索引器分数、top-k、基于 MLA 的构造与索引器训练（“DeepSeek-V3.2 的 DSA……”各小节）：** DeepSeek-V3.2 技术报告 v1（2025-12-02），§2.1、§2.1.1、§2.3，[arXiv HTML](https://arxiv.org/html/2512.02556v1)；截至 2026-11-06 仍只有 v1。KL 目标 $p$ 的构造、输入 `detach` 与损失分工来自报告；把 `main attention scores` 解释为注意力权重是本文按概率语义的理解。dense 加掩码的参考实现：[DeepSeek-V3.2-Exp `inference/model.py`](https://github.com/deepseek-ai/DeepSeek-V3.2-Exp/blob/87e509a2e5a100d221c97df52c6e8be7835f0057/inference/model.py#L435)，commit `87e509a2e5a100d221c97df52c6e8be7835f0057`（2026-11-06），只用于核对推理路径，不作训练证据。
+> - **DSA 的索引器分数、top-k、基于 MLA 的构造与索引器训练（“DeepSeek-V3.2 的 DSA……”各小节）。** DeepSeek-V3.2 技术报告 v1（2025-12-02），§2.1、§2.1.1、§2.3。KL 目标 $p$ 的构造、输入 `detach` 与损失分工来自报告，文中的 `main attention scores` 按概率语义解释为注意力权重。参考实现的索引器和主注意力都在取已选 KV 前应用 RoPE，参考实现也给出了 dense 加掩码的计算路径。报告开头带限定条件的阈值是教学例。[技术报告](https://arxiv.org/html/2512.02556v1) · [DeepSeek-V3.2-Exp 索引器](https://github.com/deepseek-ai/DeepSeek-V3.2-Exp/blob/87e509a2e5a100d221c97df52c6e8be7835f0057/inference/model.py#L457-L487) · [主注意力](https://github.com/deepseek-ai/DeepSeek-V3.2-Exp/blob/87e509a2e5a100d221c97df52c6e8be7835f0057/inference/model.py#L557-L605)。
 > - **CSA/HCA 的压缩公式、共享 KV MQA、局部 SWA 与未完成尾部（“CSA 怎样每 4 个位置写出一条重叠摘要？”“HCA……”“局部窗口与未完成的尾块……”）：** DeepSeek-V4 预览技术报告 v1（2026-04-26），CSA 重叠双流见 §2.3.1 式 (9)–(12)，HCA 非重叠压缩见 §2.3.2 式 (20)–(23)，压缩率与共享 KV MQA 见 §2.3.2，SWA 与尾部状态见 §2.3.3、§3.5.1，[arXiv HTML](https://arxiv.org/html/2606.19348v1)。
 > - **Lightning Indexer、独立索引 key、top-k 后主 KV 重新打分、逐头输出与输出投影（“Lightning Indexer……”“主注意力……”）：** V4 报告 v1，§2.3.1 式 (13)–(19)、§2.3.3 式 (27)，含共享 KV 兼作 K/V、末 64 维 RoPE、逆 RoPE 与 attention sink。官方 Pro 参考实现 [`Indexer`](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/inference/model.py#L380-L430)、[`Attention`](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/inference/model.py#L432-L543)、[`Block.forward`](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/inference/model.py#L688-L693)：核对 latent RMSNorm、索引掩码、组末条目可读性、decode 组末先写 $K^I$ 再写 $C$ 的顺序、量化模拟、逆旋转，以及注意力输入先经 mHC 读出再过 `attn_norm`（2026-11-12）。
 > - **V4 的训练阶段与 FP4 QAT（“主注意力……”末段）：** V4 报告 v1，§4.2.2、§5.2.1；未公开完整的索引器损失或 `detach` 配方。
@@ -525,8 +533,8 @@ MSA2 论文图 13 的 FP8 prefill 4.48 倍和 decode 8 倍，是各自头配置�
 > - **异构状态分区、前缀命中、尾部重算与三种 SWA 磁盘策略（“服务引擎怎样命中、恢复和回收这些异构状态？”）：** V4 报告 v1 [§3.5.1](https://arxiv.org/html/2606.19348v1#S3.SS5.SSS1)（按层变化的压缩 KV、独立索引器、固定状态池）与 [§3.5.2](https://arxiv.org/html/2606.19348v1#S3.SS5.SSS2)（未完成压缩尾部重算，完整/周期/零 SWA 磁盘缓存）。C4 重叠状态与独立索引压缩器状态的存在由参考实现的 [C4 `Compressor`](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/inference/model.py#L279-L359) 与 [索引器的 `Compressor`](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/inference/model.py#L380-L421) 核对；这不代表论文披露了它们的磁盘布局。
 > - **服务框架的 V4 状态页与分块（“分页池按什么粒度分配？”）：** vLLM commit `c64134cbc4f67f6ce348050d877d5d5475d79a75` 的 [`compressor.py` L1463–L1525](https://github.com/vllm-project/vllm/blob/c64134cbc4f67f6ce348050d877d5d5475d79a75/vllm/models/deepseek_v4/compressor.py#L1463-L1525)（C4/C128 状态页 `block_size` 与共享物理张量，2026-11-12）；另见 vLLM 快照 `86564975c5a5ba96b0bea94708101480ca18a2cd` 的 [attention.py](https://github.com/vllm-project/vllm/blob/86564975c5a5ba96b0bea94708101480ca18a2cd/vllm/models/deepseek_v4/attention.py)、[compressor.py](https://github.com/vllm-project/vllm/blob/86564975c5a5ba96b0bea94708101480ca18a2cd/vllm/models/deepseek_v4/compressor.py)，SGLang 快照 `91fd6756e773ab857d5f6ddf3876fead1992b29b` 的 [deepseek_v4.py](https://github.com/sgl-project/sglang/blob/91fd6756e773ab857d5f6ddf3876fead1992b29b/python/sglang/srt/models/deepseek_v4.py)（2026-11-06）。均为代码核对，不是本机运行或性能实测。
 > - **相位现象与控制实验（“压缩块的位置为什么会造成周期性弱点？”）：** Zhu et al., “Periodic Weak Spots: Phase Sensitivity from Chunked KV-Cache Compression,” arXiv v1（2026-09-28），§2.1 的 16 个 filler 长度代码补全，§2.2 的 128K/16K NIAH 与各 checkpoint 相位差，§3.2 的压缩步长与 Qwen3-0.6B 控制，§4.1 的 KV 头/层干预，附录 E.6 的 V4-Flash-Base 整层输出替换（每个来源相位组 256 个评测 prompt），附录 F 的 W8/S8 指标，[arXiv PDF](https://arxiv.org/pdf/2609.36322v1)；2026-11-12 打开核对图、表与正文。论文实验不是本地复现。
-> - **相位补测。** Zhu 等在 ICLR 2027 投稿的公开回复中说明记录间填充的控制和两种 checkpoint 的相位差，另给出 BABILong 的前缀变化协议与 qa2 结果。[记录间填充（2026-11-16）](https://openreview.net/forum?id=2dhoYgHiC2&noteId=r1JGqyeYH7) · [八前缀评测协议](https://openreview.net/forum?id=2dhoYgHiC2&noteId=OOuxXSrAgR) · [BABILong 补测（2026-11-19）](https://openreview.net/forum?id=2dhoYgHiC2&noteId=fDWHWLllfZ)
-> - **MSA 与 MSA2 的主 KV、选择粒度和索引，索引池化的相位诊断与五层干预。** 初版 MSA §3.1、§5.4 图 5 给出分组选择、块大小和头数。MSA2 §2.1–2.2、§3.1、§3.4 表 6 和图 10 对应两类状态、prefill 测量与续训，§4.2.4 图 13 比较内核，附录 F 图 26–28 和表 11 给出相位实验。M4 技报 §2.1 对应 M4 的 MSA2 配置。[MSA v2（2026-06-12）](https://arxiv.org/html/2606.13392v2) · [MSA2 v1（2026-12-04）](https://arxiv.org/html/2612.07395v1) · [MiniMax-M4 技术报告（2026-12-03 仓库修订）](https://github.com/MiniMax-AI/MiniMax-M4/blob/8ec83a291b93a335f62850d78fb46895af75c4b7/docs/MiniMax_M4_Technical_Report.pdf)。
+> - **相位现象的后续讨论。** [记录间填充](https://openreview.net/forum?id=2dhoYgHiC2&noteId=r1JGqyeYH7) · [八前缀评测协议](https://openreview.net/forum?id=2dhoYgHiC2&noteId=OOuxXSrAgR) · [BABILong 补测](https://openreview.net/forum?id=2dhoYgHiC2&noteId=fDWHWLllfZ)。
+> - **MSA 与 MSA2 的主 KV、块选择和索引池化。** 初版 MSA §3.1、§5.1、附录 A 图 5 给出分组选择和实验配置。MSA2 §2.1–2.2、§3.1–3.2 对应两类状态与打分，§3.4 式 17、表 6、图 10 分别对应池化、prefill 测量与续训。§4.2.4 图 13 比较内核，附录 F 图 26–28 和表 11 给出相位诊断和五层干预。M4 技报 §2.1 对应 M4 的 MSA2 配置。等权池化的分数及逐题全对的计数是教学例。[MSA v2（2026-06-12）](https://arxiv.org/html/2606.13392v2) · [MSA2 v1（2026-12-04）](https://arxiv.org/html/2612.07395v1) · [MiniMax-M4 技术报告（2026-12-03 仓库修订）](https://github.com/MiniMax-AI/MiniMax-M4/blob/8ec83a291b93a335f62850d78fb46895af75c4b7/docs/MiniMax_M4_Technical_Report.pdf)。
 > - **“KV 约 10%、FLOPs 约 27%”的口径与 2% 基线：** V4 报告 v1，§1 图 1、§2.3.4，[arXiv HTML](https://arxiv.org/html/2606.19348v1)。
 > - **V4.1 与 V4 预览版的架构边界（V4.1-Flash 实例、相位表中的 V4.1 行）：** DeepSeek-V4.1-Flash Technical Report v1（2026-09-17）：§2.2 CED 从最终 encoder hidden states 投影 decoder 全局 KV；§2 开头说明 CSA2 去掉 V4 CSA 的重叠压缩与绝对位置嵌入，其索引 key 由主 KV 投影而来；§2.3.1 跨层 Full/Reindex/Reuse 模式；§2.4.1 Single-Pass mHC；§4.2.1 的 40 层配置中 encoder CSA2 步长 2、decoder CSA2 ratio 1；摘要的 890 bytes/token 是该配置的全局 KV。[arXiv HTML](https://arxiv.org/html/2609.19969v1)；[DeepSeek 官方发布](https://www.deepseek.com/en/news/deepseek-v4-1-flash/)；2026-11-12 打开核对。
 > - **其他模型的公开与未公开架构（“其他模型的长上下文结构能从名字推断吗？”）：** gpt-oss-120b 的 [`config.json`](https://huggingface.co/openai/gpt-oss-120b/blob/b5c939de8f754692c1647ca79fbf85e8c1e70f8a/config.json) 与 [`gpt_oss/torch/model.py` L176–L241](https://github.com/openai/gpt-oss/blob/277020131d524f06bed5f66b694a92ed7f6e5224/gpt_oss/torch/model.py#L176-L241)（64 查询头、8 KV 头、128 窗口、隔层滑窗；2026-11-11）；[GPT-4 Technical Report v6 §2](https://arxiv.org/html/2303.08774v6#S2)；[Claude Opus 5 System Card §1 导言](https://www-cdn.anthropic.com/b514064af1408018e64b1ad24e7d5e75850b4ffd/Claude%20Opus%205%20System%20Card.pdf#page=10)。

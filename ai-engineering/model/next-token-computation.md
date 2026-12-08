@@ -165,12 +165,12 @@ $$
 
 ### 多个 Q 头共享 K/V 时省下什么？
 
-后续生成的新位置也要读取前面的 K 和 V，服务会把它们按层保存为 KV cache (键值缓存)。MHA 为每个 Q 头保存一组独立的 K、V。请求越长，每层就要留下越多这样的向量。grouped-query attention (分组查询注意力，GQA) 让一组 Q 头读同一组 K、V。令 `H_q` 和 `H_kv` 分别表示 Q 头数和 K/V 头数，MHA 的两者相等，所有 Q 头共用一组 K/V（`H_kv = 1`）则称为 multi-query attention (多查询注意力，MQA)。
+后续生成的新位置也要读取前面的 K 和 V，服务会把它们按层保存为 KV cache (键值缓存)。MHA 为每个 Q 头保存一组独立的 K、V。历史越长，缓存越大，每步还要从显存读出更多数据。grouped-query attention (分组查询注意力，GQA) 把 Q 头分组，每组只生成一份 K 和一份 V。组内各头仍有自己的 Q 投影。令 `H_q` 和 `H_kv` 分别表示 Q 头数和 K/V 头数，MHA 的两者相等，所有 Q 头共用一组 K/V（`H_kv = 1`）则称为 multi-query attention (多查询注意力，MQA)。
 
 玩具模型保留两个 Q 头、只用一个 K/V 头时，`W_Q` 仍是 `8 × 8`，`W_K` 和 `W_V` 变成 `8 × 4`。两个 Q 头各自和同一份 K 打分、混合同一份 V，仍各输出宽度 `4`，所以拼接后的形状和 `W_O` 都不变。
 
 > [!example] 同一组 K/V 怎样得到两个输出？
-> 仍算 `ababca` 的位置 2（`c`）。取 `H_q = 2`、`H_kv = 1`，两个头共用[前面手算](#因果掩码和%20softmax%20怎样把分数变成权重？)里的 K 和 V。第 1 个头沿用旋转后的 Q `[2, 0, 0, 0]`。第 2 个头旋转后的 Q 取 `[0, 2, 0, 0]`，与三行 K 的点积为 `[0, 2, 0]`。除以 `√d_h = 2`，再遮住未来位置，得到 `[0, 1, −∞]`。
+> 用两头的 MQA 重算 `ababca` 的位置 2（`c`）。两个头读[同一张 K 表和同一张 V 表](#因果掩码和%20softmax%20怎样把分数变成权重？)，每张表仍按位置分行。第 1 个头沿用旋转后的 Q `[2, 0, 0, 0]`。第 2 个头旋转后的 Q 取 `[0, 2, 0, 0]`，与三行 K 的点积为 `[0, 2, 0]`。除以 `√d_h = 2`，再遮住未来位置，得到 `[0, 1, −∞]`。
 >
 > 两个头各用自己的权重，混合前两个位置的 V `[1, 0, 0, 0]` 和 `[0, 2, 0, 0]`。
 >
@@ -179,11 +179,9 @@ $$
 > | 第 1 个头 | `[1, 0, −∞]` | `[0.731, 0.269, 0]` | `(0.731, 0.538, 0, 0)` |
 > | 第 2 个头 | `[0, 1, −∞]` | `[0.269, 0.731, 0]` | `(0.269, 1.462, 0, 0)` |
 >
-> 第 1 个头给 `abab` 的权重更大，第 2 个头给 `c` 的权重更大。同一批 V 按两套权重混合，得到不同的输出。
+> 第 1 个头更看重位置 1 的 `abab`，第 2 个头更看重位置 2 的 `c`。两行结果仍走上面那条拼接与输出投影路径。
 
-这个两头例子里，`H_kv = 1`，属于 MQA。每个位置的 K/V 存储量减半，具体乘法见[一条请求的 KV 占多少显存](kv-cache-and-serving-capacity.md#一条请求的%20KV%20占多少显存？)。组内各头需要用同一组 K/V 投影。GQA 论文表 1 比较了 T5-XXL 的 CNN/Daily Mail 摘要分数。衡量与参考摘要单词重合度的 ROUGE-1，MHA 得 43.8，8 组的 GQA 得 43.5，MQA 得 43.0。缓存预算充足且需要各头独立表示时，可以保留 MHA。本章后面的运行实例继续用两个独立的 K/V 头。
-
-推理时，头数由载入的权重结构决定。把 MHA checkpoint 转成 GQA 或 MQA 需要改变 K/V 投影。GQA 论文评估的做法是先平均组内 K/V 投影的权重，再继续训练。
+这个例子里每个位置的 K/V 存储量减半，具体乘法见[一条请求的 KV 占多少显存](kv-cache-and-serving-capacity.md#一条请求的%20KV%20占多少显存？)。代价是组内各头少了独立的 K/V 投影。推理时，头数由载入的模型结构决定。GQA 论文从 T5-XXL 的 MHA 检查点出发，先平均组内的 K/V 投影权重，再用原预训练步数的 5% 续训。在 CNN/Daily Mail 摘要开发集上，衡量与参考摘要单词重合度的 ROUGE-1，原 MHA 得 43.8，8 组的 GQA 得 43.5，MQA 得 43.0。缓存预算充足且需要各头独立表示时，可以保留 MHA。本章后面的运行实例继续用两个独立的 K/V 头。
 
 GQA 减少了每个位置要存的数，但没有减少位置数。上下文长到几十万词元时，还可以继续压缩每个位置的缓存，或让 query 只读一部分历史，见[DeepSeek 怎样压缩长上下文的注意力状态](deepseek-compressed-attention.md)。
 
@@ -370,8 +368,8 @@ decoding (解码) 要把词表分数变成一个实际选中的 ID。为了看�
 > - **pre-norm、权重布局与 bias。** [The Llama 3 Herd of Models, v3, §3.2](https://arxiv.org/html/2407.21783v3#S3.SS2) 记录 RoPE、SwiGLU、GQA 的现代 decoder-only 配置，[Meta Llama 3 参考实现](https://github.com/meta-llama/llama-models/blob/main/models/llama3/model.py)给出实现路径；二者作对照，不代表本章小维度配置。[PyTorch 2.10 `Linear`](https://docs.pytorch.org/docs/2.10/generated/torch.nn.Linear.html) 说明权重按 `out_features × in_features` 存储、bias 独立可选。
 > - **嵌入表查行。** [PyTorch 2.10 `Embedding`](https://docs.pytorch.org/docs/2.10/generated/torch.nn.Embedding.html) 给出按 ID 读取和 `词表大小 × 向量宽度` 的形状。与独热向量相乘的等价性由同一行的选择推得。
 > - **attention 头的解释边界（怎样追查某个词元的分数从哪里来）。** Anthropic [研究导读](https://www.anthropic.com/research/tracing-thoughts-language-model)、[Claude 3.5 Haiku 个案](https://transformer-circuits.pub/2025/attribution-graphs/biology.html)与[归因方法及其限制](https://transformer-circuits.pub/2025/attribution-graphs/methods.html#limitations)（2025-03-27）说明韵脚规划的观察、干预和近似模型的覆盖边界；[内部工作空间实验](https://www.anthropic.com/research/global-workspace)（2026-07-06）也通过替换表示检验韵脚对整行的影响。
-> - **GQA、滑动窗口与 KV cache。** GQA §2 说明多个 Q 头共享较少 K/V 头以及如何转换 MHA checkpoint，§3 表 1 给出 T5-XXL 的摘要对照。Mistral 7B §2、图 1–3 给出窗口可见范围与滚动缓存。Transformers 文档说明因果前缀复用和新位置追加缓存。[GQA, EMNLP 2023](https://aclanthology.org/2023.emnlp-main.298/) · [Mistral 7B, v1](https://arxiv.org/html/2310.06825v1#S2) · [Transformers 缓存说明](https://huggingface.co/docs/transformers/main/en/cache_explanation)。
-> - **同一组 K/V 上的逐头打分（“多个 Q 头共享 K/V 时省下什么？”）。** Shazeer 的 MQA 论文 v1（2019-11-06）§3 给出全头共享 K/V 时各头独立算分的形式。位置 2 的例子沿用本章的教学数值。[Fast Transformer Decoding](https://arxiv.org/html/1911.02150v1#S3)。
+> - **同一组 K/V 上的逐头打分与模型转换（“多个 Q 头共享 K/V 时省下什么？”）。** MQA v1（2019-11-06）§3 给出全头共享 K/V 的逐头计算，GQA §2 说明分组和平均投影权重的转换，§3 表 1 给出 T5-XXL 的摘要对照。位置 2 的例子沿用本章的教学数值。[Fast Transformer Decoding](https://arxiv.org/html/1911.02150v1#S3) · [GQA, EMNLP 2023](https://aclanthology.org/2023.emnlp-main.298/)。
+> - **滑动窗口与 KV cache（“计算量和缓存怎样随长度增长？”）。** Mistral 7B §2、图 1–3 给出窗口可见范围与滚动缓存。Transformers 文档说明因果前缀复用和新位置追加缓存。[Mistral 7B, v1](https://arxiv.org/html/2310.06825v1#S2) · [Transformers 缓存说明](https://huggingface.co/docs/transformers/main/en/cache_explanation)。
 > - **标准块与变体的边界。** *DeepCrossAttention* v2（2025-07-23）§3.2、图 4 对应三路残差读出。*Mixture-of-Loops Transformer* v1（2026-11-25）§3.1、图 1 对应同一组层的多轮执行。*Cross-Layer Attention* v1（2024-05-21）§2.2、图 1 对应跨层共享一份 K/V。[DCA](https://arxiv.org/html/2502.06785v2#S3.SS2) · [MoLT](https://arxiv.org/pdf/2611.34923v1#page=6) · [CLA](https://arxiv.org/html/2405.12981v1#S2.SS2)。
 > - **固定矩阵状态（计算量和缓存怎样随长度增长？）。** [Kimi Linear, arXiv v2, §3](https://arxiv.org/html/2510.26692v2) 给出每个 KDA 头的矩阵状态更新。
 > - **SwiGLU 与 FFN 的解释范围。** [GLU Variants Improve Transformer, v1, §§1–2](https://arxiv.org/html/2002.05202#S2) 给出普通 FFN 和门控 FFN，并用中间宽度调整匹配参数与计算预算。[Geva et al., EMNLP 2021](https://aclanthology.org/2021.emnlp-main.446/) 分析所研究 FFN 中的文本模式与输出影响，不能推广为每个 FFN 都是事实库。

@@ -96,19 +96,19 @@ clipped surrogate (裁剪代理目标) 取未裁剪项和裁剪项中较小的�
 
 多次复用一批轨迹时，旧概率很低的词元稍被上调，概率比就容易越界。若越界的是触发有效回查的词元，只要它停在平台上，这份正优势就无法推动更新。MiniMax-M1 的早期训练遇到了这种情况。
 
-MiniMax-M4 沿用 Clipped Importance Sampling Policy Optimization (裁剪重要性采样权重的策略优化，CISPO)，给概率比设上限 $c$。记 $p_\theta$ 为当前策略给已采样词元的概率，单项目标为
+MiniMax-M4 沿用 Clipped Importance Sampling Policy Optimization (裁剪重要性采样权重的策略优化，CISPO)。它给概率比设上限 $c$，把截过的比值用作当前对数概率的梯度权重。沿用回答 D 的优势 $\hat A_i$，记 $p_\theta$ 为当前策略在同一前缀上给已采样词元的概率，最大化的单项目标为
 
 $$
 \operatorname{sg}\!\left[\min(\rho_{i,t},c)\right]\hat A_i\log p_\theta.
 $$
 
-$\operatorname{sg}$ 表示 stop-gradient (停止梯度)。每次重新计算权重，求导时把它当常数。沿用 D，若把演示上限也设为 `1.20`，$\rho=1.30$ 时，`14` 仍有约 $1.697\nabla_\theta\log p_\theta$ 的更新信号，原裁剪目标在这一点已停推。截断权重会给重要性加权的梯度估计引入偏差。M4 技报缺少同规模、同配置的 GRPO 对照。
+$\operatorname{sg}$ 表示 stop-gradient (停止梯度)。每次重新计算权重，求导时把它当常数，梯度仍沿 $\log p_\theta$ 回传。把演示上限也设为 `1.20`，$\rho=1.30$ 时，`14` 仍有约 $1.697\nabla_\theta\log p_\theta$ 的更新信号。截短大的概率比会给重要性加权的梯度估计引入偏差。M4 技报未提供同规模、同配置的 GRPO 对照。
 
 ### 同一份权重为什么会算出不同概率？
 
 若推理引擎负责采样，训练引擎负责重算，光同步权重还不够。假如 D 的 `14` 采样时概率是 `0.20`，训练端在权重尚未更新时就算出 `0.21`，比值已是 `1.05`。差异可能来自量化舍入、算子融合或浮点归约顺序。分数稍变，还可能让稀疏注意力的 top-k 选到不同的块。
 
-Forge V2.0 先让各引擎的计算结果不随批次切分变化，再逐模块对齐量化和内核，让同权重、同前缀的前向结果逐位一致。例如，训练侧复用推理用的 MegaMoE 内核。作者报告，对齐后的端到端 RL 效率是未对齐时的 95.64%。异步队列中的轨迹仍可能来自更早的权重，需要另查采样快照的版本。
+Forge V2.0 先让各引擎在改变批次大小或切分方式时给出相同结果，再逐模块对齐量化和内核，让同权重、同前缀的输出分布逐位一致。例如，训练侧复用推理用的 MegaMoE 内核。作者报告，对齐后的端到端 RL 效率是未对齐时的 95.64%。计算对齐后，异步队列仍可能交来更早权重生成的轨迹，查概率比时还要对上采样快照的版本。
 
 ## KL 项和完整目标函数怎样写？
 
@@ -246,11 +246,11 @@ $$
 
 ### 工具任务还要看交互轮数
 
-螺丝题一次作答就结束。多轮任务只罚思考词元时，模型可以少想一点就调用工具，之后花更多轮次来修正。直接按绝对长度扣分时，长轨迹还可能一起扣满，奖励就区分不了各自的额外开销。
+螺丝题一次作答就结束。多轮任务若只罚整条轨迹的思考词元数，模型可以把每轮思考压短，剩下的工作靠反复调用工具和修订完成。交互轮数也会花时间。直接按绝对长度扣分时，长轨迹还可能一起碰到扣分上限，奖励就很难区分它们各自多花了多少。
 
 M4 在思考词元数之外加罚交互轮数。在同题、同一推理档位内，分别取两种成本的低分位数作参照，只罚超出的部分。两项扣分相加后封顶。若成功得 `1`、失败得 `0`，总扣分上限设在 `1` 以下，扣分最多的成功轨迹依然排在失败轨迹前。
 
-M4 技报图 16 从同一检查点出发，对比只罚思考长度和两项都罚。联合惩罚减少了轮数，留给每轮的生成反而更多。在 DeepSWE v1.1 的 mini-SWE-agent 和 OpenCode 设置中，各推理档位的通过率均提高，输出词元约为原先的 80%。
+M4 技报图 16 从同一检查点出发，对比只罚思考长度和两项都罚。训练中，联合惩罚使轮数减少、每轮生成的词元增多，整条轨迹仍缩短了。在 DeepSWE v1.1 的 mini-SWE-agent 和 OpenCode 设置中，各推理档位的通过率均提高，输出词元约为原先的 80%。
 
 ## DeepSeek-R1-Zero 与最终 R1 走了哪两条训练线？
 
@@ -338,29 +338,31 @@ OPD 是否一定比直接做 GRPO 划算？2026-11-05 的一篇预印本在 Qwen
 
 #### 实例：MiniMax-M4 怎样合并领域专家？
 
-把各领域样本混合做 RL 时，螺丝题写完就能判分，工具任务却要等多轮交互完成。同步批次会等最慢的轨迹。上面的 V4 配方先分域训练，再用全词表蒸馏整合各域能力。即使复用教师的末层表示，训练仍要为每个位置重建整张词表分布。
+把各领域样本混合做 RL，可以直接训练一个模型。螺丝题写完就能判分，多轮工具任务要等到交互结束，不同任务还各有环境和评分规则。同步采样的批次会等最慢的轨迹。上面的 V4 配方先分域训练，再用全词表蒸馏合并各域能力，即使复用教师的末层表示，训练时仍要重建每个位置的词表分布。
 
-M4 同样先分域训练。技报为最终配方列出覆盖 7 个以上领域的 28 条训练轨道。各轨道从同一个 SFT 检查点起步，按本域任务、环境和奖励做 RL，部分轨道还搭配领域 SFT。每条轨道产出一套能独立运行的模型权重，为合并阶段提供教师。
+M4 同样先分域训练。技报列出的最终教师组合来自覆盖至少 7 个领域的 28 条训练轨道。每条轨道从同一个 SFT 检查点起步，拿本领域的任务和判分规则单独做 RL，部分轨道还搭配领域 SFT。例如，代码轨道可以用测试通过与否给一条改代码的轨迹打分。训练出的每份检查点都是一套能独立运行的模型，可供下一阶段选作教师。
 
-在 multi-teacher on-policy distillation (多教师在策略蒸馏，MOPD) 的每个阶段，选定的教师权重保持冻结。学生自己运行任务，每条轨迹交给对应领域的一个教师。教师用学生走过的前缀做批量前向评分，前缀里也包含当时的工具返回和环境观察。
+在 multi-teacher on-policy distillation (多教师在策略蒸馏，MOPD) 中，学生自己运行任务，记录每个采样词元及其采样概率。按任务领域挑一个教师，教师的权重在这一阶段保持冻结。教师看同一段学生前缀，连同当时的工具返回和环境观察，在一次批量前向中给学生实际选择的词元评分。教师可以在下一阶段换成同领域更新的检查点。
 
-教师仍需用词表做概率归一化。M4 在每个位置只回传已采样词元的对数概率，省去了存储、传输整张教师分布以及训练端的全词表 KL 求和。V4 保留全词表求和，减少抽一个词元估计梯度带来的方差。两份报告缺少同模型、同预算的两种评分对照。
+M4 的教师仍要用词表归一化来算概率，但每个位置只交回学生实际采到的词元的对数概率。教师不用再运行一条轨迹，训练侧也省去了存储、传输整张教师分布和逐位置计算全词表 KL 的开销。代价是用采样词元估计训练信号会引入方差。V4 和 M4 的报告未在同一模型、同一预算上比较两种评分配方。
 
-假设采到 D 的 `14` 时，学生采样快照给它 `0.20`，教师在同一前缀给它 `0.80`。教师减去采样快照的对数概率，差值为 $\ln(0.80/0.20)\approx1.386$，表明教师更倾向于这个词元。固定前缀，未裁剪的差值按采样快照的分布取平均，等于该快照到教师的反向 KL 取负。M4 把差值裁剪到设定区间，再用作 [CISPO](#越过裁剪上界后，词元还能提供梯度吗？) 的逐词元优势。概率比仍由当前学生和采样快照计算。
+回到 D 的答案 `14`。设生成轨迹的学生快照给它的概率 $p_{\rm roll}=0.20$，教师在同一前缀给出 $p_E=0.80$。两者的对数概率差为 $\log p_E-\log p_{\rm roll}=\ln(0.80/0.20)\approx1.386$。正值表示教师更偏向选这个词元。固定前缀时，按采样分布对原始差值取期望，等于采样策略到教师的反向 KL 取负。
+
+M4 先给这个差值设上下界，再把它作为 [CISPO](#越过裁剪上界后，词元还能提供梯度吗？) 的逐词元优势，替代前面螺丝题按结果奖励算出的组内优势。当前学生重算同一词元的概率 $p_\theta$，用 $\rho=p_\theta/p_{\rm roll}$ 决定本次更新权重。裁剪优势和限制概率比是两步，更新时梯度只沿当前学生的对数概率回传。
 
 ~~~mermaid
 %%{init: {"theme": "neutral", "themeVariables": {"fontSize": "17px", "fontFamily": "PingFang SC, Microsoft YaHei, sans-serif"}, "htmlLabels": false, "flowchart": {"nodeSpacing": 36, "rankSpacing": 24, "padding": 10, "wrappingWidth": 320, "curve": "linear"}}}%%
 flowchart TD
     accTitle: M4 蒸馏中谁采样、谁给分、谁更新
-    accDescr: 学生采样快照生成主轨迹并保存概率。冻结教师和当前学生在同一前缀上给同一个已采样词元评分。用教师概率和采样概率计算优势，用当前概率和采样概率计算权重。更新当前学生，再同步权重供后续采样。辅助调用的生成词元与主策略词元分开。
+    accDescr: 学生采样快照生成主轨迹并保存概率。按领域选出的冻结教师和当前学生都在同一前缀上给已采样词元评分。教师与采样快照的对数概率差给出优势，当前学生与采样快照的概率比给出权重。辅助调用只提供上下文。更新当前学生后，把权重同步给后续采样。
     Roll["学生采样快照<br/>生成主轨迹，保存采样概率"]
-    Aux["摘要等辅助调用<br/>结果可作上下文<br/>生成词元不计入训练"]
-    Trace["前缀（含工具返回）<br/>已采样词元及采样概率"]
-    Expert["按领域选冻结教师<br/>批量做前向评分"]
-    Student["当前学生<br/>重算该词元的概率"]
-    Advantage["教师与采样概率的对数差<br/>裁剪为逐词元优势"]
-    Weight["当前概率 ÷ 采样概率<br/>设上限，停止权重梯度"]
-    Update["优势和权重乘当前对数概率<br/>对当前学生求梯度并更新"]
+    Aux["工具返回、辅助摘要<br/>进入上下文"]
+    Trace["主策略采样的词元<br/>及其前缀、采样概率"]
+    Expert["匹配领域的冻结教师<br/>给该词元的对数概率"]
+    Student["当前学生<br/>在同一前缀重算概率"]
+    Advantage["教师与采样快照的对数概率差<br/>裁剪为逐词元优势"]
+    Weight["当前概率 ÷ 采样概率<br/>给权重设上限并停梯度"]
+    Update["优势 × 权重 × 当前对数概率<br/>求梯度，更新当前学生"]
     Next["给后续采样同步权重"]
     Roll --> Trace
     Aux -.-> Trace
@@ -374,14 +376,14 @@ flowchart TD
     Update -.-> Next
 ~~~
 
-**长轨迹从哪里开始练。** 一开始就用较大的生成上限，更新可能要等长尾生成并给后段词元评分。学生早先一次不同的工具操作还可能改变后续观察。作者认为，教师在自己较少遇到的后段状态上评分容易失准。M4 先限长采样并评分，例如从 32K 词元起步。短前缀训练收敛后，再为末段有检查或收尾动作的领域扩到 64K 或 128K。
+从第一轮就允许学生跑完很长的轨迹，更新可能要等长尾任务生成完并给后段词元评分。学生早先一次不同的工具操作还可能改变后续观察，教师在自己较少遇到的后段状态上容易评分失准。这是作者为分阶段训练提出的解释。M4 先限制执行长度，例如只让学生走到 32K 词元，教师也只为这段前缀评分。短前缀训练收敛后，再为末段有检查或收尾动作的领域扩到 64K 或 128K。
 
 图 19 在 DeepSWE v1.1、ProgramBench 和 AutomationBench 上以从头跑全长的 MOPD 作对照。短前缀阶段用约 10%–15% 的全长加速卡时，弥合学生起点与教师之间约 80% 或更多的分差。扩长后，学生接近或略超各自的教师，累计卡时不超过全长预算的 40%。全长组耗费的卡时超过分阶段方案的 2.5 倍，在 DeepSWE v1.1 和 ProgramBench 上仍低于教师。
 
 这组对照只计合并阶段的卡时。要判断先分域训练再合并是否比混合 RL 划算，还需要计入教师训练的同预算对照。作者也报告，不同教师的行为可能冲突，合并模型在一些领域达不到单域教师的成绩或词元效率。
 
 > [!info]- Forge V2.0 怎样组织教师评分和学生更新？
-> - 研发期间，一次合并运行可有 40 多个教师参与评分。给每个教师独占一组实例，流量少的领域会空置加速卡。Forge 让教师共享评分实例，切换时传输同源检查点之间压缩过的权重差量。
+> - 研发中训练、替换的教师多于最终组合，一次合并运行可有 40 多个教师参与评分。给每个教师独占一组实例，流量少的领域会空置加速卡。Forge 让教师分时使用评分实例，切换时传输同源检查点之间压缩过的权重差量。
 > - 把所有推理调用都当成策略动作，会把上下文压缩、摘要等辅助调用也记进训练。AFlow 在网关区分主策略回合和辅助调用，策略损失只用主策略生成的词元。
 > - FP32 主权重的小更新在确定性舍入后可能仍落在同一个 FP4 档位，采样模型就感受不到变化。Forge 按领域试验从高精度 SFT 主权重初始化，或在同步 FP4 权重时用 stochastic rounding (随机舍入)，让小更新也有机会改变采样端的量化值。
 
@@ -443,7 +445,7 @@ TRL 的 GRPO 指南提供了用 `GRPOTrainer`、提示数据集和数学准确�
 > - **DeepSeek-V4 的 GRM、多教师 OPD 与 MoE 路由（“R1-Zero 与最终 R1”末段；“OPD”小节）。** DeepSeek-AI, *DeepSeek-V4: Towards Highly Efficient Million-Token Context Intelligence*（arXiv:2606.19348v1；§2.1、§4.2.1、§5.1.1–5.1.2、§5.2.2），[v1 HTML](https://arxiv.org/html/2606.19348v1)。初始 MoE 层的词元 ID 哈希路由、specialist 阶段 SFT+GRPO、难验证任务的 rubric-guided GRM、学生前缀上的多教师 reverse KL 与全词表 logits 蒸馏及其缓存实现。V4-Pro [固定版本 Gate 实现](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/inference/model.py#L546-L584)区分按词元 ID 查表与按当前表示打分选 expert 的路径，具体层数由配置决定。
 > - **OPD 与 GRPO 的计算效率（Qwen3 预算对照）。** Liu et al., *Unpacking the Compute Efficiency of Strong-to-Weak OPD against GRPO*（arXiv:2611.08453v1，2026-11-05；§4–§6、Appendix E），[v1 HTML](https://arxiv.org/html/2611.08453v1)。外部教师与 self-GRPO 教师的 Qwen3 实验、多域 specialist 合并的总 FLOPs；预印本证据。
 > - **CISPO 的动机和重要性权重上限（“概率比”）。** MiniMax，arXiv v1，2025-06-16，§3.1、式 4–5、图 2。罕见词元在复用采样时的梯度损失来自作者的早期训练实验。[MiniMax-M1: Scaling Test-Time Compute Efficiently with Lightning Attention](https://arxiv.org/html/2506.13585v1#S3.SS1)
-> - **M4 的领域 RL、CISPO、长度与轮数惩罚、冻结教师打分及阶段扩长（“概率比”“回答长度”和 M4 实例）。** MiniMax，2026-12-03 修订 `8ec83a2`，§6.2.1–6.2.3、式 21–22、图 16、§6.3.1–6.3.5、式 32–34、图 19、§7。图 19 的预算均为合并阶段的加速卡时。[MiniMax-M4: Scaling Model Intelligence Under Compute Constraints](https://github.com/MiniMax-AI/MiniMax-M4/blob/8ec83a291b93a335f62850d78fb46895af75c4b7/docs/MiniMax_M4_Technical_Report.pdf)
+> - **M4 的领域 RL、CISPO、长度与轮数惩罚、冻结教师打分及阶段扩长（“概率比”“回答长度”和 M4 实例）。** MiniMax，2026-12-03 修订 `8ec83a2`，§6.2.1 表 1 为教师来源，§6.2.2 式 21–22 为裁剪目标，§6.2.3 式 28–31 与图 16 为联合惩罚，§6.2.4 为领域判分。§6.3.1–6.3.5、式 32–34、图 19 对应采样词元评分与阶段扩长，图 19 只计合并阶段卡时。§7 说明合并后的能力和效率折损。[MiniMax-M4: Scaling Model Intelligence Under Compute Constraints](https://github.com/MiniMax-AI/MiniMax-M4/blob/8ec83a291b93a335f62850d78fb46895af75c4b7/docs/MiniMax_M4_Technical_Report.pdf)
 > - **训推逐位对齐和 MOPD 的运行条件（“概率比”和 M4 实例）。** MiniMax，2026-12-04。“Bitwise Rollout–Training Alignment with Minimal Overhead”给出端到端效率比，“Eliminating the Rollout Long Tail with Semi-Async + Fast MegaEngine”解释策略滞后。“Checkpoint Service and MOPD Expert Hot-Switching”“AFlow”“MOPD Consolidation”“FP4 Recipe”交代评分与同步。[Forge V2.0: Cluster-Scale Agentic RL Systems and Algorithms Behind MiniMax M4](https://www.minimax.io/blog/forge-v2)
 > - **TRL 配置（实例小节）。** Hugging Face [TRL `v1.18.2` 发布记录](https://github.com/huggingface/trl/releases/tag/v1.18.2)（2026-11-19，截至 2026-11-25 为最新发布版）及其 [`grpo_config.py`](https://github.com/huggingface/trl/blob/v1.18.2/trl/trainer/grpo_config.py)、[`grpo_trainer.py`](https://github.com/huggingface/trl/blob/v1.18.2/trl/trainer/grpo_trainer.py#L3344-L3357)（DAPO loss 分支的全局词元归约）、[`async_grpo_trainer.py`](https://github.com/huggingface/trl/blob/v1.18.2/trl/trainer/async_grpo_trainer.py#L1812-L1850)（丢弃合计奖励全相同的组）。2026-11-25 核对。
 > - **verl 配置（实例小节）。** [verl `v0.9.1` 发布记录](https://github.com/verl-project/verl/releases/tag/v0.9.1)（2026-09-20，截至 2026-11-25 仍为最新发布版）、[通用 PPO trainer 配置](https://github.com/verl-project/verl/blob/v0.9.1/verl/trainer/config/ppo_trainer.yaml)、[actor 配置](https://github.com/verl-project/verl/blob/v0.9.1/verl/trainer/config/actor/actor.yaml)、[GRPO 结果优势实现](https://github.com/verl-project/verl/blob/v0.9.1/verl/trainer/ppo/core_algos.py)。实际训练还须检查所用 recipe 的覆盖值。
