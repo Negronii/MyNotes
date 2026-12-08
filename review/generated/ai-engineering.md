@@ -3324,18 +3324,27 @@ Cursor CLI 用 `/summarize` 压缩上下文，`/compress` 是别名；`--resume 
 - LangChain 教程用 `RecursiveCharacterTextSplitter`，设 `chunk_size=1000`、`chunk_overlap=200`，长度函数按**字符**计。这是教程示例，不是通用最佳值。
 - OpenAI Retrieval 的托管向量存储默认每块最多 800 **token**，相邻块重叠 400 token。
 
-这个 LangChain 示例同时请求记录每块的起始偏移。
+安装 `langchain-text-splitters==1.2.0` 后运行下面的代码。输入是一页合成手册，输出中的每对数字依次是块的起始偏移和字符数。
 
 ```python
+from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-# documents 是已解析并带有来源元数据的 Document 列表
+documents = [
+    Document(
+        page_content="甲" * 399 + "\n\n" + "乙" * 399 + "\n\n" + "丙" * 399,
+        metadata={"source": "handbook.pdf", "page": 7},
+    )
+]
+
 splitter = RecursiveCharacterTextSplitter(
     chunk_size=1000,       # 按字符计
     chunk_overlap=200,     # 目标重叠量，实际值可能不同
     add_start_index=True,  # 记录块在输入 Document.page_content 内的偏移
 )
 chunks = splitter.split_documents(documents)
+print([(chunk.metadata["start_index"], len(chunk.page_content)) for chunk in chunks])
+# [(0, 800), (802, 399)]
 ```
 
 `add_start_index` 记录的是块在原 `Document.page_content` 内的位置；如果每页作为一个独立 Document 输入，还要保留 `page` 元数据，才能定位回原文。`chunk_overlap=200` 是目标值，递归切分不保证任意相邻块恰好重叠 200 字符。
@@ -5959,7 +5968,7 @@ Batch 有独立于同步端点的速率池和待处理词元限制，当前完�
 ### 可选：用假客户端复算应用尝试和截止边界
 
 > [!example]- 完整可运行的异步假客户端（CPython 3.11.13 实跑）
-> 假客户端复算上表的应用尝试次数和截止边界。测试轨迹关闭抖动，所以每次退避时长可以直接复算。错误是否可重试由预设响应标明，单次传输超时抛出 `OutcomeUnknown` 并停止。适配器把有效的 `Retry-After` 转成秒数，缺失或无效时传 `None`。
+> 运行需要 Python 3.11 或以上。假客户端复算上表的应用尝试次数和截止边界。测试轨迹关闭抖动，所以每次退避时长可以直接复算。错误是否可重试由预设响应标明，单次传输超时抛出 `OutcomeUnknown` 并停止。适配器把有效的 `Retry-After` 转成秒数，缺失或无效时传 `None`。
 >
 > ~~~python
 > import asyncio
@@ -6222,7 +6231,7 @@ Batch 有独立于同步端点的速率池和待处理词元限制，当前完�
 >     asyncio.run(demo())
 > ~~~
 >
-> 实跑的五条轨迹依次调用 2、3、1、1、1 次。`retry-after` 抛出 `DeadlineExceeded`，`late result rejected` 这次在第 55 ms 返回，约是 10 ms 预算加 40 ms 清理，另有调度开销。示例在模拟排队之前调用 `deadline_after()`，体现的是在入口建立 `D` 并传过各等待层。
+> 实跑的五条轨迹依次调用 2、3、1、1、1 次。`retry-after` 抛出 `DeadlineExceeded`，`late result rejected` 打印 `LateResponse` 和本地等待时长。等待时长约为 10 ms 预算加 40 ms 清理，打印值会随事件循环调度而变。示例在模拟排队之前调用 `deadline_after()`，体现的是在入口建立 `D` 并传过各等待层。
 
 ### 模型调用有界之后，运行本身还要被可靠领取
 

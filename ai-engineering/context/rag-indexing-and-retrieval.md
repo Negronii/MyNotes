@@ -127,18 +127,27 @@
 - LangChain 教程用 `RecursiveCharacterTextSplitter`，设 `chunk_size=1000`、`chunk_overlap=200`，长度函数按**字符**计。这是教程示例，不是通用最佳值。
 - OpenAI Retrieval 的托管向量存储默认每块最多 800 **token**，相邻块重叠 400 token。
 
-这个 LangChain 示例同时请求记录每块的起始偏移。
+安装 `langchain-text-splitters==1.2.0` 后运行下面的代码。输入是一页合成手册，输出中的每对数字依次是块的起始偏移和字符数。
 
 ```python
+from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-# documents 是已解析并带有来源元数据的 Document 列表
+documents = [
+    Document(
+        page_content="甲" * 399 + "\n\n" + "乙" * 399 + "\n\n" + "丙" * 399,
+        metadata={"source": "handbook.pdf", "page": 7},
+    )
+]
+
 splitter = RecursiveCharacterTextSplitter(
     chunk_size=1000,       # 按字符计
     chunk_overlap=200,     # 目标重叠量，实际值可能不同
     add_start_index=True,  # 记录块在输入 Document.page_content 内的偏移
 )
 chunks = splitter.split_documents(documents)
+print([(chunk.metadata["start_index"], len(chunk.page_content)) for chunk in chunks])
+# [(0, 800), (802, 399)]
 ```
 
 `add_start_index` 记录的是块在原 `Document.page_content` 内的位置；如果每页作为一个独立 Document 输入，还要保留 `page` 元数据，才能定位回原文。`chunk_overlap=200` 是目标值，递归切分不保证任意相邻块恰好重叠 200 字符。
