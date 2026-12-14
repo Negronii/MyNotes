@@ -1,0 +1,4 @@
+interface:
+  display_name: "架构与重要决策评审"
+  short_description: "用于审核整体流程、重大规则、架构设计或重构方案，尤其是用户希望从零再想一次、质疑历史设计或交叉评审时"
+  default_prompt: "请使用 $review-architecture，从现状和从零设计两个角度评审方案，只把值得我拍板的分歧提出来。"

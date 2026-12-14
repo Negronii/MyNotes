@@ -1,0 +1,4 @@
+interface:
+  display_name: "持续改进与对照实验"
+  short_description: "用于复盘反复出现的偏差、设计受控实验、盲评、调模型与推理档位、判断是否更新 Prompt 或 Skill"
+  default_prompt: "请使用 $evaluate-agent-improvements，从实际结果找出最值得改的一点，设计最小对照实验并说明采用与回退条件。"

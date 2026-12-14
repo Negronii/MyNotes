@@ -1,0 +1,4 @@
+interface:
+  display_name: "Agent 流程与上下文设计"
+  short_description: "用于设计或简化 Agent Graph、Harness、节点职责、Prompt、上下文交接和资源调度"
+  default_prompt: "请使用 $design-agent-workflows，画出最简单的 Agent 流程，检查哪些工作能交给程序，哪些信息会在交接中丢失。"

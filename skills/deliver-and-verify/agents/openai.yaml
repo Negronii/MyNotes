@@ -1,0 +1,4 @@
+interface:
+  display_name: "自主推进与验收"
+  short_description: "用于已授权的多步骤执行、并行开发、长时间自主推进或多工作流交付验收"
+  default_prompt: "请使用 $deliver-and-verify，按已确认范围推进，判断哪些可并行，完成真实闭环并给我验收结果。"

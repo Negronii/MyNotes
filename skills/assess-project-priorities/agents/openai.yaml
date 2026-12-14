@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目摸底与优先级"
+  short_description: "用于新项目立项、接手旧项目、梳理待办、收拾工位，或用户要求先探地图再决策时"
+  default_prompt: "请使用 $assess-project-priorities，先摸清这个项目，列出最值得解决的问题和需要我决定的事项，暂不实施。"
